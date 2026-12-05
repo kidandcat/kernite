@@ -1,0 +1,62 @@
+; A linear peripheral handle. `linear` structs can only be bound with
+; multiplicity 1: they cannot be copied or dropped silently, so the handle
+; is never used after being reconfigured or shut down.
+
+(struct Uart linear
+  (base U32)   ; MMIO base address (simulated: we only model the registers)
+  (ctrl U32)   ; control register shadow: bit0 = enabled
+  (baud U32)
+  (sent U32))  ; bytes sent
+
+(fn uart_open (params (w base U32)) (ret Uart)
+  (body
+    (let (1 u) (Uart base 0 9600 0))
+    (return u)))
+
+; Consumes the handle and returns the reconfigured one. Because `u` is
+; linear and dead afterwards, the update is compiled in place (no copy).
+(fn uart_set_baud (params (1 u Uart) (w baud U32)) (ret Uart)
+  (body
+    (let (1 u2) (setf u baud baud))
+    (return u2)))
+
+; inout: exclusive mutable borrow (MVS); compiled to Uart* restrict.
+(fn uart_enable (params (inout u Uart)) (ret Unit)
+  (body
+    (let (w c) (get u ctrl))
+    (let (w c2) (or32 c 1))
+    (set! u ctrl c2)))
+
+(fn uart_write (params (inout u Uart) (read data (Array 4 U8))) (ret Unit)
+  (body
+    (for (i 4)
+      (let (w b) (arr_get data i))
+      (let (w n) (get u sent))
+      (let (w n2) (add32 n 1))
+      (set! u sent n2))))
+
+; End of life: read the final counters and consume the handle.
+(fn uart_close (params (1 u Uart)) (ret U32)
+  (body
+    (let (w n) (get u sent))
+    (consume u)
+    (return n)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 u0) (uart_open 1073741824))
+    (let (1 u) (uart_set_baud u0 115200))
+    (uart_enable (inout u))
+    (local msg (Array 4 U8) 65)
+    (uart_write (inout u) (read msg))
+    (uart_write (inout u) (read msg))
+    (let (w b) (get u baud))
+    (let (w ok) (eq32 b 115200))
+    (var code U32 1)
+    (if ok
+      (then (assign code 0))
+      (else (assign code 1)))
+    (let (w n) (uart_close u))
+    ; 8 bytes sent and baud ok -> exit code 8
+    (let (w r) (add32 n code))
+    (return r)))

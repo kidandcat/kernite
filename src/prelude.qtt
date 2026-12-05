@@ -1,0 +1,17 @@
+; Prelude: definitions every program can use in types and proofs (all erased).
+
+(def add (params (w n Nat) (w m Nat)) (ret Nat)
+  (match n
+    (Z m)
+    ((S k) (S (add k m)))))
+
+; ltb a b = 1 if a < b, else 0
+(def ltb (params (w a Nat) (w b Nat)) (ret Nat)
+  (match b
+    (Z 0)
+    ((S b1) (match a
+              (Z 1)
+              ((S a1) (ltb a1 b1))))))
+
+(def Lt (params (w a Nat) (w b Nat)) (ret Type)
+  (Eq Nat (ltb a b) 1))

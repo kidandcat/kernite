@@ -1,0 +1,60 @@
+; Proofs about Nat and length-indexed vectors. Everything here is a def or
+; theorem: it is checked at compile time and erased (no C is emitted).
+
+; ---- Nat arithmetic -------------------------------------------------------
+
+; add 0 m = m holds by computation; add n 0 = n needs induction.
+(theorem plus_zero (params (0 n Nat)) (ret (Eq Nat (add n Z) n))
+  (match n
+    (Z refl)
+    ((S k) (cong S (plus_zero k)))))
+
+(theorem plus_succ (params (0 n Nat) (0 m Nat)) (ret (Eq Nat (add n (S m)) (S (add n m))))
+  (match n
+    (Z refl)
+    ((S k) (cong S (plus_succ k m)))))
+
+(theorem add_comm (params (0 n Nat) (0 m Nat)) (ret (Eq Nat (add n m) (add m n)))
+  (match n
+    (Z (sym (plus_zero m)))
+    ((S k) (trans (cong S (add_comm k m)) (sym (plus_succ m k))))))
+
+(theorem add_assoc (params (0 a Nat) (0 b Nat) (0 c Nat))
+  (ret (Eq Nat (add (add a b) c) (add a (add b c))))
+  (match a
+    (Z refl)
+    ((S k) (cong S (add_assoc k b c)))))
+
+(theorem two_plus_three (params) (ret (Eq Nat (add 2 3) 5)) refl)
+
+; ---- Length-indexed vectors ----------------------------------------------
+
+; The type says it all: appending n and m elements gives n+m elements.
+(def append (params (0 n Nat) (0 m Nat) (0 a Type) (w xs (Vec n a)) (w ys (Vec m a)))
+  (ret (Vec (add n m) a))
+  (match xs
+    (nil ys)
+    ((cons k h t) (cons h (append k m a t ys)))))
+
+; Total head: only callable on non-empty vectors, no runtime check needed.
+(def head (params (0 n Nat) (0 a Type) (w xs (Vec (S n) a))) (ret a)
+  (match xs
+    ((cons k h t) h)))
+
+(def vmap (params (0 n Nat) (0 a Type) (0 b Type) (w f (-> a b)) (w xs (Vec n a)))
+  (ret (Vec n b))
+  (match xs
+    (nil nil)
+    ((cons k h t) (cons (f h) (vmap k a b f t)))))
+
+; append computes: [1 2] ++ [3] = [1 2 3], checked by evaluation.
+(theorem append_example (params)
+  (ret (Eq (Vec 3 Nat)
+           (append 2 1 Nat (cons 1 (cons 2 nil)) (cons 3 nil))
+           (cons 1 (cons 2 (cons 3 nil)))))
+  refl)
+
+; xs ++ [] has length n+0, which is not definitionally n: transport the
+; result along the proof plus_zero (subst with motive k |-> Vec k a).
+(def append_nil (params (0 n Nat) (0 a Type) (w xs (Vec n a))) (ret (Vec n a))
+  (subst (lam (k) (Vec k a)) (plus_zero n) (append n Z a xs nil)))

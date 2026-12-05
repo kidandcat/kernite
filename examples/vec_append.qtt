@@ -1,0 +1,50 @@
+; Runtime arrays with their length in the type. The caller owns the storage
+; (stack arrays); functions borrow it with read/inout. No allocation.
+
+; Copy xs then ys into out. The type of `out` demands exactly n+m slots, and
+; every index is a (Fin k) whose bound is checked by the type checker:
+; fin_weaken / fin_shift build indices of type (Fin (add n m)).
+(fn vappend
+  (params (w n Nat) (w m Nat)
+          (read xs (Array n U32))
+          (read ys (Array m U32))
+          (inout out (Array (add n m) U32)))
+  (ret Unit)
+  (body
+    (for (i n)
+      (let (w v) (arr_get xs i))
+      (let (w j) (fin_weaken m i))
+      (arr_set out j v))
+    (for (i m)
+      (let (w v) (arr_get ys i))
+      (let (w j) (fin_shift n i))
+      (arr_set out j v))))
+
+(fn fill (params (w n Nat) (inout buf (Array n U32)) (w start U32))
+  (ret Unit)
+  (body
+    (for (i n)
+      (let (w k) (fin_to_u32 i))
+      (let (w v) (add32 start k))
+      (arr_set buf i v))))
+
+(fn sum (params (w n Nat) (read buf (Array n U32))) (ret U32)
+  (body
+    (var acc U32 0)
+    (for (i n)
+      (let (w v) (arr_get buf i))
+      (let (w a2) (add32 acc v))
+      (assign acc a2))
+    (return acc)))
+
+; [1 2 3] ++ [10 11] summed = 6 + 21 = 27, returned as exit code.
+(fn main (params) (ret U32)
+  (body
+    (local a (Array 3 U32) 0)
+    (local b (Array 2 U32) 0)
+    (local out (Array 5 U32) 0)
+    (fill 3 (inout a) 1)
+    (fill 2 (inout b) 10)
+    (vappend 3 2 (read a) (read b) (inout out))
+    (let (w s) (sum 5 (read out)))
+    (return s)))
