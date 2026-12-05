@@ -1,0 +1,5 @@
+; expect: refl cannot prove
+(theorem bogus (params (0 n Nat)) (ret (Eq Nat (add n Z) (S n)))
+  (match n
+    (Z refl)
+    ((S k) (cong S (bogus k)))))

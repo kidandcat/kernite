@@ -1,0 +1,4 @@
+; expect: w bindings are immutable values
+(struct P (x U32))
+(fn bump (params (inout p P)) (ret Unit) (body (set! p x 1)))
+(fn f (params) (ret U32) (body (let (w p) (P 0)) (bump (inout p)) (return 0)))

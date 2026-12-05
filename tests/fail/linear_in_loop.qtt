@@ -1,0 +1,5 @@
+; expect: cannot be consumed inside a loop body
+(struct Tok linear (v U32))
+(fn eat (params (1 t Tok)) (ret Unit) (body (consume t)))
+(fn f (params (1 t Tok)) (ret Unit)
+  (body (for (i 3) (eat t))))

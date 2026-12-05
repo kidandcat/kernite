@@ -1,0 +1,4 @@
+; expect: must be bound with multiplicity 1, not w
+(struct Spi linear (cfg U32))
+(fn mk (params) (ret Spi) (body (let (1 s) (Spi 0)) (return s)))
+(fn main (params) (ret U32) (body (let (w s) (mk)) (return 0)))

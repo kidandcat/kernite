@@ -1,0 +1,8 @@
+; expect: type mismatch
+(fn vappend (params (w n Nat) (w m Nat) (read xs (Array n U32)) (inout out (Array (add m n) U32)))
+  (ret Unit)
+  (body
+    (for (i n)
+      (let (w v) (arr_get xs i))
+      (let (w j) (fin_weaken m i))
+      (arr_set out j v))))

@@ -1,0 +1,3 @@
+; expect: termination check failed
+(theorem absurd (params (0 n Nat)) (ret (Eq Nat Z (S Z)))
+  (absurd n))

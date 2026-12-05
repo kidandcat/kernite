@@ -1,0 +1,8 @@
+; expect: Linear variable 'pkt' consumed at statement 1, cannot be accessed at statement 2
+(struct Buf linear (len U32))
+(fn send (params (1 b Buf)) (ret U32) (body (let (w n) (get b len)) (consume b) (return n)))
+(fn f (params (1 pkt Buf)) (ret U32)
+  (body
+    (let (w a) (send pkt))
+    (let (w b) (send pkt))
+    (return a)))

@@ -1,0 +1,3 @@
+; expect: supply a proof of (Lt i n)
+(fn get (params (w n Nat) (read xs (Array n U32)) (w i Nat)) (ret U32)
+  (body (let (w v) (arr_get xs i)) (return v)))

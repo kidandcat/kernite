@@ -1,0 +1,8 @@
+; expect: refl cannot prove 0 = 1
+(fn set_pixel (params (0 n Nat) (inout buf (Array n U8)) (w idx Nat) (0 h (Lt idx n)) (w v U8))
+  (ret Unit) (body (arr_set buf idx v h)))
+(fn main (params) (ret U32)
+  (body
+    (local fb (Array 16 U8) 0)
+    (set_pixel 16 (inout fb) 20 refl 7)
+    (return 0)))

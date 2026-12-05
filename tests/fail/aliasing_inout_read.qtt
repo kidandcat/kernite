@@ -1,0 +1,8 @@
+; expect: Variable 'data' borrowed as 'read' while already borrowed as 'inout'
+(fn copy (params (inout dst (Array 4 U8)) (read src (Array 4 U8))) (ret Unit)
+  (body (for (i 4) (let (w b) (arr_get src i)) (arr_set dst i b))))
+(fn main (params) (ret U32)
+  (body
+    (local data (Array 4 U8) 0)
+    (copy (inout data) (read data))
+    (return 0)))

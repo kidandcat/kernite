@@ -1,0 +1,3 @@
+; expect: erased variable 'n' (multiplicity 0) cannot be used at runtime
+(fn len (params (0 n Nat) (read xs (Array n U32))) (ret Nat)
+  (body (return n)))

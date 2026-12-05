@@ -1,0 +1,2 @@
+; expect: is a def (erased, compile-time only)
+(fn f (params (w a Nat) (w b Nat)) (ret Nat) (body (let (w c) (add a b)) (return c)))

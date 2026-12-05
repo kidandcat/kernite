@@ -67,6 +67,7 @@ struct FnChecker<'a> {
     indent: usize,
     cnames: Vec<String>,
     is_main: bool,
+    pos: crate::sexp::Pos,
 }
 
 const C_KEYWORDS: &[&str] = &[
@@ -851,9 +852,14 @@ impl<'a> FnChecker<'a> {
     fn finish(&mut self, ret: Option<String>) -> R<()> {
         for l in &self.locals {
             if l.mode == LMode::Linear && l.consumed.is_none() {
+                let what = if l.bound_at == 0 {
+                    format!("Linear parameter '{}'", l.name)
+                } else {
+                    format!("Linear variable '{}' (bound at statement {})", l.name, l.bound_at)
+                };
                 return Err(format!(
-                    "in fn '{}': Linear variable '{}' (bound at statement {}) is never consumed (multiplicity 1 requires exactly one use)",
-                    self.fname, l.name, l.bound_at
+                    "{}: {} is never consumed in fn '{}' (multiplicity 1 requires exactly one use)",
+                    self.pos, what, self.fname
                 ));
             }
         }
@@ -908,6 +914,7 @@ pub fn check_fn(ck: &mut Checker, d: &Sexp) -> R<FnOut> {
         indent: 1,
         cnames: vec![],
         is_main,
+        pos: d.pos(),
     };
     let mut cparams = vec![];
     for (i, (m, x, _, p)) in ps.iter().enumerate() {
@@ -958,7 +965,7 @@ pub fn check_fn(ck: &mut Checker, d: &Sexp) -> R<FnOut> {
         if !matches!(rv, Val::Unit) {
             return err(d, format!("fn '{}' must end with (return x)", name));
         }
-        fc.finish(None).map_err(|e| format!("{}: {}", d.pos(), e))?;
+        fc.finish(None).map_err(|e| format!("{}\n  in fn '{}'", e, name))?;
     }
     let proto = if is_main {
         "int main(void)".to_string()

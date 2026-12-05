@@ -1,0 +1,3 @@
+; expect: used in an unrestricted (w) position
+(fn twice (params (w x U32)) (ret U32) (body (let (w y) (add32 x x)) (return y)))
+(fn f (params (1 x U32)) (ret U32) (body (let (w r) (twice x)) (return r)))

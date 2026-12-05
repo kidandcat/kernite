@@ -1,0 +1,6 @@
+; expect: type mismatch
+(def append (params (0 n Nat) (0 m Nat) (0 a Type) (w xs (Vec n a)) (w ys (Vec m a)))
+  (ret (Vec (add n m) a))
+  (match xs
+    (nil ys)
+    ((cons k h t) (append k m a t ys))))

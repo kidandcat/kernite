@@ -1,0 +1,3 @@
+; expect: cannot move linear value out of borrowed parameter 'u'
+(struct Dev linear (reg U32))
+(fn steal (params (inout u Dev)) (ret Dev) (body (return u)))

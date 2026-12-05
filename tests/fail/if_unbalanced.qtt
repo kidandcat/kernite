@@ -1,0 +1,5 @@
+; expect: consumed in one branch of the if but not in the other
+(struct Tok linear (v U32))
+(fn eat (params (1 t Tok)) (ret Unit) (body (consume t)))
+(fn f (params (1 t Tok) (w c Bool)) (ret Unit)
+  (body (if c (then (eat t)) (else))))
