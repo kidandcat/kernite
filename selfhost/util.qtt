@@ -1,0 +1,470 @@
+; String pool, byte buffer, formatting, C identifier/escaping, error & file utilities.
+(import "types.qtt")
+
+(fn buf_push_str (params (inout b (DynBuf U8)) (w s Str)) (ret Unit)
+  (body
+    (let (w n) (str_len s))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (str_get s i))
+      (dbuf_push b ch)
+      (let (w i2) (add32 i 1))
+      (assign i i2))))
+
+(fn buf_push_buf (params (inout dst (DynBuf U8)) (read src (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len src))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get src i))
+      (dbuf_push dst ch)
+      (let (w i2) (add32 i 1))
+      (assign i i2))))
+
+(fn buf_push_span_raw (params (inout dst (DynBuf U8)) (read pool (DynBuf U8)) (w sp Span)) (ret Unit)
+  (body
+    (let (w off) (get sp off))
+    (let (w len) (get sp len))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i len))
+      (if done (then (break)) (else))
+      (let (w idx) (add32 off i))
+      (let (w ch) (dbuf_get pool idx))
+      (dbuf_push dst ch)
+      (let (w i2) (add32 i 1))
+      (assign i i2))))
+
+(fn buf_push_u32 (params (inout dst (DynBuf U8)) (w n U32)) (ret Unit)
+  (body
+    (let (w is0) (eq32 n 0))
+    (if is0
+      (then
+        (dbuf_push dst '0')
+        (return))
+      (else))
+    (local digs (Array 12 U8) 0)
+    (var cur U32 n)
+    (var cnt U32 0)
+    (while true
+      (let (w z) (eq32 cur 0))
+      (if z (then (break)) (else))
+      (let (w rem) (mod32 cur 10))
+      (let (w d32) (add32 rem 48))
+      (let (w d8) (u32_to_u8 d32))
+      (let (w cn) (u32_to_nat cnt))
+      (if_lt (h cn 12)
+        (then (arr_set digs cn d8 h))
+        (else))
+      (let (w q) (div32 cur 10))
+      (assign cur q)
+      (let (w c2) (add32 cnt 1))
+      (assign cnt c2))
+    (var k U32 cnt)
+    (while true
+      (let (w z) (eq32 k 0))
+      (if z (then (break)) (else))
+      (let (w k1) (sub32 k 1))
+      (assign k k1)
+      (let (w kn) (u32_to_nat k))
+      (if_lt (h kn 12)
+        (then
+          (let (w ch) (arr_get digs kn h))
+          (dbuf_push dst ch))
+        (else)))))
+
+(fn pool_intern_str (params (inout c Comp) (w s Str)) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field c pool)))
+    (let (w len) (str_len s))
+    (buf_push_str (inout (field c pool)) s)
+    (let (w id) (dbuf_len (field c spans)))
+    (let (w sp) (Span off len))
+    (dbuf_push (field c spans) sp)
+    (return id)))
+
+(fn pool_intern_buf (params (inout c Comp) (read b (DynBuf U8))) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field c pool)))
+    (let (w len) (dbuf_len b))
+    (buf_push_buf (inout (field c pool)) (read b))
+    (let (w id) (dbuf_len (field c spans)))
+    (let (w sp) (Span off len))
+    (dbuf_push (field c spans) sp)
+    (return id)))
+
+(fn pool_intern_tmp (params (inout c Comp)) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field c pool)))
+    (let (w len) (dbuf_len (field c tmp_str)))
+    (buf_push_buf (inout (field c pool)) (read (field c tmp_str)))
+    (let (w id) (dbuf_len (field c spans)))
+    (let (w sp) (Span off len))
+    (dbuf_push (field c spans) sp)
+    (return id)))
+
+(fn pool_intern_slice (params (inout c Comp) (w off U32) (w len U32)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c spans)))
+    (let (w sp) (Span off len))
+    (dbuf_push (field c spans) sp)
+    (return id)))
+
+(fn span_push_to (params (read c Comp) (inout dst (DynBuf U8)) (w sid U32)) (ret Unit)
+  (body
+    (let (w sp) (dbuf_get (field c spans) sid))
+    (buf_push_span_raw (inout dst) (read (field c pool)) sp)))
+
+(fn span_eq (params (read c Comp) (w a U32) (w b U32)) (ret Bool)
+  (body
+    (let (w same_id) (eq32 a b))
+    (if same_id (then (return true)) (else))
+    (let (w sa) (dbuf_get (field c spans) a))
+    (let (w sb) (dbuf_get (field c spans) b))
+    (let (w la) (get sa len))
+    (let (w lb) (get sb len))
+    (let (w ne) (ne32 la lb))
+    (if ne (then (return false)) (else))
+    (let (w oa) (get sa off))
+    (let (w ob) (get sb off))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i la))
+      (if done (then (break)) (else))
+      (let (w ia) (add32 oa i))
+      (let (w ib) (add32 ob i))
+      (let (w ca) (dbuf_get (field c pool) ia))
+      (let (w cb) (dbuf_get (field c pool) ib))
+      (let (w diff) (ne8 ca cb))
+      (if diff (then (return false)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return true)))
+
+(fn span_eq_str (params (read c Comp) (w sid U32) (w s Str)) (ret Bool)
+  (body
+    (let (w sp) (dbuf_get (field c spans) sid))
+    (let (w la) (get sp len))
+    (let (w lb) (str_len s))
+    (let (w ne) (ne32 la lb))
+    (if ne (then (return false)) (else))
+    (let (w oa) (get sp off))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i la))
+      (if done (then (break)) (else))
+      (let (w ia) (add32 oa i))
+      (let (w ca) (dbuf_get (field c pool) ia))
+      (let (w cb) (str_get s i))
+      (let (w diff) (ne8 ca cb))
+      (if diff (then (return false)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return true)))
+
+(fn buf_eq_str (params (read b (DynBuf U8)) (w s Str)) (ret Bool)
+  (body
+    (let (w la) (dbuf_len b))
+    (let (w lb) (str_len s))
+    (let (w ne) (ne32 la lb))
+    (if ne (then (return false)) (else))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i la))
+      (if done (then (break)) (else))
+      (let (w ca) (dbuf_get b i))
+      (let (w cb) (str_get s i))
+      (let (w diff) (ne8 ca cb))
+      (if diff (then (return false)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return true)))
+
+(fn is_ascii_alpha (params (w ch U8)) (ret Bool)
+  (body
+    (let (w lo1) (ge8 ch 'a'))
+    (let (w hi1) (le8 ch 'z'))
+    (let (w lower) (andb lo1 hi1))
+    (let (w lo2) (ge8 ch 'A'))
+    (let (w hi2) (le8 ch 'Z'))
+    (let (w upper) (andb lo2 hi2))
+    (let (w r) (orb lower upper))
+    (return r)))
+
+(fn is_ascii_digit (params (w ch U8)) (ret Bool)
+  (body
+    (let (w lo) (ge8 ch '0'))
+    (let (w hi) (le8 ch '9'))
+    (let (w r) (andb lo hi))
+    (return r)))
+
+(fn is_ascii_alnum (params (w ch U8)) (ret Bool)
+  (body
+    (let (w a) (is_ascii_alpha ch))
+    (let (w d) (is_ascii_digit ch))
+    (let (w r) (orb a d))
+    (return r)))
+
+(fn is_c_keyword (params (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w k01) (buf_eq_str (read b) "auto")) (if k01 (then (return true)) (else))
+    (let (w k02) (buf_eq_str (read b) "break")) (if k02 (then (return true)) (else))
+    (let (w k03) (buf_eq_str (read b) "case")) (if k03 (then (return true)) (else))
+    (let (w k04) (buf_eq_str (read b) "char")) (if k04 (then (return true)) (else))
+    (let (w k05) (buf_eq_str (read b) "const")) (if k05 (then (return true)) (else))
+    (let (w k06) (buf_eq_str (read b) "continue")) (if k06 (then (return true)) (else))
+    (let (w k07) (buf_eq_str (read b) "default")) (if k07 (then (return true)) (else))
+    (let (w k08) (buf_eq_str (read b) "do")) (if k08 (then (return true)) (else))
+    (let (w k09) (buf_eq_str (read b) "double")) (if k09 (then (return true)) (else))
+    (let (w k10) (buf_eq_str (read b) "else")) (if k10 (then (return true)) (else))
+    (let (w k11) (buf_eq_str (read b) "enum")) (if k11 (then (return true)) (else))
+    (let (w k12) (buf_eq_str (read b) "extern")) (if k12 (then (return true)) (else))
+    (let (w k13) (buf_eq_str (read b) "float")) (if k13 (then (return true)) (else))
+    (let (w k14) (buf_eq_str (read b) "for")) (if k14 (then (return true)) (else))
+    (let (w k15) (buf_eq_str (read b) "goto")) (if k15 (then (return true)) (else))
+    (let (w k16) (buf_eq_str (read b) "if")) (if k16 (then (return true)) (else))
+    (let (w k17) (buf_eq_str (read b) "inline")) (if k17 (then (return true)) (else))
+    (let (w k18) (buf_eq_str (read b) "int")) (if k18 (then (return true)) (else))
+    (let (w k19) (buf_eq_str (read b) "long")) (if k19 (then (return true)) (else))
+    (let (w k20) (buf_eq_str (read b) "register")) (if k20 (then (return true)) (else))
+    (let (w k21) (buf_eq_str (read b) "restrict")) (if k21 (then (return true)) (else))
+    (let (w k22) (buf_eq_str (read b) "return")) (if k22 (then (return true)) (else))
+    (let (w k23) (buf_eq_str (read b) "short")) (if k23 (then (return true)) (else))
+    (let (w k24) (buf_eq_str (read b) "signed")) (if k24 (then (return true)) (else))
+    (let (w k25) (buf_eq_str (read b) "sizeof")) (if k25 (then (return true)) (else))
+    (let (w k26) (buf_eq_str (read b) "static")) (if k26 (then (return true)) (else))
+    (let (w k27) (buf_eq_str (read b) "struct")) (if k27 (then (return true)) (else))
+    (let (w k28) (buf_eq_str (read b) "switch")) (if k28 (then (return true)) (else))
+    (let (w k29) (buf_eq_str (read b) "typedef")) (if k29 (then (return true)) (else))
+    (let (w k30) (buf_eq_str (read b) "union")) (if k30 (then (return true)) (else))
+    (let (w k31) (buf_eq_str (read b) "unsigned")) (if k31 (then (return true)) (else))
+    (let (w k32) (buf_eq_str (read b) "void")) (if k32 (then (return true)) (else))
+    (let (w k33) (buf_eq_str (read b) "volatile")) (if k33 (then (return true)) (else))
+    (let (w k34) (buf_eq_str (read b) "while")) (if k34 (then (return true)) (else))
+    (let (w k35) (buf_eq_str (read b) "bool")) (if k35 (then (return true)) (else))
+    (let (w k36) (buf_eq_str (read b) "true")) (if k36 (then (return true)) (else))
+    (let (w k37) (buf_eq_str (read b) "false")) (if k37 (then (return true)) (else))
+    (let (w k38) (buf_eq_str (read b) "main")) (if k38 (then (return true)) (else))
+    (let (w k39) (buf_eq_str (read b) "uint8_t")) (if k39 (then (return true)) (else))
+    (let (w k40) (buf_eq_str (read b) "uint32_t")) (if k40 (then (return true)) (else))
+    (let (w k41) (buf_eq_str (read b) "size_t")) (if k41 (then (return true)) (else))
+    (let (w k42) (buf_eq_str (read b) "FILE")) (if k42 (then (return true)) (else))
+    (let (w k43) (buf_eq_str (read b) "NULL")) (if k43 (then (return true)) (else))
+    (let (w k44) (buf_eq_str (read b) "QttStr")) (if k44 (then (return true)) (else))
+    (return false)))
+
+(fn c_ident_span (params (inout c Comp) (w sid U32)) (ret U32)
+  (body
+    (let (1 tmp) (dbuf_new U8 32))
+    (let (w sp) (dbuf_get (field c spans) sid))
+    (let (w off) (get sp off))
+    (let (w len) (get sp len))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i len))
+      (if done (then (break)) (else))
+      (let (w idx) (add32 off i))
+      (let (w ch) (dbuf_get (field c pool) idx))
+      (let (w ok) (is_ascii_alnum ch))
+      (if ok
+        (then (dbuf_push tmp ch))
+        (else (dbuf_push tmp '_')))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w kw) (is_c_keyword (read tmp)))
+    (if kw
+      (then (dbuf_push tmp '_'))
+      (else))
+    (let (w res) (pool_intern_buf (inout c) (read tmp)))
+    (dbuf_free tmp)
+    (return res)))
+
+(fn buf_push_c_escaped (params (inout dst (DynBuf U8)) (read pool (DynBuf U8)) (w sp Span)) (ret Unit)
+  (body
+    (dbuf_push dst '"')
+    (let (w off) (get sp off))
+    (let (w len) (get sp len))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i len))
+      (if done (then (break)) (else))
+      (let (w idx) (add32 off i))
+      (let (w b) (dbuf_get pool idx))
+      (let (w b32) (u8_to_u32 b))
+      (let (w is_bs) (eq8 b '\\'))
+      (let (w is_qt) (eq8 b '"'))
+      (let (w is_nl) (eq8 b '\n'))
+      (let (w is_cr) (eq8 b '\r'))
+      (let (w is_tb) (eq8 b '\t'))
+      (let (w is_z) (eq32 b32 0))
+      (if is_bs
+        (then (buf_push_str (inout dst) "\\\\"))
+        (else
+          (if is_qt
+            (then (buf_push_str (inout dst) "\\\""))
+            (else
+              (if is_nl
+                (then (buf_push_str (inout dst) "\\n"))
+                (else
+                  (if is_cr
+                    (then (buf_push_str (inout dst) "\\r"))
+                    (else
+                      (if is_tb
+                        (then (buf_push_str (inout dst) "\\t"))
+                        (else
+                          (if is_z
+                            (then (buf_push_str (inout dst) "\\000"))
+                            (else
+                              (let (w p1) (ge32 b32 32))
+                              (let (w p2) (le32 b32 126))
+                              (let (w pr) (andb p1 p2))
+                              (if pr
+                                (then (dbuf_push dst b))
+                                (else
+                                  (dbuf_push dst '\\')
+                                  (let (w d0) (div32 b32 64))
+                                  (let (w r0) (mod32 b32 64))
+                                  (let (w d1) (div32 r0 8))
+                                  (let (w d2) (mod32 r0 8))
+                                  (let (w c0) (add32 d0 48))
+                                  (let (w c1) (add32 d1 48))
+                                  (let (w c2) (add32 d2 48))
+                                  (let (w u0) (u32_to_u8 c0))
+                                  (let (w u1) (u32_to_u8 c1))
+                                  (let (w u2) (u32_to_u8 c2))
+                                  (dbuf_push dst u0)
+                                  (dbuf_push dst u1)
+                                  (dbuf_push dst u2)))))))))))))))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (dbuf_push dst '"')))
+
+; ---- Error reporting helpers ----------------------------------------------
+(fn err_start (params (inout c Comp) (w line U32) (w col U32)) (ret Bool)
+  (body
+    (let (w already) (get c has_err))
+    (if already (then (return false)) (else))
+    (set! c has_err true)
+    (dbuf_clear (field c err_buf))
+    (buf_push_u32 (inout (field c err_buf)) line)
+    (dbuf_push (field c err_buf) ':')
+    (buf_push_u32 (inout (field c err_buf)) col)
+    (buf_push_str (inout (field c err_buf)) ": ")
+    (return true)))
+
+(fn err_msg (params (inout c Comp) (w line U32) (w col U32) (w msg Str)) (ret Unit)
+  (body
+    (let (w ok) (err_start (inout c) line col))
+    (if ok
+      (then (buf_push_str (inout (field c err_buf)) msg))
+      (else))))
+
+(fn err_at (params (inout c Comp) (w sid U32) (w msg Str)) (ret Unit)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) sid))
+    (let (w ln) (get nd line))
+    (let (w cl) (get nd col))
+    (err_msg (inout c) ln cl msg)))
+
+(fn err_append_str (params (inout c Comp) (w s Str)) (ret Unit)
+  (body
+    (buf_push_str (inout (field c err_buf)) s)))
+
+(fn err_append_span (params (inout c Comp) (w sid U32)) (ret Unit)
+  (body
+    (let (w sp) (dbuf_get (field c spans) sid))
+    (buf_push_span_raw (inout (field c err_buf)) (read (field c pool)) sp)))
+
+(fn err_append_u32 (params (inout c Comp) (w n U32)) (ret Unit)
+  (body
+    (buf_push_u32 (inout (field c err_buf)) n)))
+
+; ---- Persistent U32List helpers -------------------------------------------
+(fn u32list_push (params (inout c Comp) (w head U32) (w v U32)) (ret U32)
+  (body
+    (let (w prev_nd) (dbuf_get (field c u32list) head))
+    (let (w plen) (get prev_nd len))
+    (let (w nlen) (add32 plen 1))
+    (let (w id) (dbuf_len (field c u32list)))
+    (let (w nd) (U32ListNode v head nlen))
+    (dbuf_push (field c u32list) nd)
+    (return id)))
+
+(fn u32list_get_top (params (read c Comp) (w head U32) (w idx U32)) (ret U32)
+  (body
+    (var cur U32 head)
+    (var k U32 idx)
+    (while true
+      (let (w nd) (dbuf_get (field c u32list) cur))
+      (let (w z) (eq32 k 0))
+      (if z
+        (then
+          (let (w v) (get nd val))
+          (return v))
+        (else))
+      (let (w prev) (get nd prev))
+      (assign cur prev)
+      (let (w k1) (sub32 k 1))
+      (assign k k1))
+    (return 0)))
+
+(fn u32list_get_level (params (read c Comp) (w head U32) (w lvl U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c u32list) head))
+    (let (w len) (get nd len))
+    (let (w l1) (sub32 len 1))
+    (let (w idx) (sub32 l1 lvl))
+    (let (w r) (u32list_get_top (read c) head idx))
+    (return r)))
+
+; ---- File reading & path helpers ------------------------------------------
+(fn read_file_to_buf (params (read path (DynBuf U8)) (inout dst (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 f) (io_open_read path))
+    (let (w ok) (io_is_valid f))
+    (if ok
+      (then)
+      (else
+        (io_close f)
+        (return false)))
+    (while true
+      (let (w ch) (io_read_byte f))
+      (let (w eof) (eq32 ch 256))
+      (if eof (then (break)) (else))
+      (let (w b) (u32_to_u8 ch))
+      (dbuf_push dst b))
+    (io_close f)
+    (return true)))
+
+(fn path_dirname (params (read path (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len path))
+    (var last_slash U32 4294967295)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get path i))
+      (let (w is_sl) (eq8 ch '/'))
+      (if is_sl
+        (then (assign last_slash i))
+        (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w none) (none_id))
+    (let (w no_sl) (eq32 last_slash none))
+    (if no_sl
+      (then (return))
+      (else))
+    (var j U32 0)
+    (while true
+      (let (w done) (gt32 j last_slash))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get path j))
+      (dbuf_push out ch)
+      (let (w j2) (add32 j 1))
+      (assign j j2))))

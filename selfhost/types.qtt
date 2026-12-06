@@ -1,0 +1,440 @@
+; Data structures and linear arena state for the self-hosted qttc compiler.
+
+; ---- Basic string span into Comp.pool -------------------------------------
+(struct Span (off U32) (len U32))
+
+; ---- S-expressions --------------------------------------------------------
+(enum SexpKind
+  (SkAtom)
+  (SkNum)
+  (SkStr)
+  (SkList))
+
+(struct SexpNode
+  (kind SexpKind)
+  (line U32)
+  (col U32)
+  (a U32)
+  (b U32))
+
+; ---- Core QTT Terms & Values ----------------------------------------------
+; Multiplicity: 0 = Zero, 1 = One, 2 = Many
+; PMode: 0 = Zero, 1 = One, 2 = Many, 3 = Inout, 4 = Read
+
+(enum TermTag
+  (TmVar)
+  (TmGlobal)
+  (TmType)
+  (TmPi)
+  (TmLam)
+  (TmApp)
+  (TmNat)
+  (TmZero)
+  (TmSucc)
+  (TmU32)
+  (TmU8)
+  (TmBool)
+  (TmUnit)
+  (TmStr)
+  (TmFile)
+  (TmDynBuf)
+  (TmLit)
+  (TmBoolLit)
+  (TmStrLit)
+  (TmTT)
+  (TmEq)
+  (TmRefl)
+  (TmVec)
+  (TmNil)
+  (TmCons)
+  (TmFin)
+  (TmArray)
+  (TmStruct)
+  (TmEnum)
+  (TmNatCase)
+  (TmVecCase)
+  (TmEqOp)
+  (TmSubst))
+
+(struct TermNode
+  (tag TermTag)
+  (a U32)
+  (b U32)
+  (c U32)
+  (d U32))
+
+(enum ValTag
+  (VlNeu)
+  (VlType)
+  (VlPi)
+  (VlLam)
+  (VlNat)
+  (VlZero)
+  (VlSucc)
+  (VlU32)
+  (VlU8)
+  (VlBool)
+  (VlUnit)
+  (VlStr)
+  (VlFile)
+  (VlDynBuf)
+  (VlLit)
+  (VlBoolLit)
+  (VlStrLit)
+  (VlTT)
+  (VlEq)
+  (VlRefl)
+  (VlVec)
+  (VlNil)
+  (VlCons)
+  (VlFin)
+  (VlArray)
+  (VlStruct)
+  (VlEnum)
+  (VlEqOp)
+  (VlSubst))
+
+(struct ValNode
+  (tag ValTag)
+  (a U32)
+  (b U32)
+  (c U32)
+  (d U32))
+
+; Persistent cons-list of U32 (used for Env, types, names)
+(struct U32ListNode
+  (val U32)
+  (prev U32)
+  (len U32))
+
+(struct ClosNode
+  (env U32)
+  (body U32))
+
+(enum ElimKind
+  (EkApp)
+  (EkNatCase)
+  (EkVecCase))
+
+(struct ElimNode
+  (kind ElimKind)
+  (a U32)
+  (b U32)
+  (c U32)
+  (prev U32))
+
+(struct DecrNode
+  (lvl U32)
+  (param U32)
+  (prev U32))
+
+; Elaborator context (pure value, O(1) copy)
+(struct Ctx
+  (env U32)
+  (types U32)
+  (names U32)
+  (decr U32)
+  (depth U32))
+
+; ---- Global tables --------------------------------------------------------
+(struct GDefNode
+  (name U32)
+  (ty U32)
+  (term U32)
+  (has_term Bool)
+  (arity U32))
+
+(struct FieldDef
+  (name U32)
+  (ty U32))
+
+(struct StructDefNode
+  (name U32)
+  (fstart U32)
+  (flen U32)
+  (linear Bool))
+
+(struct VariantDefNode
+  (name U32)
+  (enum_idx U32)
+  (vidx U32)
+  (tstart U32)
+  (tlen U32))
+
+(struct EnumDefNode
+  (name U32)
+  (vstart U32)
+  (vlen U32)
+  (linear Bool))
+
+(struct ParamDef
+  (mode U32)
+  (name U32)
+  (ty_tm U32))
+
+(struct FnSigNode
+  (name U32)
+  (pstart U32)
+  (plen U32)
+  (ret_tm U32)
+  (is_extern Bool))
+
+(struct PendingFn
+  (sexp U32)
+  (name U32)
+  (proto U32))
+
+; ---- Runtime fn checker tables --------------------------------------------
+; LMode: 0=Erased, 1=Linear, 2=Many, 3=Inout, 4=Read, 5=Place, 6=Var
+; Use:   0=Move, 1=Copy, 2=Read, 3=Inout
+
+(struct LocalNode
+  (name U32)
+  (level U32)
+  (mode U32)
+  (cname U32)
+  (consumed Bool)
+  (consumed_at U32)
+  (bound_at U32)
+  (loop_depth U32)
+  (uses U32)
+  (ptr Bool))
+
+(struct PlaceRes
+  (root_idx U32)
+  (has_fields Bool)
+  (ty U32)
+  (c_val U32)
+  (c_addr U32))
+
+(struct ExprRes
+  (has_core Bool)
+  (core U32)
+  (ty U32)
+  (c_span U32)
+  (has_alias Bool)
+  (alias_idx U32))
+
+(struct InferRes
+  (term U32)
+  (ty U32))
+
+(struct AtomRes
+  (term U32)
+  (ty U32)
+  (c_span U32))
+
+(struct EqRes
+  (proof U32)
+  (ty U32)
+  (x U32)
+  (y U32))
+
+(struct CongFnRes
+  (fv U32)
+  (bty U32))
+
+(struct PathItem
+  (root U32)
+  (fstart U32)
+  (flen U32)
+  (kind U32)) ; 0=value, 1=read, 2=inout
+
+; ---- Main linear compiler state -------------------------------------------
+(struct Comp linear
+  ; String pool & spans
+  (pool (DynBuf U8))
+  (spans (DynBuf Span))
+  (err_buf (DynBuf U8))
+  (out_c (DynBuf U8))
+  (has_err Bool)
+  ; Import tracking
+  (visited_imports (DynBuf U32))
+  ; Sexp arena
+  (sexps (DynBuf SexpNode))
+  (sexp_kids (DynBuf U32))
+  ; Core NbE arena
+  (terms (DynBuf TermNode))
+  (vals (DynBuf ValNode))
+  (u32list (DynBuf U32ListNode))
+  (closures (DynBuf ClosNode))
+  (elims (DynBuf ElimNode))
+  (decrs (DynBuf DecrNode))
+  ; Global tables
+  (gdefs (DynBuf GDefNode))
+  (struct_fields (DynBuf FieldDef))
+  (structs (DynBuf StructDefNode))
+  (variant_tys (DynBuf U32))
+  (variants (DynBuf VariantDefNode))
+  (enums (DynBuf EnumDefNode))
+  (fn_params (DynBuf ParamDef))
+  (fns (DynBuf FnSigNode))
+  (pending_fns (DynBuf PendingFn))
+  ; Current def being checked
+  (has_cur_def Bool)
+  (cur_def_name U32)
+  (cur_def_arity U32)
+  ; Runtime fn checker state
+  (fn_name U32)
+  (fn_ret U32)
+  (fn_pos_line U32)
+  (fn_pos_col U32)
+  (fn_is_main Bool)
+  (fn_stmt U32)
+  (fn_loop_depth U32)
+  (fn_indent U32)
+  (locals (DynBuf LocalNode))
+  (rt_env (DynBuf U32))
+  (rt_types (DynBuf U32))
+  (rt_names (DynBuf U32))
+  (loop_scopes (DynBuf U32))
+  (cnames (DynBuf U32))
+  (fn_out (DynBuf U8))
+  ; Codegen buffers & flags
+  (used_str Bool)
+  (used_str_eq Bool)
+  (used_file Bool)
+  (used_open_file Bool)
+  (used_read_byte Bool)
+  (used_write_buf Bool)
+  (used_args Bool)
+  (used_argv_push Bool)
+  (dbuf_types (DynBuf U32))
+  (dbuf_helpers (DynBuf U32))
+  (c_inc_seen (DynBuf U32))
+  (c_includes_c (DynBuf U8))
+  (types_c (DynBuf U8))
+  (helpers_c (DynBuf U8))
+  (extern_protos_c (DynBuf U8))
+  (protos_c (DynBuf U8))
+  (bodies_c (DynBuf U8))
+  ; Scratch buffers for exclusivity/match
+  (tmp_u32 (DynBuf U32))
+  (tmp_str (DynBuf U8)))
+
+(fn none_id (params) (ret U32)
+  (body (return 4294967295)))
+
+(fn comp_new (params) (ret Comp)
+  (body
+    (let (1 pool) (dbuf_new U8 65536))
+    (let (1 spans) (dbuf_new Span 4096))
+    (let (1 err_buf) (dbuf_new U8 256))
+    (let (1 out_c) (dbuf_new U8 65536))
+    (let (1 visited_imports) (dbuf_new U32 16))
+    (let (1 sexps) (dbuf_new SexpNode 4096))
+    (let (1 sexp_kids) (dbuf_new U32 8192))
+    (let (1 terms) (dbuf_new TermNode 4096))
+    (let (1 vals) (dbuf_new ValNode 4096))
+    (let (1 u32list) (dbuf_new U32ListNode 4096))
+    (let (1 closures) (dbuf_new ClosNode 1024))
+    (let (1 elims) (dbuf_new ElimNode 1024))
+    (let (1 decrs) (dbuf_new DecrNode 256))
+    (let (1 gdefs) (dbuf_new GDefNode 128))
+    (let (1 struct_fields) (dbuf_new FieldDef 256))
+    (let (1 structs) (dbuf_new StructDefNode 64))
+    (let (1 variant_tys) (dbuf_new U32 256))
+    (let (1 variants) (dbuf_new VariantDefNode 128))
+    (let (1 enums) (dbuf_new EnumDefNode 64))
+    (let (1 fn_params) (dbuf_new ParamDef 512))
+    (let (1 fns) (dbuf_new FnSigNode 256))
+    (let (1 pending_fns) (dbuf_new PendingFn 256))
+    (let (1 locals) (dbuf_new LocalNode 128))
+    (let (1 rt_env) (dbuf_new U32 128))
+    (let (1 rt_types) (dbuf_new U32 128))
+    (let (1 rt_names) (dbuf_new U32 128))
+    (let (1 loop_scopes) (dbuf_new U32 16))
+    (let (1 cnames) (dbuf_new U32 128))
+    (let (1 fn_out) (dbuf_new U8 8192))
+    (let (1 dbuf_types) (dbuf_new U32 32))
+    (let (1 dbuf_helpers) (dbuf_new U32 64))
+    (let (1 c_inc_seen) (dbuf_new U32 16))
+    (let (1 c_includes_c) (dbuf_new U8 256))
+    (let (1 types_c) (dbuf_new U8 8192))
+    (let (1 helpers_c) (dbuf_new U8 4096))
+    (let (1 extern_protos_c) (dbuf_new U8 512))
+    (let (1 protos_c) (dbuf_new U8 4096))
+    (let (1 bodies_c) (dbuf_new U8 65536))
+    (let (1 tmp_u32) (dbuf_new U32 256))
+    (let (1 tmp_str) (dbuf_new U8 1024))
+    ; Push sentinel 0 entries so 0 represents empty list / empty span
+    (let (w sp0) (Span 0 0))
+    (dbuf_push spans sp0)
+    (let (w ul0) (U32ListNode 0 0 0))
+    (dbuf_push u32list ul0)
+    (let (w el0) (ElimNode EkApp 0 0 0 0))
+    (dbuf_push elims el0)
+    (let (w dc0) (DecrNode 0 0 0))
+    (dbuf_push decrs dc0)
+    (let (w tm0) (TermNode TmType 0 0 0 0))
+    (dbuf_push terms tm0)
+    (let (w vl0) (ValNode VlType 0 0 0 0))
+    (dbuf_push vals vl0)
+    (let (1 c) (Comp
+      pool spans err_buf out_c false
+      visited_imports
+      sexps sexp_kids
+      terms vals u32list closures elims decrs
+      gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
+      false 0 0
+      0 0 0 0 false 0 0 1
+      locals rt_env rt_types rt_names loop_scopes cnames fn_out
+      false false false false false false false false
+      dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
+      tmp_u32 tmp_str))
+    (return c)))
+
+(fn comp_free (params (1 c Comp)) (ret Unit)
+  (body
+    (unpack c (
+      pool spans err_buf out_c _
+      visited_imports
+      sexps sexp_kids
+      terms vals u32list closures elims decrs
+      gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
+      _ _ _
+      _ _ _ _ _ _ _ _
+      locals rt_env rt_types rt_names loop_scopes cnames fn_out
+      _ _ _ _ _ _ _ _
+      dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
+      tmp_u32 tmp_str))
+    (dbuf_free pool)
+    (dbuf_free spans)
+    (dbuf_free err_buf)
+    (dbuf_free out_c)
+    (dbuf_free visited_imports)
+    (dbuf_free sexps)
+    (dbuf_free sexp_kids)
+    (dbuf_free terms)
+    (dbuf_free vals)
+    (dbuf_free u32list)
+    (dbuf_free closures)
+    (dbuf_free elims)
+    (dbuf_free decrs)
+    (dbuf_free gdefs)
+    (dbuf_free struct_fields)
+    (dbuf_free structs)
+    (dbuf_free variant_tys)
+    (dbuf_free variants)
+    (dbuf_free enums)
+    (dbuf_free fn_params)
+    (dbuf_free fns)
+    (dbuf_free pending_fns)
+    (dbuf_free locals)
+    (dbuf_free rt_env)
+    (dbuf_free rt_types)
+    (dbuf_free rt_names)
+    (dbuf_free loop_scopes)
+    (dbuf_free cnames)
+    (dbuf_free fn_out)
+    (dbuf_free dbuf_types)
+    (dbuf_free dbuf_helpers)
+    (dbuf_free c_inc_seen)
+    (dbuf_free c_includes_c)
+    (dbuf_free types_c)
+    (dbuf_free helpers_c)
+    (dbuf_free extern_protos_c)
+    (dbuf_free protos_c)
+    (dbuf_free bodies_c)
+    (dbuf_free tmp_u32)
+    (dbuf_free tmp_str)))

@@ -1,0 +1,1136 @@
+; Core QTT terms, values, Normalization by Evaluation (NbE), conversion and pretty printer.
+(import "sexp.qtt")
+
+; ---- Constructors for Term and Val nodes ----------------------------------
+(fn mk_term (params (inout c Comp) (w tag TermTag) (w a U32) (w b U32) (w cc U32) (w d U32)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c terms)))
+    (let (w nd) (TermNode tag a b cc d))
+    (dbuf_push (field c terms) nd)
+    (return id)))
+
+(fn mk_val (params (inout c Comp) (w tag ValTag) (w a U32) (w b U32) (w cc U32) (w d U32)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c vals)))
+    (let (w nd) (ValNode tag a b cc d))
+    (dbuf_push (field c vals) nd)
+    (return id)))
+
+(fn mk_clos (params (inout c Comp) (w env U32) (w body U32)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c closures)))
+    (let (w nd) (ClosNode env body))
+    (dbuf_push (field c closures) nd)
+    (return id)))
+
+(fn mk_elim (params (inout c Comp) (w k ElimKind) (w a U32) (w b U32) (w cc U32) (w prev U32)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c elims)))
+    (let (w nd) (ElimNode k a b cc prev))
+    (dbuf_push (field c elims) nd)
+    (return id)))
+
+(fn vl_var (params (inout c Comp) (w lvl U32)) (ret U32)
+  (body
+    (let (w v) (mk_val (inout c) VlNeu 0 lvl 0 0))
+    (return v)))
+
+(fn find_gdef (params (read c Comp) (w name_sp U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field c gdefs)))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w gd) (dbuf_get (field c gdefs) i))
+      (let (w gn) (get gd name))
+      (let (w eq) (span_eq (read c) gn name_sp))
+      (if eq (then (return i)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w none) (none_id))
+    (return none)))
+
+; ---- NbE evaluation -------------------------------------------------------
+(fn core_eval (params (inout c Comp) (w env U32) (w tm_id U32)) (ret U32)
+  (body
+    (let (w tm) (dbuf_get (field c terms) tm_id))
+    (let (w tag) (get tm tag))
+    (let (w a) (get tm a))
+    (let (w b) (get tm b))
+    (let (w cc) (get tm c))
+    (let (w d) (get tm d))
+    (match tag
+      (TmVar
+        (let (w v) (u32list_get_top (read c) env a))
+        (return v))
+      (TmGlobal
+        (let (w gi) (find_gdef (read c) a))
+        (let (w none) (none_id))
+        (let (w found) (ne32 gi none))
+        (if found
+          (then
+            (let (w gd) (dbuf_get (field c gdefs) gi))
+            (let (w ht) (get gd has_term))
+            (let (w ar) (get gd arity))
+            (let (w ar0) (eq32 ar 0))
+            (let (w unfold) (andb ht ar0))
+            (if unfold
+              (then
+                (let (w body) (get gd term))
+                (let (w v) (core_eval (inout c) 0 body))
+                (return v))
+              (else)))
+          (else))
+        (let (w v) (mk_val (inout c) VlNeu 1 a 0 0))
+        (return v))
+      (TmType
+        (let (w v) (mk_val (inout c) VlType 0 0 0 0))
+        (return v))
+      (TmPi
+        (let (w av) (core_eval (inout c) env cc))
+        (let (w cl) (mk_clos (inout c) env d))
+        (let (w v) (mk_val (inout c) VlPi a b av cl))
+        (return v))
+      (TmLam
+        (let (w v) (mk_val (inout c) VlLam a env b 0))
+        (return v))
+      (TmApp
+        (let (w fv) (core_eval (inout c) env a))
+        (let (w av) (core_eval (inout c) env b))
+        (let (w v) (core_app (inout c) fv av))
+        (return v))
+      (TmNat
+        (let (w v) (mk_val (inout c) VlNat 0 0 0 0))
+        (return v))
+      (TmZero
+        (let (w v) (mk_val (inout c) VlZero 0 0 0 0))
+        (return v))
+      (TmSucc
+        (let (w nv) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlSucc nv 0 0 0))
+        (return v))
+      (TmU32
+        (let (w v) (mk_val (inout c) VlU32 0 0 0 0))
+        (return v))
+      (TmU8
+        (let (w v) (mk_val (inout c) VlU8 0 0 0 0))
+        (return v))
+      (TmBool
+        (let (w v) (mk_val (inout c) VlBool 0 0 0 0))
+        (return v))
+      (TmUnit
+        (let (w v) (mk_val (inout c) VlUnit 0 0 0 0))
+        (return v))
+      (TmStr
+        (let (w v) (mk_val (inout c) VlStr 0 0 0 0))
+        (return v))
+      (TmFile
+        (let (w v) (mk_val (inout c) VlFile 0 0 0 0))
+        (return v))
+      (TmDynBuf
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlDynBuf av 0 0 0))
+        (return v))
+      (TmLit
+        (let (w v) (mk_val (inout c) VlLit a 0 0 0))
+        (return v))
+      (TmBoolLit
+        (let (w v) (mk_val (inout c) VlBoolLit a 0 0 0))
+        (return v))
+      (TmStrLit
+        (let (w v) (mk_val (inout c) VlStrLit a 0 0 0))
+        (return v))
+      (TmTT
+        (let (w v) (mk_val (inout c) VlTT 0 0 0 0))
+        (return v))
+      (TmEq
+        (let (w av) (core_eval (inout c) env a))
+        (let (w xv) (core_eval (inout c) env b))
+        (let (w yv) (core_eval (inout c) env cc))
+        (let (w v) (mk_val (inout c) VlEq av xv yv 0))
+        (return v))
+      (TmRefl
+        (let (w v) (mk_val (inout c) VlRefl 0 0 0 0))
+        (return v))
+      (TmVec
+        (let (w nv) (core_eval (inout c) env a))
+        (let (w av) (core_eval (inout c) env b))
+        (let (w v) (mk_val (inout c) VlVec nv av 0 0))
+        (return v))
+      (TmNil
+        (let (w v) (mk_val (inout c) VlNil 0 0 0 0))
+        (return v))
+      (TmCons
+        (let (w kv) (core_eval (inout c) env a))
+        (let (w hv) (core_eval (inout c) env b))
+        (let (w tv) (core_eval (inout c) env cc))
+        (let (w v) (mk_val (inout c) VlCons kv hv tv 0))
+        (return v))
+      (TmFin
+        (let (w nv) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlFin nv 0 0 0))
+        (return v))
+      (TmArray
+        (let (w nv) (core_eval (inout c) env a))
+        (let (w av) (core_eval (inout c) env b))
+        (let (w v) (mk_val (inout c) VlArray nv av 0 0))
+        (return v))
+      (TmStruct
+        (let (w v) (mk_val (inout c) VlStruct a 0 0 0))
+        (return v))
+      (TmEnum
+        (let (w v) (mk_val (inout c) VlEnum a 0 0 0))
+        (return v))
+      (TmNatCase
+        (let (w sv) (core_eval (inout c) env a))
+        (let (w v) (core_nat_case (inout c) sv env b cc))
+        (return v))
+      (TmVecCase
+        (let (w sv) (core_eval (inout c) env a))
+        (let (w v) (core_vec_case (inout c) sv env b cc))
+        (return v))
+      (TmEqOp
+        ; a = op (0=sym, 1=trans, 2=cong), b = p1, cc = p2 (for trans)
+        (let (w v1) (core_eval (inout c) env b))
+        (let (w n1) (dbuf_get (field c vals) v1))
+        (let (w t1) (get n1 tag))
+        (var r1 Bool false)
+        (match t1 (VlRefl (assign r1 true)) (_))
+        (let (w is_trans) (eq32 a 1))
+        (if is_trans
+          (then
+            (let (w v2) (core_eval (inout c) env cc))
+            (let (w n2) (dbuf_get (field c vals) v2))
+            (let (w t2) (get n2 tag))
+            (var r2 Bool false)
+            (match t2 (VlRefl (assign r2 true)) (_))
+            (let (w both) (andb r1 r2))
+            (if both
+              (then
+                (let (w vr) (mk_val (inout c) VlRefl 0 0 0 0))
+                (return vr))
+              (else
+                (let (w vo) (mk_val (inout c) VlEqOp a v1 v2 0))
+                (return vo))))
+          (else
+            (if r1
+              (then
+                (let (w vr) (mk_val (inout c) VlRefl 0 0 0 0))
+                (return vr))
+              (else
+                (let (w vo) (mk_val (inout c) VlEqOp a v1 0 0))
+                (return vo))))))
+      (TmSubst
+        (let (w pv) (core_eval (inout c) env a))
+        (let (w ev) (core_eval (inout c) env b))
+        (let (w pn) (dbuf_get (field c vals) pv))
+        (let (w pt) (get pn tag))
+        (match pt
+          (VlRefl (return ev))
+          (_
+            (let (w v) (mk_val (inout c) VlSubst pv ev 0 0))
+            (return v)))))))
+
+(fn core_apply1 (params (inout c Comp) (w env U32) (w body U32) (w arg U32)) (ret U32)
+  (body
+    (let (w e2) (u32list_push (inout c) env arg))
+    (let (w v) (core_eval (inout c) e2 body))
+    (return v)))
+
+(fn core_apply_clos1 (params (inout c Comp) (w clos_id U32) (w arg U32)) (ret U32)
+  (body
+    (let (w cl) (dbuf_get (field c closures) clos_id))
+    (let (w env) (get cl env))
+    (let (w body) (get cl body))
+    (let (w v) (core_apply1 (inout c) env body arg))
+    (return v)))
+
+(fn core_is_stuck_match (params (read c Comp) (w val_id U32)) (ret Bool)
+  (body
+    (let (w vn) (dbuf_get (field c vals) val_id))
+    (let (w vt) (get vn tag))
+    (match vt
+      (VlNeu
+        (let (w sp) (get vn c))
+        (let (w slen) (get vn d))
+        (let (w z) (eq32 slen 0))
+        (if z (then (return false)) (else))
+        (let (w el) (dbuf_get (field c elims) sp))
+        (let (w ek) (get el kind))
+        (match ek
+          (EkNatCase (return true))
+          (EkVecCase (return true))
+          (EkApp (return false))))
+      (_ (return false)))))
+
+(fn core_app (params (inout c Comp) (w fv U32) (w av U32)) (ret U32)
+  (body
+    (let (w fn_nd) (dbuf_get (field c vals) fv))
+    (let (w ftag) (get fn_nd tag))
+    (let (w fa) (get fn_nd a))
+    (let (w fb) (get fn_nd b))
+    (let (w fc) (get fn_nd c))
+    (let (w fd) (get fn_nd d))
+    (match ftag
+      (VlLam
+        (let (w v) (core_apply1 (inout c) fb fc av))
+        (return v))
+      (VlNeu
+        (let (w sp2) (mk_elim (inout c) EkApp av 0 0 fc))
+        (let (w slen2) (add32 fd 1))
+        (let (w is_glob) (eq32 fa 1))
+        (if is_glob
+          (then
+            (let (w gi) (find_gdef (read c) fb))
+            (let (w none) (none_id))
+            (let (w found) (ne32 gi none))
+            (if found
+              (then
+                (let (w gd) (dbuf_get (field c gdefs) gi))
+                (let (w ht) (get gd has_term))
+                (let (w ar) (get gd arity))
+                (let (w match_ar) (eq32 ar slen2))
+                (let (w try_unfold) (andb ht match_ar))
+                (if try_unfold
+                  (then
+                    ; Collect spine elims and check all are EkApp
+                    (let (1 args_rev) (dbuf_new U32 8))
+                    (var cur U32 sp2)
+                    (var all_app Bool true)
+                    (var k U32 0)
+                    (while true
+                      (let (w done) (ge32 k slen2))
+                      (if done (then (break)) (else))
+                      (let (w el) (dbuf_get (field c elims) cur))
+                      (let (w ek) (get el kind))
+                      (match ek
+                        (EkApp
+                          (let (w ea) (get el a))
+                          (dbuf_push args_rev ea))
+                        (_
+                          (assign all_app false)))
+                      (let (w not_a) (notb all_app))
+                      (if not_a (then (break)) (else))
+                      (let (w pr) (get el prev))
+                      (assign cur pr)
+                      (let (w k2) (add32 k 1))
+                      (assign k k2))
+                    (if all_app
+                      (then
+                        (let (w gbody) (get gd term))
+                        (let (w v0) (core_eval (inout c) 0 gbody))
+                        (var v U32 v0)
+                        (var j U32 slen2)
+                        (while true
+                          (let (w z) (eq32 j 0))
+                          (if z (then (break)) (else))
+                          (let (w j1) (sub32 j 1))
+                          (assign j j1)
+                          (let (w arg_v) (dbuf_get args_rev j))
+                          (let (w vnext) (core_app (inout c) v arg_v))
+                          (assign v vnext))
+                        (dbuf_free args_rev)
+                        (let (w stuck) (core_is_stuck_match (read c) v))
+                        (let (w not_stuck) (notb stuck))
+                        (if not_stuck (then (return v)) (else)))
+                      (else
+                        (dbuf_free args_rev))))
+                  (else)))
+              (else)))
+          (else))
+        (let (w res) (mk_val (inout c) VlNeu fa fb sp2 slen2))
+        (return res))
+      (_
+        (return fv)))))
+
+(fn core_nat_case (params (inout c Comp) (w sv U32) (w env U32) (w z_tm U32) (w k_tm U32)) (ret U32)
+  (body
+    (let (w sn) (dbuf_get (field c vals) sv))
+    (let (w stag) (get sn tag))
+    (let (w sa) (get sn a))
+    (let (w sb) (get sn b))
+    (let (w sc) (get sn c))
+    (let (w sd) (get sn d))
+    (match stag
+      (VlZero
+        (let (w v) (core_eval (inout c) env z_tm))
+        (return v))
+      (VlSucc
+        (let (w e2) (u32list_push (inout c) env sa))
+        (let (w v) (core_eval (inout c) e2 k_tm))
+        (return v))
+      (VlNeu
+        (let (w sp2) (mk_elim (inout c) EkNatCase env z_tm k_tm sc))
+        (let (w slen2) (add32 sd 1))
+        (let (w v) (mk_val (inout c) VlNeu sa sb sp2 slen2))
+        (return v))
+      (_ (return sv)))))
+
+(fn core_vec_case (params (inout c Comp) (w sv U32) (w env U32) (w n_tm U32) (w c_tm U32)) (ret U32)
+  (body
+    (let (w sn) (dbuf_get (field c vals) sv))
+    (let (w stag) (get sn tag))
+    (let (w sa) (get sn a))
+    (let (w sb) (get sn b))
+    (let (w sc) (get sn c))
+    (let (w sd) (get sn d))
+    (match stag
+      (VlNil
+        (let (w v) (core_eval (inout c) env n_tm))
+        (return v))
+      (VlCons
+        (let (w e1) (u32list_push (inout c) env sa))
+        (let (w e2) (u32list_push (inout c) e1 sb))
+        (let (w e3) (u32list_push (inout c) e2 sc))
+        (let (w v) (core_eval (inout c) e3 c_tm))
+        (return v))
+      (VlNeu
+        (let (w sp2) (mk_elim (inout c) EkVecCase env n_tm c_tm sc))
+        (let (w slen2) (add32 sd 1))
+        (let (w v) (mk_val (inout c) VlNeu sa sb sp2 slen2))
+        (return v))
+      (_ (return sv)))))
+
+; ---- Quotation (Val -> Term) ----------------------------------------------
+(fn core_quote (params (inout c Comp) (w d U32) (w val_id U32)) (ret U32)
+  (body
+    (let (w vn) (dbuf_get (field c vals) val_id))
+    (let (w tag) (get vn tag))
+    (let (w a) (get vn a))
+    (let (w b) (get vn b))
+    (let (w cc) (get vn c))
+    (let (w dd) (get vn d))
+    (match tag
+      (VlNeu
+        (var t U32 0)
+        (let (w is_var) (eq32 a 0))
+        (if is_var
+          (then
+            (let (w d1) (sub32 d 1))
+            (let (w idx) (sub32 d1 b))
+            (let (w tv) (mk_term (inout c) TmVar idx 0 0 0))
+            (assign t tv))
+          (else
+            (let (w tg) (mk_term (inout c) TmGlobal b 0 0 0))
+            (assign t tg)))
+        (let (w has_sp) (gt32 dd 0))
+        (if has_sp
+          (then
+            (let (1 sp_ids) (dbuf_new U32 8))
+            (var cur U32 cc)
+            (var k U32 0)
+            (while true
+              (let (w done) (ge32 k dd))
+              (if done (then (break)) (else))
+              (dbuf_push sp_ids cur)
+              (let (w el) (dbuf_get (field c elims) cur))
+              (let (w pr) (get el prev))
+              (assign cur pr)
+              (let (w k2) (add32 k 1))
+              (assign k k2))
+            (var j U32 dd)
+            (while true
+              (let (w z) (eq32 j 0))
+              (if z (then (break)) (else))
+              (let (w j1) (sub32 j 1))
+              (assign j j1)
+              (let (w eid) (dbuf_get sp_ids j))
+              (let (w el) (dbuf_get (field c elims) eid))
+              (let (w ek) (get el kind))
+              (let (w ea) (get el a))
+              (let (w eb) (get el b))
+              (let (w ec) (get el c))
+              (match ek
+                (EkApp
+                  (let (w qa) (core_quote (inout c) d ea))
+                  (let (w nt) (mk_term (inout c) TmApp t qa 0 0))
+                  (assign t nt))
+                (EkNatCase
+                  (let (w zv) (core_eval (inout c) ea eb))
+                  (let (w qz) (core_quote (inout c) d zv))
+                  (let (w vd) (vl_var (inout c) d))
+                  (let (w e2) (u32list_push (inout c) ea vd))
+                  (let (w kv) (core_eval (inout c) e2 ec))
+                  (let (w d1) (add32 d 1))
+                  (let (w qk) (core_quote (inout c) d1 kv))
+                  (let (w nt) (mk_term (inout c) TmNatCase t qz qk 0))
+                  (assign t nt))
+                (EkVecCase
+                  (let (w nv) (core_eval (inout c) ea eb))
+                  (let (w qn) (core_quote (inout c) d nv))
+                  (let (w v0) (vl_var (inout c) d))
+                  (let (w d1) (add32 d 1))
+                  (let (w v1) (vl_var (inout c) d1))
+                  (let (w d2) (add32 d 2))
+                  (let (w v2) (vl_var (inout c) d2))
+                  (let (w e1) (u32list_push (inout c) ea v0))
+                  (let (w e2) (u32list_push (inout c) e1 v1))
+                  (let (w e3) (u32list_push (inout c) e2 v2))
+                  (let (w cv) (core_eval (inout c) e3 ec))
+                  (let (w d3) (add32 d 3))
+                  (let (w qc) (core_quote (inout c) d3 cv))
+                  (let (w nt) (mk_term (inout c) TmVecCase t qn qc 0))
+                  (assign t nt))))
+            (dbuf_free sp_ids))
+          (else))
+        (return t))
+      (VlType
+        (let (w t) (mk_term (inout c) TmType 0 0 0 0))
+        (return t))
+      (VlPi
+        (let (w qa) (core_quote (inout c) d cc))
+        (let (w vd) (vl_var (inout c) d))
+        (let (w bv) (core_apply_clos1 (inout c) dd vd))
+        (let (w d1) (add32 d 1))
+        (let (w qb) (core_quote (inout c) d1 bv))
+        (let (w t) (mk_term (inout c) TmPi a b qa qb))
+        (return t))
+      (VlLam
+        (let (w vd) (vl_var (inout c) d))
+        (let (w bv) (core_apply1 (inout c) b cc vd))
+        (let (w d1) (add32 d 1))
+        (let (w qb) (core_quote (inout c) d1 bv))
+        (let (w t) (mk_term (inout c) TmLam a qb 0 0))
+        (return t))
+      (VlNat (let (w t) (mk_term (inout c) TmNat 0 0 0 0)) (return t))
+      (VlZero (let (w t) (mk_term (inout c) TmZero 0 0 0 0)) (return t))
+      (VlSucc
+        (let (w qn) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmSucc qn 0 0 0))
+        (return t))
+      (VlU32 (let (w t) (mk_term (inout c) TmU32 0 0 0 0)) (return t))
+      (VlU8 (let (w t) (mk_term (inout c) TmU8 0 0 0 0)) (return t))
+      (VlBool (let (w t) (mk_term (inout c) TmBool 0 0 0 0)) (return t))
+      (VlUnit (let (w t) (mk_term (inout c) TmUnit 0 0 0 0)) (return t))
+      (VlStr (let (w t) (mk_term (inout c) TmStr 0 0 0 0)) (return t))
+      (VlFile (let (w t) (mk_term (inout c) TmFile 0 0 0 0)) (return t))
+      (VlDynBuf
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
+        (return t))
+      (VlLit (let (w t) (mk_term (inout c) TmLit a 0 0 0)) (return t))
+      (VlBoolLit (let (w t) (mk_term (inout c) TmBoolLit a 0 0 0)) (return t))
+      (VlStrLit (let (w t) (mk_term (inout c) TmStrLit a 0 0 0)) (return t))
+      (VlTT (let (w t) (mk_term (inout c) TmTT 0 0 0 0)) (return t))
+      (VlEq
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w qx) (core_quote (inout c) d b))
+        (let (w qy) (core_quote (inout c) d cc))
+        (let (w t) (mk_term (inout c) TmEq qa qx qy 0))
+        (return t))
+      (VlRefl (let (w t) (mk_term (inout c) TmRefl 0 0 0 0)) (return t))
+      (VlVec
+        (let (w qn) (core_quote (inout c) d a))
+        (let (w qa) (core_quote (inout c) d b))
+        (let (w t) (mk_term (inout c) TmVec qn qa 0 0))
+        (return t))
+      (VlNil (let (w t) (mk_term (inout c) TmNil 0 0 0 0)) (return t))
+      (VlCons
+        (let (w qk) (core_quote (inout c) d a))
+        (let (w qh) (core_quote (inout c) d b))
+        (let (w qt) (core_quote (inout c) d cc))
+        (let (w t) (mk_term (inout c) TmCons qk qh qt 0))
+        (return t))
+      (VlFin
+        (let (w qn) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmFin qn 0 0 0))
+        (return t))
+      (VlArray
+        (let (w qn) (core_quote (inout c) d a))
+        (let (w qa) (core_quote (inout c) d b))
+        (let (w t) (mk_term (inout c) TmArray qn qa 0 0))
+        (return t))
+      (VlStruct (let (w t) (mk_term (inout c) TmStruct a 0 0 0)) (return t))
+      (VlEnum (let (w t) (mk_term (inout c) TmEnum a 0 0 0)) (return t))
+      (VlEqOp
+        (let (w q1) (core_quote (inout c) d b))
+        (let (w is_tr) (eq32 a 1))
+        (if is_tr
+          (then
+            (let (w q2) (core_quote (inout c) d cc))
+            (let (w t) (mk_term (inout c) TmEqOp a q1 q2 0))
+            (return t))
+          (else
+            (let (w t) (mk_term (inout c) TmEqOp a q1 0 0))
+            (return t))))
+      (VlSubst
+        (let (w qp) (core_quote (inout c) d a))
+        (let (w qe) (core_quote (inout c) d b))
+        (let (w t) (mk_term (inout c) TmSubst qp qe 0 0))
+        (return t)))))
+
+; ---- Definitional equality (conversion) -----------------------------------
+(fn core_conv_elim (params (inout c Comp) (w d U32) (w e1 U32) (w e2 U32)) (ret Bool)
+  (body
+    (let (w n1) (dbuf_get (field c elims) e1))
+    (let (w n2) (dbuf_get (field c elims) e2))
+    (let (w k1) (get n1 kind))
+    (let (w k2) (get n2 kind))
+    (let (w a1) (get n1 a)) (let (w b1) (get n1 b)) (let (w c1) (get n1 c))
+    (let (w a2) (get n2 a)) (let (w b2) (get n2 b)) (let (w c2) (get n2 c))
+    (match k1
+      (EkApp
+        (match k2
+          (EkApp
+            (let (w ok) (core_conv (inout c) d a1 a2))
+            (return ok))
+          (_ (return false))))
+      (EkNatCase
+        (match k2
+          (EkNatCase
+            (let (w z1) (core_eval (inout c) a1 b1))
+            (let (w z2) (core_eval (inout c) a2 b2))
+            (let (w zok) (core_conv (inout c) d z1 z2))
+            (let (w nz) (notb zok))
+            (if nz (then (return false)) (else))
+            (let (w x) (vl_var (inout c) d))
+            (let (w f1) (u32list_push (inout c) a1 x))
+            (let (w f2) (u32list_push (inout c) a2 x))
+            (let (w kv1) (core_eval (inout c) f1 c1))
+            (let (w kv2) (core_eval (inout c) f2 c2))
+            (let (w d1) (add32 d 1))
+            (let (w kok) (core_conv (inout c) d1 kv1 kv2))
+            (return kok))
+          (_ (return false))))
+      (EkVecCase
+        (match k2
+          (EkVecCase
+            (let (w nv1) (core_eval (inout c) a1 b1))
+            (let (w nv2) (core_eval (inout c) a2 b2))
+            (let (w nok) (core_conv (inout c) d nv1 nv2))
+            (let (w nn) (notb nok))
+            (if nn (then (return false)) (else))
+            (let (w x0) (vl_var (inout c) d))
+            (let (w d1) (add32 d 1))
+            (let (w x1) (vl_var (inout c) d1))
+            (let (w d2) (add32 d 2))
+            (let (w x2) (vl_var (inout c) d2))
+            (let (w f1a) (u32list_push (inout c) a1 x0))
+            (let (w f1b) (u32list_push (inout c) f1a x1))
+            (let (w f1c) (u32list_push (inout c) f1b x2))
+            (let (w f2a) (u32list_push (inout c) a2 x0))
+            (let (w f2b) (u32list_push (inout c) f2a x1))
+            (let (w f2c) (u32list_push (inout c) f2b x2))
+            (let (w cv1) (core_eval (inout c) f1c c1))
+            (let (w cv2) (core_eval (inout c) f2c c2))
+            (let (w d3) (add32 d 3))
+            (let (w cok) (core_conv (inout c) d3 cv1 cv2))
+            (return cok))
+          (_ (return false)))))))
+
+(fn core_conv (params (inout c Comp) (w d U32) (w va U32) (w vb U32)) (ret Bool)
+  (body
+    (let (w same) (eq32 va vb))
+    (if same (then (return true)) (else))
+    (let (w na) (dbuf_get (field c vals) va))
+    (let (w nb) (dbuf_get (field c vals) vb))
+    (let (w ta) (get na tag))
+    (let (w tb) (get nb tag))
+    (let (w aa) (get na a)) (let (w ba) (get na b)) (let (w ca) (get na c)) (let (w da) (get na d))
+    (let (w ab) (get nb a)) (let (w bb) (get nb b)) (let (w cb) (get nb c)) (let (w db) (get nb d))
+    ; Eta for Lam on either side
+    (match ta
+      (VlLam
+        (match tb
+          (VlLam
+            (let (w x) (vl_var (inout c) d))
+            (let (w r1) (core_apply1 (inout c) ba ca x))
+            (let (w r2) (core_apply1 (inout c) bb cb x))
+            (let (w d1) (add32 d 1))
+            (let (w ok) (core_conv (inout c) d1 r1 r2))
+            (return ok))
+          (_
+            (let (w x) (vl_var (inout c) d))
+            (let (w r1) (core_apply1 (inout c) ba ca x))
+            (let (w r2) (core_app (inout c) vb x))
+            (let (w d1) (add32 d 1))
+            (let (w ok) (core_conv (inout c) d1 r1 r2))
+            (return ok))))
+      (_))
+    (match tb
+      (VlLam
+        (let (w x) (vl_var (inout c) d))
+        (let (w r1) (core_app (inout c) va x))
+        (let (w r2) (core_apply1 (inout c) bb cb x))
+        (let (w d1) (add32 d 1))
+        (let (w ok) (core_conv (inout c) d1 r1 r2))
+        (return ok))
+      (_))
+    (match ta
+      (VlPi
+        (match tb
+          (VlPi
+            (let (w meq) (eq32 aa ab))
+            (let (w nm) (notb meq))
+            (if nm (then (return false)) (else))
+            (let (w dok) (core_conv (inout c) d ca cb))
+            (let (w nd) (notb dok))
+            (if nd (then (return false)) (else))
+            (let (w x) (vl_var (inout c) d))
+            (let (w r1) (core_apply_clos1 (inout c) da x))
+            (let (w r2) (core_apply_clos1 (inout c) db x))
+            (let (w d1) (add32 d 1))
+            (let (w ok) (core_conv (inout c) d1 r1 r2))
+            (return ok))
+          (_ (return false))))
+      (VlNeu
+        (match tb
+          (VlNeu
+            (let (w hkeq) (eq32 aa ab))
+            (let (w nhk) (notb hkeq))
+            (if nhk (then (return false)) (else))
+            (let (w sleq) (eq32 da db))
+            (let (w nsl) (notb sleq))
+            (if nsl (then (return false)) (else))
+            (let (w is_v) (eq32 aa 0))
+            (if is_v
+              (then
+                (let (w lneq) (ne32 ba bb))
+                (if lneq (then (return false)) (else)))
+              (else
+                (let (w geq) (span_eq (read c) ba bb))
+                (let (w ng) (notb geq))
+                (if ng (then (return false)) (else))))
+            (var p1 U32 ca)
+            (var p2 U32 cb)
+            (var k U32 0)
+            (while true
+              (let (w done) (ge32 k da))
+              (if done (then (break)) (else))
+              (let (w eok) (core_conv_elim (inout c) d p1 p2))
+              (let (w neok) (notb eok))
+              (if neok (then (return false)) (else))
+              (let (w n1) (dbuf_get (field c elims) p1))
+              (let (w n2) (dbuf_get (field c elims) p2))
+              (let (w np1) (get n1 prev))
+              (let (w np2) (get n2 prev))
+              (assign p1 np1)
+              (assign p2 np2)
+              (let (w k2) (add32 k 1))
+              (assign k k2))
+            (return true))
+          (_ (return false))))
+      (VlSucc
+        (match tb
+          (VlSucc (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlLit
+        (match tb
+          (VlLit (let (w ok) (eq32 aa ab)) (return ok))
+          (_ (return false))))
+      (VlBoolLit
+        (match tb
+          (VlBoolLit (let (w ok) (eq32 aa ab)) (return ok))
+          (_ (return false))))
+      (VlStrLit
+        (match tb
+          (VlStrLit (let (w ok) (span_eq (read c) aa ab)) (return ok))
+          (_ (return false))))
+      (VlDynBuf
+        (match tb
+          (VlDynBuf (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlEq
+        (match tb
+          (VlEq
+            (let (w o1) (core_conv (inout c) d aa ab))
+            (let (w n1) (notb o1))
+            (if n1 (then (return false)) (else))
+            (let (w o2) (core_conv (inout c) d ba bb))
+            (let (w n2) (notb o2))
+            (if n2 (then (return false)) (else))
+            (let (w o3) (core_conv (inout c) d ca cb))
+            (return o3))
+          (_ (return false))))
+      (VlVec
+        (match tb
+          (VlVec
+            (let (w o1) (core_conv (inout c) d aa ab))
+            (let (w n1) (notb o1))
+            (if n1 (then (return false)) (else))
+            (let (w o2) (core_conv (inout c) d ba bb))
+            (return o2))
+          (_ (return false))))
+      (VlArray
+        (match tb
+          (VlArray
+            (let (w o1) (core_conv (inout c) d aa ab))
+            (let (w n1) (notb o1))
+            (if n1 (then (return false)) (else))
+            (let (w o2) (core_conv (inout c) d ba bb))
+            (return o2))
+          (_ (return false))))
+      (VlCons
+        (match tb
+          (VlCons
+            (let (w o1) (core_conv (inout c) d aa ab))
+            (let (w n1) (notb o1))
+            (if n1 (then (return false)) (else))
+            (let (w o2) (core_conv (inout c) d ba bb))
+            (let (w n2) (notb o2))
+            (if n2 (then (return false)) (else))
+            (let (w o3) (core_conv (inout c) d ca cb))
+            (return o3))
+          (_ (return false))))
+      (VlFin
+        (match tb
+          (VlFin (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlStruct
+        (match tb
+          (VlStruct (let (w ok) (span_eq (read c) aa ab)) (return ok))
+          (_ (return false))))
+      (VlEnum
+        (match tb
+          (VlEnum (let (w ok) (span_eq (read c) aa ab)) (return ok))
+          (_ (return false))))
+      (VlEqOp
+        (match tb
+          (VlEqOp
+            (let (w keq) (eq32 aa ab))
+            (let (w nk) (notb keq))
+            (if nk (then (return false)) (else))
+            (let (w o1) (core_conv (inout c) d ba bb))
+            (let (w n1) (notb o1))
+            (if n1 (then (return false)) (else))
+            (let (w is_tr) (eq32 aa 1))
+            (if is_tr
+              (then (let (w o2) (core_conv (inout c) d ca cb)) (return o2))
+              (else (return true))))
+          (_ (return false))))
+      (VlSubst
+        (match tb
+          (VlSubst
+            (let (w o1) (core_conv (inout c) d aa ab))
+            (let (w n1) (notb o1))
+            (if n1 (then (return false)) (else))
+            (let (w o2) (core_conv (inout c) d ba bb))
+            (return o2))
+          (_ (return false))))
+      (VlType (match tb (VlType (return true)) (_ (return false))))
+      (VlNat (match tb (VlNat (return true)) (_ (return false))))
+      (VlZero (match tb (VlZero (return true)) (_ (return false))))
+      (VlU32 (match tb (VlU32 (return true)) (_ (return false))))
+      (VlU8 (match tb (VlU8 (return true)) (_ (return false))))
+      (VlBool (match tb (VlBool (return true)) (_ (return false))))
+      (VlUnit (match tb (VlUnit (return true)) (_ (return false))))
+      (VlStr (match tb (VlStr (return true)) (_ (return false))))
+      (VlFile (match tb (VlFile (return true)) (_ (return false))))
+      (VlTT (match tb (VlTT (return true)) (_ (return false))))
+      (VlRefl (match tb (VlRefl (return true)) (_ (return false))))
+      (VlNil (match tb (VlNil (return true)) (_ (return false))))
+      (VlLam (return false)))))
+
+; Returns numeric value of closed Nat, or none_id if not closed.
+(fn core_nat_value (params (read c Comp) (w val_id U32)) (ret U32)
+  (body
+    (var cur U32 val_id)
+    (var k U32 0)
+    (while true
+      (let (w vn) (dbuf_get (field c vals) cur))
+      (let (w vt) (get vn tag))
+      (match vt
+        (VlZero (return k))
+        (VlSucc
+          (let (w inner) (get vn a))
+          (assign cur inner)
+          (let (w k2) (add32 k 1))
+          (assign k k2))
+        (_
+          (let (w none) (none_id))
+          (return none))))
+    (return k)))
+
+(fn core_nat_term (params (inout c Comp) (w n U32)) (ret U32)
+  (body
+    (let (w z) (mk_term (inout c) TmZero 0 0 0 0))
+    (var t U32 z)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w nt) (mk_term (inout c) TmSucc t 0 0 0))
+      (assign t nt)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return t)))
+
+(fn core_mentions_var (params (read c Comp) (w tm_id U32) (w idx U32)) (ret Bool)
+  (body
+    (let (w tm) (dbuf_get (field c terms) tm_id))
+    (let (w tag) (get tm tag))
+    (let (w a) (get tm a))
+    (let (w b) (get tm b))
+    (let (w cc) (get tm c))
+    (let (w dd) (get tm d))
+    (match tag
+      (TmVar (let (w eq) (eq32 a idx)) (return eq))
+      (TmPi
+        (let (w m1) (core_mentions_var (read c) cc idx))
+        (if m1 (then (return true)) (else))
+        (let (w idx1) (add32 idx 1))
+        (let (w m2) (core_mentions_var (read c) dd idx1))
+        (return m2))
+      (TmLam
+        (let (w idx1) (add32 idx 1))
+        (let (w m) (core_mentions_var (read c) b idx1))
+        (return m))
+      (TmApp
+        (let (w m1) (core_mentions_var (read c) a idx))
+        (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx))
+        (return m2))
+      (TmSucc (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmFin (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmDynBuf (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmEq
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (if m2 (then (return true)) (else))
+        (let (w m3) (core_mentions_var (read c) cc idx)) (return m3))
+      (TmCons
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (if m2 (then (return true)) (else))
+        (let (w m3) (core_mentions_var (read c) cc idx)) (return m3))
+      (TmVec
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (return m2))
+      (TmArray
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (return m2))
+      (TmSubst
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (return m2))
+      (TmNatCase
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (if m2 (then (return true)) (else))
+        (let (w idx1) (add32 idx 1))
+        (let (w m3) (core_mentions_var (read c) cc idx1)) (return m3))
+      (TmVecCase
+        (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
+        (let (w m2) (core_mentions_var (read c) b idx)) (if m2 (then (return true)) (else))
+        (let (w idx3) (add32 idx 3))
+        (let (w m3) (core_mentions_var (read c) cc idx3)) (return m3))
+      (TmEqOp
+        (let (w m1) (core_mentions_var (read c) b idx)) (if m1 (then (return true)) (else))
+        (let (w is_tr) (eq32 a 1))
+        (if is_tr
+          (then (let (w m2) (core_mentions_var (read c) cc idx)) (return m2))
+          (else (return false))))
+      (_ (return false)))))
+
+; Pretty printer for Terms into dst buffer; names is a DynBuf of SpanIds in level order.
+(fn show_term_to_buf (params (read c Comp) (w tm_id U32) (inout names (DynBuf U32)) (inout dst (DynBuf U8))) (ret Unit)
+  (body
+    (let (w tm) (dbuf_get (field c terms) tm_id))
+    (let (w tag) (get tm tag))
+    (let (w a) (get tm a))
+    (let (w b) (get tm b))
+    (let (w cc) (get tm c))
+    (let (w dd) (get tm d))
+    (match tag
+      (TmVar
+        (let (w nlen) (dbuf_len names))
+        (let (w inb) (lt32 a nlen))
+        (if inb
+          (then
+            (let (w l1) (sub32 nlen 1))
+            (let (w pos) (sub32 l1 a))
+            (let (w sp) (dbuf_get names pos))
+            (span_push_to (read c) (inout dst) sp))
+          (else
+            (dbuf_push dst '#')
+            (buf_push_u32 (inout dst) a))))
+      (TmGlobal (span_push_to (read c) (inout dst) a))
+      (TmType (buf_push_str (inout dst) "Type"))
+      (TmPi
+        (buf_push_str (inout dst) "(Pi (")
+        (let (w is0) (eq32 a 0))
+        (let (w is1) (eq32 a 1))
+        (if is0 (then (dbuf_push dst '0'))
+          (else (if is1 (then (dbuf_push dst '1')) (else (dbuf_push dst 'w')))))
+        (dbuf_push dst ' ')
+        (span_push_to (read c) (inout dst) b)
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) cc (inout names) (inout dst))
+        (buf_push_str (inout dst) ") ")
+        (dbuf_push names b)
+        (show_term_to_buf (read c) dd (inout names) (inout dst))
+        (let (w dropped) (dbuf_pop names))
+        (dbuf_push dst ')'))
+      (TmLam
+        (buf_push_str (inout dst) "(lam (")
+        (span_push_to (read c) (inout dst) a)
+        (buf_push_str (inout dst) ") ")
+        (dbuf_push names a)
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (let (w dropped) (dbuf_pop names))
+        (dbuf_push dst ')'))
+      (TmApp
+        (let (1 args_rev) (dbuf_new U32 8))
+        (var f U32 tm_id)
+        (while true
+          (let (w fn_nd) (dbuf_get (field c terms) f))
+          (let (w ft) (get fn_nd tag))
+          (var is_ap Bool false)
+          (match ft
+            (TmApp
+              (assign is_ap true)
+              (let (w fg) (get fn_nd a))
+              (let (w fa) (get fn_nd b))
+              (dbuf_push args_rev fa)
+              (assign f fg))
+            (_))
+          (let (w na) (notb is_ap))
+          (if na (then (break)) (else)))
+        (dbuf_push dst '(')
+        (show_term_to_buf (read c) f (inout names) (inout dst))
+        (let (w alen) (dbuf_len args_rev))
+        (var j U32 alen)
+        (while true
+          (let (w z) (eq32 j 0))
+          (if z (then (break)) (else))
+          (let (w j1) (sub32 j 1))
+          (assign j j1)
+          (dbuf_push dst ' ')
+          (let (w ar) (dbuf_get args_rev j))
+          (show_term_to_buf (read c) ar (inout names) (inout dst)))
+        (dbuf_push dst ')')
+        (dbuf_free args_rev))
+      (TmNat (buf_push_str (inout dst) "Nat"))
+      (TmZero (dbuf_push dst '0'))
+      (TmSucc
+        (var k U32 1)
+        (var cur U32 a)
+        (while true
+          (let (w cn) (dbuf_get (field c terms) cur))
+          (let (w ct) (get cn tag))
+          (var is_s Bool false)
+          (match ct
+            (TmSucc
+              (assign is_s true)
+              (let (w nxt) (get cn a))
+              (assign cur nxt)
+              (let (w k2) (add32 k 1))
+              (assign k k2))
+            (_))
+          (let (w ns) (notb is_s))
+          (if ns (then (break)) (else)))
+        (let (w cn2) (dbuf_get (field c terms) cur))
+        (let (w ct2) (get cn2 tag))
+        (var is_z Bool false)
+        (match ct2 (TmZero (assign is_z true)) (_))
+        (if is_z
+          (then (buf_push_u32 (inout dst) k))
+          (else
+            (var p U32 0)
+            (while true
+              (let (w done) (ge32 p k))
+              (if done (then (break)) (else))
+              (buf_push_str (inout dst) "(S ")
+              (let (w p2) (add32 p 1))
+              (assign p p2))
+            (show_term_to_buf (read c) cur (inout names) (inout dst))
+            (var q U32 0)
+            (while true
+              (let (w done) (ge32 q k))
+              (if done (then (break)) (else))
+              (dbuf_push dst ')')
+              (let (w q2) (add32 q 1))
+              (assign q q2)))))
+      (TmU32 (buf_push_str (inout dst) "U32"))
+      (TmU8 (buf_push_str (inout dst) "U8"))
+      (TmBool (buf_push_str (inout dst) "Bool"))
+      (TmUnit (buf_push_str (inout dst) "Unit"))
+      (TmStr (buf_push_str (inout dst) "Str"))
+      (TmFile (buf_push_str (inout dst) "File"))
+      (TmDynBuf
+        (buf_push_str (inout dst) "(DynBuf ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmLit (buf_push_u32 (inout dst) a))
+      (TmBoolLit
+        (let (w tr) (ne32 a 0))
+        (if tr (then (buf_push_str (inout dst) "true")) (else (buf_push_str (inout dst) "false"))))
+      (TmStrLit
+        (dbuf_push dst '"')
+        (span_push_to (read c) (inout dst) a)
+        (dbuf_push dst '"'))
+      (TmTT (buf_push_str (inout dst) "unit"))
+      (TmEq
+        (buf_push_str (inout dst) "(Eq ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) cc (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmRefl (buf_push_str (inout dst) "refl"))
+      (TmVec
+        (buf_push_str (inout dst) "(Vec ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmNil (buf_push_str (inout dst) "nil"))
+      (TmCons
+        (buf_push_str (inout dst) "(cons ")
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) cc (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmFin
+        (buf_push_str (inout dst) "(Fin ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmArray
+        (buf_push_str (inout dst) "(Array ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmStruct (span_push_to (read c) (inout dst) a))
+      (TmEnum (span_push_to (read c) (inout dst) a))
+      (TmNatCase
+        (buf_push_str (inout dst) "(match ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (buf_push_str (inout dst) " (Z ")
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (buf_push_str (inout dst) ") ((S k) ")
+        (dbuf_push names 0)
+        (show_term_to_buf (read c) cc (inout names) (inout dst))
+        (let (w dr) (dbuf_pop names))
+        (buf_push_str (inout dst) "))"))
+      (TmVecCase
+        (buf_push_str (inout dst) "(match ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (buf_push_str (inout dst) " (nil ")
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (buf_push_str (inout dst) ") ((cons k h t) ")
+        (dbuf_push names 0)
+        (dbuf_push names 0)
+        (dbuf_push names 0)
+        (let (w nl) (dbuf_len names))
+        (show_term_to_buf (read c) cc (inout names) (inout dst))
+        (let (w nl3) (sub32 nl 3))
+        (dbuf_trunc names nl3)
+        (buf_push_str (inout dst) "))"))
+      (TmEqOp
+        (let (w is0) (eq32 a 0))
+        (let (w is1) (eq32 a 1))
+        (if is0 (then (buf_push_str (inout dst) "(sym "))
+          (else (if is1 (then (buf_push_str (inout dst) "(trans "))
+            (else (buf_push_str (inout dst) "(cong ")))))
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (if is1
+          (then
+            (dbuf_push dst ' ')
+            (show_term_to_buf (read c) cc (inout names) (inout dst)))
+          (else))
+        (dbuf_push dst ')'))
+      (TmSubst
+        (buf_push_str (inout dst) "(subst ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ' ')
+        (show_term_to_buf (read c) b (inout names) (inout dst))
+        (dbuf_push dst ')')))))

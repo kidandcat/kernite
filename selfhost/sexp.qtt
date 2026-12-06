@@ -1,0 +1,602 @@
+; S-expression lexer, parser, pretty printer, and import expander.
+(import "util.qtt")
+
+(fn sexp_is_atom (params (read c Comp) (w id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (match k
+      (SkAtom (return true))
+      (_ (return false)))))
+
+(fn sexp_is_num (params (read c Comp) (w id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (match k
+      (SkNum (return true))
+      (_ (return false)))))
+
+(fn sexp_is_str (params (read c Comp) (w id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (match k
+      (SkStr (return true))
+      (_ (return false)))))
+
+(fn sexp_is_list (params (read c Comp) (w id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (match k
+      (SkList (return true))
+      (_ (return false)))))
+
+; Returns span id of atom, or none_id if not an atom.
+(fn sexp_atom_span (params (read c Comp) (w id U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (match k
+      (SkAtom
+        (let (w sp) (get nd a))
+        (return sp))
+      (_
+        (let (w n) (none_id))
+        (return n)))))
+
+(fn sexp_str_span (params (read c Comp) (w id U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (match k
+      (SkStr
+        (let (w sp) (get nd a))
+        (return sp))
+      (_
+        (let (w n) (none_id))
+        (return n)))))
+
+(fn sexp_atom_is (params (read c Comp) (w id U32) (w s Str)) (ret Bool)
+  (body
+    (let (w sp) (sexp_atom_span (read c) id))
+    (let (w none) (none_id))
+    (let (w is_n) (eq32 sp none))
+    (if is_n (then (return false)) (else))
+    (let (w eq) (span_eq_str (read c) sp s))
+    (return eq)))
+
+(fn sexp_list_len (params (read c Comp) (w id U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w len) (get nd b))
+    (return len)))
+
+(fn sexp_list_get (params (read c Comp) (w id U32) (w idx U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w start) (get nd a))
+    (let (w pos) (add32 start idx))
+    (let (w kid) (dbuf_get (field c sexp_kids) pos))
+    (return kid)))
+
+; Returns span id of head atom if sexp is a non-empty list starting with an atom, else none_id.
+(fn sexp_head_span (params (read c Comp) (w id U32)) (ret U32)
+  (body
+    (let (w is_l) (sexp_is_list (read c) id))
+    (if is_l (then) (else (let (w n) (none_id)) (return n)))
+    (let (w len) (sexp_list_len (read c) id))
+    (let (w z) (eq32 len 0))
+    (if z (then (let (w n) (none_id)) (return n)) (else))
+    (let (w first) (sexp_list_get (read c) id 0))
+    (let (w sp) (sexp_atom_span (read c) first))
+    (return sp)))
+
+(fn sexp_head_is (params (read c Comp) (w id U32) (w s Str)) (ret Bool)
+  (body
+    (let (w sp) (sexp_head_span (read c) id))
+    (let (w none) (none_id))
+    (let (w is_n) (eq32 sp none))
+    (if is_n (then (return false)) (else))
+    (let (w eq) (span_eq_str (read c) sp s))
+    (return eq)))
+
+(fn sexp_show_to_buf (params (read c Comp) (w id U32) (inout dst (DynBuf U8))) (ret Unit)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) id))
+    (let (w k) (get nd kind))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (match k
+      (SkAtom
+        (span_push_to (read c) (inout dst) a))
+      (SkNum
+        (buf_push_u32 (inout dst) a))
+      (SkStr
+        (let (w sp) (dbuf_get (field c spans) a))
+        (buf_push_c_escaped (inout dst) (read (field c pool)) sp))
+      (SkList
+        (dbuf_push dst '(')
+        (var i U32 0)
+        (while true
+          (let (w done) (ge32 i b))
+          (if done (then (break)) (else))
+          (let (w gt0) (gt32 i 0))
+          (if gt0 (then (dbuf_push dst ' ')) (else))
+          (let (w kpos) (add32 a i))
+          (let (w kid) (dbuf_get (field c sexp_kids) kpos))
+          (sexp_show_to_buf (read c) kid (inout dst))
+          (let (w i2) (add32 i 1))
+          (assign i i2))
+        (dbuf_push dst ')')))))
+
+(fn err_append_sexp (params (inout c Comp) (w sid U32)) (ret Unit)
+  (body
+    (let (1 tmp) (dbuf_new U8 64))
+    (sexp_show_to_buf (read c) sid (inout tmp))
+    (buf_push_buf (inout (field c err_buf)) (read tmp))
+    (dbuf_free tmp)))
+
+(fn is_tok_delim (params (w b U8)) (ret Bool)
+  (body
+    (let (w c1) (eq8 b ' ')) (if c1 (then (return true)) (else))
+    (let (w c2) (eq8 b '\t')) (if c2 (then (return true)) (else))
+    (let (w c3) (eq8 b '\r')) (if c3 (then (return true)) (else))
+    (let (w c4) (eq8 b '\n')) (if c4 (then (return true)) (else))
+    (let (w c5) (eq8 b '(')) (if c5 (then (return true)) (else))
+    (let (w c6) (eq8 b ')')) (if c6 (then (return true)) (else))
+    (let (w c7) (eq8 b ';')) (if c7 (then (return true)) (else))
+    (let (w c8) (eq8 b '"')) (if c8 (then (return true)) (else))
+    (return false)))
+
+; Parses src bytes into SexpNodes; appends top-level SexpIds into `out_forms`.
+(fn parse_src (params (inout c Comp) (read src (DynBuf U8)) (inout out_forms (DynBuf U32))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len src))
+    (var i U32 0)
+    (var line U32 1)
+    (var col U32 1)
+    ; Stack of open list frames: start index in items_buf, line, col
+    (let (1 items_buf) (dbuf_new U32 256))
+    (let (1 frame_starts) (dbuf_new U32 32))
+    (let (1 frame_lines) (dbuf_new U32 32))
+    (let (1 frame_cols) (dbuf_new U32 32))
+    ; Push root frame (depth 0)
+    (dbuf_push frame_starts 0)
+    (dbuf_push frame_lines 1)
+    (dbuf_push frame_cols 1)
+    (var ok Bool true)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w b) (dbuf_get src i))
+      (let (w cur_line) line)
+      (let (w cur_col) col)
+      (let (w is_nl) (eq8 b '\n'))
+      (if is_nl
+        (then
+          (let (w l2) (add32 line 1))
+          (assign line l2)
+          (assign col 1)
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (continue))
+        (else))
+      (let (w w1) (eq8 b ' '))
+      (let (w w2) (eq8 b '\t'))
+      (let (w w3) (eq8 b '\r'))
+      (let (w w12) (orb w1 w2))
+      (let (w is_ws) (orb w12 w3))
+      (if is_ws
+        (then
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (let (w c2) (add32 col 1))
+          (assign col c2)
+          (continue))
+        (else))
+      (let (w is_semi) (eq8 b ';'))
+      (if is_semi
+        (then
+          (while true
+            (let (w eof) (ge32 i n))
+            (if eof (then (break)) (else))
+            (let (w cb) (dbuf_get src i))
+            (let (w nl) (eq8 cb '\n'))
+            (if nl (then (break)) (else))
+            (let (w i2) (add32 i 1))
+            (assign i i2))
+          (continue))
+        (else))
+      (let (w is_lp) (eq8 b '('))
+      (if is_lp
+        (then
+          (let (w st_idx) (dbuf_len items_buf))
+          (dbuf_push frame_starts st_idx)
+          (dbuf_push frame_lines cur_line)
+          (dbuf_push frame_cols cur_col)
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (let (w c2) (add32 col 1))
+          (assign col c2)
+          (continue))
+        (else))
+      (let (w is_rp) (eq8 b ')'))
+      (if is_rp
+        (then
+          (let (w depth) (dbuf_len frame_starts))
+          (let (w at_root) (eq32 depth 1))
+          (if at_root
+            (then
+              (err_msg (inout c) cur_line cur_col "unexpected ')'")
+              (assign ok false)
+              (break))
+            (else))
+          (let (w fstart) (dbuf_pop frame_starts))
+          (let (w fline) (dbuf_pop frame_lines))
+          (let (w fcol) (dbuf_pop frame_cols))
+          (let (w cur_len) (dbuf_len items_buf))
+          (let (w cnt) (sub32 cur_len fstart))
+          (let (w kid_start) (dbuf_len (field c sexp_kids)))
+          (var k U32 0)
+          (while true
+            (let (w kd) (ge32 k cnt))
+            (if kd (then (break)) (else))
+            (let (w idx) (add32 fstart k))
+            (let (w child) (dbuf_get items_buf idx))
+            (dbuf_push (field c sexp_kids) child)
+            (let (w k2) (add32 k 1))
+            (assign k k2))
+          (dbuf_trunc items_buf fstart)
+          (let (w node_id) (dbuf_len (field c sexps)))
+          (let (w nd) (SexpNode SkList fline fcol kid_start cnt))
+          (dbuf_push (field c sexps) nd)
+          (dbuf_push items_buf node_id)
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (let (w c2) (add32 col 1))
+          (assign col c2)
+          (continue))
+        (else))
+      (let (w is_qt) (eq8 b '"'))
+      (if is_qt
+        (then
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (let (w c2) (add32 col 1))
+          (assign col c2)
+          (let (1 sbuf) (dbuf_new U8 32))
+          (var closed Bool false)
+          (var str_ok Bool true)
+          (while true
+            (let (w eof) (ge32 i n))
+            (if eof (then (break)) (else))
+            (let (w ch) (dbuf_get src i))
+            (let (w endq) (eq8 ch '"'))
+            (if endq
+              (then
+                (let (w i3) (add32 i 1))
+                (assign i i3)
+                (let (w c3) (add32 col 1))
+                (assign col c3)
+                (assign closed true)
+                (break))
+              (else))
+            (let (w nl) (eq8 ch '\n'))
+            (if nl
+              (then
+                (err_msg (inout c) cur_line cur_col "unclosed string literal")
+                (assign str_ok false)
+                (break))
+              (else))
+            (let (w bs) (eq8 ch '\\'))
+            (if bs
+              (then
+                (let (w i3) (add32 i 1))
+                (assign i i3)
+                (let (w c3) (add32 col 1))
+                (assign col c3)
+                (let (w eof2) (ge32 i n))
+                (if eof2
+                  (then
+                    (err_msg (inout c) cur_line cur_col "unclosed escape in string literal")
+                    (assign str_ok false)
+                    (break))
+                  (else))
+                (let (w ech) (dbuf_get src i))
+                (var out_b U8 0)
+                (let (w e1) (eq8 ech 'n'))
+                (let (w e2) (eq8 ech 'r'))
+                (let (w e3) (eq8 ech 't'))
+                (let (w e4) (eq8 ech '\\'))
+                (let (w e5) (eq8 ech '"'))
+                (let (w e6) (eq8 ech '0'))
+                (if e1 (then (assign out_b '\n'))
+                  (else (if e2 (then (assign out_b '\r'))
+                    (else (if e3 (then (assign out_b '\t'))
+                      (else (if e4 (then (assign out_b '\\'))
+                        (else (if e5 (then (assign out_b '"'))
+                          (else (if e6 (then (assign out_b 0))
+                            (else
+                              (err_msg (inout c) line col "unknown escape")
+                              (assign str_ok false)))))))))))))
+                (let (w not_ok) (notb str_ok))
+                (if not_ok (then (break)) (else))
+                (dbuf_push sbuf out_b)
+                (let (w i4) (add32 i 1))
+                (assign i i4)
+                (let (w c4) (add32 col 1))
+                (assign col c4))
+              (else
+                (dbuf_push sbuf ch)
+                (let (w i3) (add32 i 1))
+                (assign i i3)
+                (let (w c3) (add32 col 1))
+                (assign col c3))))
+          (let (w failed1) (notb str_ok))
+          (if failed1
+            (then
+              (dbuf_free sbuf)
+              (assign ok false)
+              (break))
+            (else))
+          (let (w not_cl) (notb closed))
+          (if not_cl
+            (then
+              (dbuf_free sbuf)
+              (err_msg (inout c) cur_line cur_col "unclosed string literal")
+              (assign ok false)
+              (break))
+            (else))
+          (let (w sp_id) (pool_intern_buf (inout c) (read sbuf)))
+          (dbuf_free sbuf)
+          (let (w node_id) (dbuf_len (field c sexps)))
+          (let (w nd) (SexpNode SkStr cur_line cur_col sp_id 0))
+          (dbuf_push (field c sexps) nd)
+          (dbuf_push items_buf node_id)
+          (continue))
+        (else))
+      (let (w is_sq) (eq8 b '\''))
+      (if is_sq
+        (then
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (let (w c2) (add32 col 1))
+          (assign col c2)
+          (let (w eof1) (ge32 i n))
+          (if eof1
+            (then
+              (err_msg (inout c) cur_line cur_col "unclosed char literal")
+              (assign ok false)
+              (break))
+            (else))
+          (var ch_val U32 0)
+          (let (w ch1) (dbuf_get src i))
+          (let (w is_bs) (eq8 ch1 '\\'))
+          (if is_bs
+            (then
+              (let (w i3) (add32 i 1))
+              (assign i i3)
+              (let (w c3) (add32 col 1))
+              (assign col c3)
+              (let (w eof2) (ge32 i n))
+              (if eof2
+                (then
+                  (err_msg (inout c) cur_line cur_col "unclosed char literal")
+                  (assign ok false)
+                  (break))
+                (else))
+              (let (w ech) (dbuf_get src i))
+              (var cok Bool true)
+              (let (w e1) (eq8 ech 'n'))
+              (let (w e2) (eq8 ech 'r'))
+              (let (w e3) (eq8 ech 't'))
+              (let (w e4) (eq8 ech '\\'))
+              (let (w e5) (eq8 ech '\''))
+              (let (w e6) (eq8 ech '0'))
+              (if e1 (then (assign ch_val 10))
+                (else (if e2 (then (assign ch_val 13))
+                  (else (if e3 (then (assign ch_val 9))
+                    (else (if e4 (then (assign ch_val 92))
+                      (else (if e5 (then (assign ch_val 39))
+                        (else (if e6 (then (assign ch_val 0))
+                          (else
+                            (err_msg (inout c) cur_line cur_col "unknown char escape")
+                            (assign cok false)))))))))))))
+              (let (w not_cok) (notb cok))
+              (if not_cok (then (assign ok false) (break)) (else))
+              (let (w i4) (add32 i 1))
+              (assign i i4)
+              (let (w c4) (add32 col 1))
+              (assign col c4))
+            (else
+              (let (w v32) (u8_to_u32 ch1))
+              (assign ch_val v32)
+              (let (w i3) (add32 i 1))
+              (assign i i3)
+              (let (w c3) (add32 col 1))
+              (assign col c3)))
+          (let (w eof3) (ge32 i n))
+          (if eof3
+            (then
+              (err_msg (inout c) cur_line cur_col "unclosed char literal")
+              (assign ok false)
+              (break))
+            (else))
+          (let (w close_q) (dbuf_get src i))
+          (let (w not_q) (ne8 close_q '\''))
+          (if not_q
+            (then
+              (err_msg (inout c) cur_line cur_col "unclosed char literal")
+              (assign ok false)
+              (break))
+            (else))
+          (let (w i5) (add32 i 1))
+          (assign i i5)
+          (let (w c5) (add32 col 1))
+          (assign col c5)
+          (let (w node_id) (dbuf_len (field c sexps)))
+          (let (w nd) (SexpNode SkNum cur_line cur_col ch_val 0))
+          (dbuf_push (field c sexps) nd)
+          (dbuf_push items_buf node_id)
+          (continue))
+        (else))
+      ; Atom or number token
+      (let (w start) i)
+      (var all_dig Bool true)
+      (var num_val U32 0)
+      (while true
+        (let (w eof) (ge32 i n))
+        (if eof (then (break)) (else))
+        (let (w cb) (dbuf_get src i))
+        (let (w del) (is_tok_delim cb))
+        (if del (then (break)) (else))
+        (let (w dig) (is_ascii_digit cb))
+        (if dig
+          (then
+            (if all_dig
+              (then
+                (let (w cb32) (u8_to_u32 cb))
+                (let (w dv) (sub32 cb32 48))
+                (let (w mul10) (mul32 num_val 10))
+                (let (w nv) (add32 mul10 dv))
+                (assign num_val nv))
+              (else)))
+          (else (assign all_dig false)))
+        (let (w i2) (add32 i 1))
+        (assign i i2))
+      (let (w tlen) (sub32 i start))
+      (let (w c2) (add32 col tlen))
+      (assign col c2)
+      (if all_dig
+        (then
+          (let (w node_id) (dbuf_len (field c sexps)))
+          (let (w nd) (SexpNode SkNum cur_line cur_col num_val 0))
+          (dbuf_push (field c sexps) nd)
+          (dbuf_push items_buf node_id))
+        (else
+          (let (w pool_off) (dbuf_len (field c pool)))
+          (var j U32 0)
+          (while true
+            (let (w jd) (ge32 j tlen))
+            (if jd (then (break)) (else))
+            (let (w idx) (add32 start j))
+            (let (w ch) (dbuf_get src idx))
+            (dbuf_push (field c pool) ch)
+            (let (w j2) (add32 j 1))
+            (assign j j2))
+          (let (w sp_id) (pool_intern_slice (inout c) pool_off tlen))
+          (let (w node_id) (dbuf_len (field c sexps)))
+          (let (w nd) (SexpNode SkAtom cur_line cur_col sp_id 0))
+          (dbuf_push (field c sexps) nd)
+          (dbuf_push items_buf node_id))))
+    (if ok
+      (then
+        (let (w depth) (dbuf_len frame_starts))
+        (let (w not1) (ne32 depth 1))
+        (if not1
+          (then
+            (let (w fline) (dbuf_pop frame_lines))
+            (let (w fcol) (dbuf_pop frame_cols))
+            (err_msg (inout c) fline fcol "unclosed '('")
+            (assign ok false))
+          (else
+            (let (w cnt) (dbuf_len items_buf))
+            (var k U32 0)
+            (while true
+              (let (w kd) (ge32 k cnt))
+              (if kd (then (break)) (else))
+              (let (w fid) (dbuf_get items_buf k))
+              (dbuf_push out_forms fid)
+              (let (w k2) (add32 k 1))
+              (assign k k2)))))
+      (else))
+    (dbuf_free items_buf)
+    (dbuf_free frame_starts)
+    (dbuf_free frame_lines)
+    (dbuf_free frame_cols)
+    (return ok)))
+
+(fn is_visited_import (params (read c Comp) (w path_span U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field c visited_imports)))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w v) (dbuf_get (field c visited_imports) i))
+      (let (w eq) (span_eq (read c) v path_span))
+      (if eq (then (return true)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return false)))
+
+; Expands (import "rel.qtt") recursively, appending non-import forms into out_forms.
+(fn expand_imports (params (inout c Comp) (read forms (DynBuf U32)) (read base_dir (DynBuf U8)) (inout out_forms (DynBuf U32))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len forms))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w d) (dbuf_get forms i))
+      (let (w is_imp) (sexp_head_is (read c) d "import"))
+      (if is_imp
+        (then
+          (let (w len) (sexp_list_len (read c) d))
+          (let (w bad_len) (ne32 len 2))
+          (if bad_len
+            (then
+              (err_at (inout c) d "expected (import \"path.qtt\")")
+              (return false))
+            (else))
+          (let (w arg) (sexp_list_get (read c) d 1))
+          (let (w rel_sp) (sexp_str_span (read c) arg))
+          (let (w none) (none_id))
+          (let (w bad_s) (eq32 rel_sp none))
+          (if bad_s
+            (then
+              (err_at (inout c) arg "import expects a string path")
+              (return false))
+            (else))
+          (let (1 full_path) (dbuf_new U8 64))
+          (buf_push_buf (inout full_path) (read base_dir))
+          (span_push_to (read c) (inout full_path) rel_sp)
+          (let (w fp_span) (pool_intern_buf (inout c) (read full_path)))
+          (let (w seen) (is_visited_import (read c) fp_span))
+          (if seen
+            (then
+              (dbuf_free full_path))
+            (else
+              (dbuf_push (field c visited_imports) fp_span)
+              (let (1 sub_src) (dbuf_new U8 4096))
+              (let (w rok) (read_file_to_buf (read full_path) (inout sub_src)))
+              (if rok
+                (then)
+                (else
+                  (dbuf_free sub_src)
+                  (dbuf_free full_path)
+                  (err_at (inout c) d "cannot import file")
+                  (return false)))
+              (let (1 sub_dir) (dbuf_new U8 64))
+              (path_dirname (read full_path) (inout sub_dir))
+              (dbuf_free full_path)
+              (let (1 sub_forms) (dbuf_new U32 64))
+              (let (w pok) (parse_src (inout c) (read sub_src) (inout sub_forms)))
+              (dbuf_free sub_src)
+              (if pok
+                (then)
+                (else
+                  (dbuf_free sub_forms)
+                  (dbuf_free sub_dir)
+                  (return false)))
+              (let (w eok) (expand_imports (inout c) (read sub_forms) (read sub_dir) (inout out_forms)))
+              (dbuf_free sub_forms)
+              (dbuf_free sub_dir)
+              (if eok (then) (else (return false))))))
+        (else
+          (dbuf_push out_forms d)))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return true)))
