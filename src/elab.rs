@@ -163,13 +163,7 @@ impl Checker {
         if !self.dbuf_helpers.contains(&key) {
             self.dbuf_helpers.push(key);
             self.helpers_c.push(format!(
-                "static inline {} {}_new(uint32_t cap) {{\n\
-                     {} b;\n\
-                     b.len = 0u;\n\
-                     b.cap = cap;\n\
-                     b.data = cap ? ({}*)malloc((size_t)cap * sizeof({})) : NULL;\n\
-                     return b;\n\
-                 }}\n",
+                "static inline {} {}_new(uint32_t cap) {{\n    {} b;\n    b.len = 0u;\n    b.cap = cap;\n    b.data = cap ? ({}*)malloc((size_t)cap * sizeof({})) : NULL;\n    return b;\n}}\n",
                 name, name, name, elem_ct, elem_ct
             ));
         }
@@ -182,14 +176,7 @@ impl Checker {
         if !self.dbuf_helpers.contains(&key) {
             self.dbuf_helpers.push(key);
             self.helpers_c.push(format!(
-                "static inline void {}_push({}* restrict b, {} v) {{\n\
-                     if (b->len == b->cap) {{\n\
-                         uint32_t nc = b->cap ? b->cap * 2u : 8u;\n\
-                         b->data = ({}*)realloc(b->data, (size_t)nc * sizeof({}));\n\
-                         b->cap = nc;\n\
-                     }}\n\
-                     b->data[b->len++] = v;\n\
-                 }}\n",
+                "static inline void {}_push({}* restrict b, {} v) {{\n    if (b->len == b->cap) {{\n        uint32_t nc = b->cap ? b->cap * 2u : 8u;\n        b->data = ({}*)realloc(b->data, (size_t)nc * sizeof({}));\n        b->cap = nc;\n    }}\n    b->data[b->len++] = v;\n}}\n",
                 name, name, elem_ct, elem_ct, elem_ct
             ));
         }
