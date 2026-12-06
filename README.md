@@ -1,10 +1,10 @@
 # qttc: lenguaje verificado sin runtime (QTT + MVS → C99) — Self-Hosted
 
-Prototipo experimental y **autohospedado (self-hosted)** del diseño *"Lenguaje Verificado sin Runtime (MVS + QTT) para LLMs y Embebidos"*. Incluye:
+Prototipo experimental y **autohospedado (self-hosted)** del diseño *"Lenguaje Verificado sin Runtime (MVS + QTT) para LLMs y Embebidos"*. Sin compilador externo ni dependencias:
 
-* **stage0** en Rust (`src/`, ~3.775 líneas, sin dependencias externas);
-* **stage1 / stage2** escritos en el propio `qtt-lang` (`selfhost/`, 8 módulos, ~9.869 líneas) con el mismo parser, kernel NbE, verificador QTT + MVS y backend C99;
-* **punto fijo bit-a-bit idéntico**: `stage0`, `stage1` y `stage2` generan exactamente el mismo C99 (`stage1.c == stage2.c == stage3.c`, 523.999 bytes) que compila limpio con `cc -std=c99 -Wall -Werror -pedantic -O2`.
+* **Semilla C99 (`bootstrap/qttc.c`)**: salida C99 en punto fijo del compilador autohospedado (`stage0` se compila directamente con cualquier compilador ISO C99 como `cc`, `gcc`, `clang` o `zig cc`);
+* **Compilador autohospedado (`selfhost/`, 8 módulos, ~9.869 líneas)** escrito íntegramente en `qtt-lang`, con parser S-expr, kernel NbE, verificador QTT + MVS y backend C99;
+* **Punto fijo bit-a-bit idéntico**: `stage0` (compilado desde `bootstrap/qttc.c`), `stage1` y `stage2` generan exactamente el mismo C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, 523.999 bytes) compilado con `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Características principales:
 
@@ -15,18 +15,39 @@ Características principales:
 
 ## Uso y Bootstrap
 
-```sh
-# Compilar stage0 y pasar tests de Rust (17 tests, incluidos 25 programas negativos)
-cargo build --release
-cargo test
+Solo se requiere un compilador C99 (`cc`, `gcc`, `clang`, `zig cc`):
 
-# Bootstrap completo de 3 etapas + verificación de punto fijo + suite completa en stage2
+```sh
+# Bootstrap completo desde la semilla C99:
+#   bootstrap/qttc.c -> build/stage0 -> stage1 -> stage2
+#   Verifica stage1.c == stage2.c == bootstrap/qttc.c y ejecuta tests/run_tests.sh
 ./bootstrap.sh
 
-# Uso directo (con stage0 o con build/stage2)
+# Uso directo con el compilador generado (build/stage2)
 ./build/stage2 check examples/proofs.qtt
 ./build/stage2 build examples/set_pixel.qtt -o set_pixel.c
 cc -std=c99 -Wall -Werror -pedantic set_pixel.c -o set_pixel && ./set_pixel; echo $?   # 7
+
+# Ejecutar manualmente solo la suite de tests sobre un binario qttc
+./tests/run_tests.sh ./build/stage2
+```
+
+### Cómo actualizar la semilla (`bootstrap/qttc.c`) al modificar `selfhost/*.qtt`
+
+Al editar el compilador en `selfhost/*.qtt`, `stage1.c` reflejará los cambios respecto a la semilla anterior. Para estabilizar el nuevo punto fijo y actualizar `bootstrap/qttc.c` (ver también [`bootstrap/README.md`](bootstrap/README.md)):
+
+```sh
+mkdir -p build/regen
+cc -std=c99 -Wall -Werror -pedantic -O2 bootstrap/qttc.c -o build/regen/stage0
+./build/regen/stage0 build selfhost/qttc.qtt -o build/regen/new1.c
+cc -std=c99 -Wall -Werror -pedantic -O2 build/regen/new1.c -o build/regen/new1
+./build/regen/new1 build selfhost/qttc.qtt -o build/regen/new2.c
+cc -std=c99 -Wall -Werror -pedantic -O2 build/regen/new2.c -o build/regen/new2
+./build/regen/new2 build selfhost/qttc.qtt -o build/regen/new3.c
+cmp build/regen/new2.c build/regen/new3.c   # debe ser idéntico bit a bit
+cp build/regen/new2.c bootstrap/qttc.c
+rm -rf build/regen
+./bootstrap.sh
 ```
 
 ## Ejemplos y Tests
@@ -37,8 +58,8 @@ cc -std=c99 -Wall -Werror -pedantic set_pixel.c -o set_pixel && ./set_pixel; ech
 | `examples/vec_append.qtt` | Arrays en runtime con longitud en el tipo (`Array (add n m) U32`), índices `Fin` con `fin_weaken`/`fin_shift`, sin heap. | exit `27` |
 | `examples/uart_driver.qtt` | Driver UART como `struct linear`: `setf` consume el handle y se compila *in-place*, `inout` → `Uart* restrict`, `consume` cierra el recurso. | exit `8` |
 | `examples/set_pixel.qtt` | Ejemplo 1 del PDF: `n` y `h_ok : Lt idx n` (multiplicidad `0`) desaparecen; C idéntico al PDF. | exit `7` |
-| `tests/fail/*.qtt` | 25 programas negativos (linealidad, aliasing de variables y campos, fugas de `DynBuf`/`File`, use-after-free, `match` no exhaustivo, índices sin prueba, no terminación, etc.). | 25/25 rechazados en stage0 y stage2 |
-| `tests/examples.rs` | 17 tests de integración (ejemplos embebidos sin runtime, strings/chars, enums+match, `DynBuf` lineal + préstamos por campo + `unpack`, recursión mutua + `while`/`break`/`continue`, E/S de ficheros + args CLI, `extern` + `import`). | 17/17 OK |
+| `tests/fail/*.qtt` | 25 programas negativos (linealidad, aliasing de variables y campos, fugas de `DynBuf`/`File`, use-after-free, `match` no exhaustivo, índices sin prueba, no terminación, etc.). | 25/25 rechazados en `stage2` |
+| `tests/run_tests.sh` | Suite completa en shell (18 grupos de test: los 4 ejemplos, 25/25 negativos, igualdad definicional, longitudes `Vec`, borrado de multiplicidad `0`, exclusividad `inout`/`read`, ANF, strings/chars, enums+match, `DynBuf` lineal + préstamos por campo + `unpack`, recursión mutua + `while`/`break`/`continue`, E/S de ficheros + args CLI, `extern` + `import` y test combinado). | 18/18 OK |
 
 ## El lenguaje
 
