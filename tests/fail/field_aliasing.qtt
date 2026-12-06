@@ -1,0 +1,6 @@
+; expect: Variable 'st.a' borrowed as 'read' while already borrowed as 'inout'
+(struct Pair linear (a (DynBuf U32)) (b (DynBuf U32)))
+(fn f (params (inout x (DynBuf U32)) (read y (DynBuf U32))) (ret Unit) (body))
+(fn bad (params (inout st Pair)) (ret Unit)
+  (body
+    (f (inout (field st a)) (read (field st a)))))

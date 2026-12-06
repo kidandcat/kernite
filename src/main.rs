@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::exit;
 
 fn usage() -> ! {
@@ -10,11 +11,12 @@ fn main() {
     if args.len() < 2 {
         usage();
     }
-    let src = std::fs::read_to_string(&args[1]).unwrap_or_else(|e| {
-        eprintln!("error: cannot read {}: {}", args[1], e);
-        exit(2)
-    });
-    let c = match qttc::compile(&src) {
+    let path = Path::new(&args[1]);
+    if !path.exists() {
+        eprintln!("error: cannot read {}", args[1]);
+        exit(2);
+    }
+    let c = match qttc::compile_file(path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{}:{}", args[1], e);

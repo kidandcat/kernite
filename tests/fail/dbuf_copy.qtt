@@ -1,0 +1,5 @@
+; expect: must be bound with multiplicity 1, not w
+(fn bad_copy (params) (ret U32)
+  (body
+    (let (w b) (dbuf_new U8 4))
+    (return 0)))

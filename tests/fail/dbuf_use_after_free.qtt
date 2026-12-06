@@ -1,0 +1,7 @@
+; expect: consumed at statement 2, cannot be accessed at statement 3
+(fn uaf (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_free b)
+    (let (w n) (dbuf_len b))
+    (return n)))

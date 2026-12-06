@@ -1,0 +1,5 @@
+; expect: is never consumed
+(fn leak_file (params (read path (DynBuf U8))) (ret U32)
+  (body
+    (let (1 f) (io_open_read path))
+    (return 0)))

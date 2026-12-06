@@ -1,4 +1,4 @@
-//! Core type theory: terms, values (NbE), evaluation, quotation and
+//! Core QTT terms, values, Normalization by Evaluation (NbE) and
 //! definitional equality (conversion).
 //!
 //! Terms use de Bruijn indices; values use de Bruijn levels.
@@ -40,8 +40,12 @@ pub enum Term {
     U8,
     Bool,
     Unit,
+    Str,
+    File,
+    DynBuf(RcT),
     Lit(u64),
     BoolLit(bool),
+    StrLit(String),
     TT,
     Eq(RcT, RcT, RcT),
     Refl,
@@ -51,6 +55,7 @@ pub enum Term {
     Fin(RcT),
     Array(RcT, RcT),
     Struct(String),
+    Enum(String),
     /// scrutinee, zero branch, succ branch (binds 1: k)
     NatCase(RcT, RcT, RcT),
     /// scrutinee, nil branch, cons branch (binds 3: k h t)
@@ -95,8 +100,12 @@ pub enum Val {
     U8,
     Bool,
     Unit,
+    Str,
+    File,
+    DynBuf(Rc<Val>),
     Lit(u64),
     BoolLit(bool),
+    StrLit(String),
     TT,
     Eq(Rc<Val>, Rc<Val>, Rc<Val>),
     Refl,
@@ -106,6 +115,7 @@ pub enum Val {
     Fin(Rc<Val>),
     Array(Rc<Val>, Rc<Val>),
     Struct(String),
+    Enum(String),
     EqOp(&'static str, Vec<Val>),
     Subst(Rc<Val>, Rc<Val>),
 }
@@ -160,8 +170,12 @@ impl Globals {
             Term::U8 => Val::U8,
             Term::Bool => Val::Bool,
             Term::Unit => Val::Unit,
+            Term::Str => Val::Str,
+            Term::File => Val::File,
+            Term::DynBuf(a) => Val::DynBuf(rc(self.eval(env, a))),
             Term::Lit(n) => Val::Lit(*n),
             Term::BoolLit(b) => Val::BoolLit(*b),
+            Term::StrLit(s) => Val::StrLit(s.clone()),
             Term::TT => Val::TT,
             Term::Eq(a, x, y) => Val::Eq(
                 rc(self.eval(env, a)),
@@ -179,6 +193,7 @@ impl Globals {
             Term::Fin(n) => Val::Fin(rc(self.eval(env, n))),
             Term::Array(n, a) => Val::Array(rc(self.eval(env, n)), rc(self.eval(env, a))),
             Term::Struct(s) => Val::Struct(s.clone()),
+            Term::Enum(s) => Val::Enum(s.clone()),
             Term::NatCase(s, z, k) => {
                 let sv = self.eval(env, s);
                 self.nat_case(sv, env.clone(), z.clone(), k.clone())
@@ -227,8 +242,6 @@ impl Globals {
                                     v = self.app(v, x.clone());
                                 }
                             }
-                            // Keep `f a b` folded when unfolding only exposes a stuck match:
-                            // smaller terms and readable error messages.
                             let stuck = matches!(&v, Val::Neu(_, sp2)
                                 if matches!(sp2.last(), Some(Elim::NatCase(..)) | Some(Elim::VecCase(..))));
                             if !stuck {
@@ -322,8 +335,12 @@ impl Globals {
             Val::U8 => Term::U8,
             Val::Bool => Term::Bool,
             Val::Unit => Term::Unit,
+            Val::Str => Term::Str,
+            Val::File => Term::File,
+            Val::DynBuf(a) => Term::DynBuf(q(a)),
             Val::Lit(n) => Term::Lit(*n),
             Val::BoolLit(b) => Term::BoolLit(*b),
+            Val::StrLit(s) => Term::StrLit(s.clone()),
             Val::TT => Term::TT,
             Val::Eq(a, x, y) => Term::Eq(q(a), q(x), q(y)),
             Val::Refl => Term::Refl,
@@ -333,6 +350,7 @@ impl Globals {
             Val::Fin(n) => Term::Fin(q(n)),
             Val::Array(n, a) => Term::Array(q(n), q(a)),
             Val::Struct(s) => Term::Struct(s.clone()),
+            Val::Enum(s) => Term::Enum(s.clone()),
             Val::EqOp(n, ps) => Term::EqOp(n, ps.iter().map(|p| self.quote(d, p)).collect()),
             Val::Subst(p, e) => Term::Subst(q(p), q(e)),
         }
@@ -363,6 +381,8 @@ impl Globals {
             (Succ(x), Succ(y)) => self.conv(d, x, y),
             (Lit(x), Lit(y)) => x == y,
             (BoolLit(x), BoolLit(y)) => x == y,
+            (StrLit(x), StrLit(y)) => x == y,
+            (DynBuf(a1), DynBuf(a2)) => self.conv(d, a1, a2),
             (Eq(a1, x1, y1), Eq(a2, x2, y2)) => {
                 self.conv(d, a1, a2) && self.conv(d, x1, x2) && self.conv(d, y1, y2)
             }
@@ -374,12 +394,13 @@ impl Globals {
             }
             (Fin(n1), Fin(n2)) => self.conv(d, n1, n2),
             (Struct(x), Struct(y)) => x == y,
+            (Enum(x), Enum(y)) => x == y,
             (EqOp(n1, p1), EqOp(n2, p2)) => {
                 n1 == n2 && p1.len() == p2.len() && p1.iter().zip(p2).all(|(x, y)| self.conv(d, x, y))
             }
             (Subst(p1, e1), Subst(p2, e2)) => self.conv(d, p1, p2) && self.conv(d, e1, e2),
             (Type, Type) | (Nat, Nat) | (Zero, Zero) | (U32, U32) | (U8, U8) | (Bool, Bool)
-            | (Unit, Unit) | (TT, TT) | (Refl, Refl) | (Nil, Nil) => true,
+            | (Unit, Unit) | (Str, Str) | (File, File) | (TT, TT) | (Refl, Refl) | (Nil, Nil) => true,
             _ => false,
         }
     }
@@ -483,8 +504,12 @@ pub fn show(t: &Term, names: &mut Vec<String>) -> String {
         Term::U8 => "U8".into(),
         Term::Bool => "Bool".into(),
         Term::Unit => "Unit".into(),
+        Term::Str => "Str".into(),
+        Term::File => "File".into(),
+        Term::DynBuf(a) => format!("(DynBuf {})", show(a, names)),
         Term::Lit(n) => format!("{}", n),
         Term::BoolLit(b) => format!("{}", b),
+        Term::StrLit(s) => format!("\"{}\"", s),
         Term::TT => "unit".into(),
         Term::Eq(a, x, y) => format!("(Eq {} {} {})", show(a, names), show(x, names), show(y, names)),
         Term::Refl => "refl".into(),
@@ -494,6 +519,7 @@ pub fn show(t: &Term, names: &mut Vec<String>) -> String {
         Term::Fin(n) => format!("(Fin {})", show(n, names)),
         Term::Array(n, a) => format!("(Array {} {})", show(n, names), show(a, names)),
         Term::Struct(s) => s.clone(),
+        Term::Enum(s) => s.clone(),
         Term::NatCase(s, z, k) => {
             let ss = show(s, names);
             let sz = show(z, names);

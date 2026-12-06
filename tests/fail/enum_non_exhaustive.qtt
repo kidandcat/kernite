@@ -1,0 +1,7 @@
+; expect: non-exhaustive match on Color: missing variant 'Blue'
+(enum Color (Red) (Green) (Blue))
+(fn f (params (w c Color)) (ret U32)
+  (body
+    (match c
+      (Red (return 1))
+      (Green (return 2)))))

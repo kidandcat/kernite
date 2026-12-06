@@ -1,4 +1,4 @@
-//! Elaboration / type checking of the logical (erased, σ=0) fragment:
+//! Elaborator and type checker for the erased (σ=0) fragment:
 //! types, `def`s and theorems. Dependent pattern matching on Nat and Vec
 //! with index refinement, equality proofs, structural termination check.
 
@@ -86,13 +86,20 @@ impl Ctx {
     }
 }
 
+#[derive(Clone)]
 pub struct FnSig {
     pub params: Vec<(PMode, String, Term)>,
     pub ret: Term,
+    pub is_extern: bool,
 }
 
 pub struct StructDef {
     pub fields: Vec<(String, Val)>,
+    pub linear: bool,
+}
+
+pub struct EnumDef {
+    pub variants: Vec<(String, Vec<Val>)>,
     pub linear: bool,
 }
 
@@ -101,14 +108,31 @@ pub struct Checker {
     pub g: Globals,
     pub fns: HashMap<String, FnSig>,
     pub structs: HashMap<String, StructDef>,
+    pub enums: HashMap<String, EnumDef>,
+    /// variant name -> (enum name, variant index)
+    pub variants: HashMap<String, (String, usize)>,
     /// definition being checked (name, arity), for the termination check
     pub cur_def: Option<(String, usize)>,
+    /// C codegen feature tracking (only emit headers/helpers actually used)
+    pub used_str: bool,
+    pub used_str_eq: bool,
+    pub used_file: bool,
+    pub used_open_file: bool,
+    pub used_read_byte: bool,
+    pub used_write_buf: bool,
+    pub used_args: bool,
+    pub used_argv_push: bool,
+    pub dbuf_types: Vec<String>,
+    pub dbuf_helpers: Vec<String>,
+    pub helpers_c: Vec<String>,
+    pub types_c: Vec<String>,
+    pub c_includes: Vec<String>,
 }
 
 const RESERVED: &[&str] = &[
-    "Type", "Nat", "U32", "U8", "Bool", "Unit", "Z", "S", "refl", "nil", "cons", "true", "false",
-    "unit", "Pi", "->", "Eq", "Vec", "Fin", "Array", "match", "lam", "the", "cong", "sym", "trans",
-    "subst", "w", "inout", "read",
+    "Type", "Nat", "U32", "U8", "Bool", "Unit", "Str", "File", "DynBuf", "Z", "S", "refl", "nil",
+    "cons", "true", "false", "unit", "Pi", "->", "Eq", "Vec", "Fin", "Array", "match", "lam",
+    "the", "cong", "sym", "trans", "subst", "w", "inout", "read",
 ];
 
 pub fn check_name(s: &Sexp) -> R<String> {
@@ -121,6 +145,57 @@ pub fn check_name(s: &Sexp) -> R<String> {
 }
 
 impl Checker {
+    pub fn record_dbuf(&mut self, elem_ct: &str) -> String {
+        let name = format!("DynBuf_{}", elem_ct);
+        if !self.dbuf_types.contains(&name) {
+            self.dbuf_types.push(name.clone());
+            self.types_c.push(format!(
+                "typedef struct {{\n    {}* data;\n    uint32_t len;\n    uint32_t cap;\n}} {};\n",
+                elem_ct, name
+            ));
+        }
+        name
+    }
+
+    pub fn record_dbuf_new(&mut self, elem_ct: &str) -> String {
+        let name = self.record_dbuf(elem_ct);
+        let key = format!("{}_new", name);
+        if !self.dbuf_helpers.contains(&key) {
+            self.dbuf_helpers.push(key);
+            self.helpers_c.push(format!(
+                "static inline {} {}_new(uint32_t cap) {{\n\
+                     {} b;\n\
+                     b.len = 0u;\n\
+                     b.cap = cap;\n\
+                     b.data = cap ? ({}*)malloc((size_t)cap * sizeof({})) : NULL;\n\
+                     return b;\n\
+                 }}\n",
+                name, name, name, elem_ct, elem_ct
+            ));
+        }
+        name
+    }
+
+    pub fn record_dbuf_push(&mut self, elem_ct: &str) -> String {
+        let name = self.record_dbuf(elem_ct);
+        let key = format!("{}_push", name);
+        if !self.dbuf_helpers.contains(&key) {
+            self.dbuf_helpers.push(key);
+            self.helpers_c.push(format!(
+                "static inline void {}_push({}* restrict b, {} v) {{\n\
+                     if (b->len == b->cap) {{\n\
+                         uint32_t nc = b->cap ? b->cap * 2u : 8u;\n\
+                         b->data = ({}*)realloc(b->data, (size_t)nc * sizeof({}));\n\
+                         b->cap = nc;\n\
+                     }}\n\
+                     b->data[b->len++] = v;\n\
+                 }}\n",
+                name, name, elem_ct, elem_ct, elem_ct
+            ));
+        }
+        name
+    }
+
     pub fn show_val(&self, ctx: &Ctx, v: &Val) -> String {
         let t = self.g.quote(ctx.depth(), v);
         show(&t, &mut ctx.names.clone())
@@ -149,6 +224,7 @@ impl Checker {
     pub fn infer(&mut self, ctx: &Ctx, e: &Sexp) -> R<(Term, Val)> {
         match e {
             Sexp::Num(n, _) => Ok((nat_term(*n), Val::Nat)),
+            Sexp::Str(s, _) => Ok((Term::StrLit(s.clone()), Val::Str)),
             Sexp::Atom(a, _) => self.infer_atom(ctx, e, a),
             Sexp::List(items, _) => {
                 if items.is_empty() {
@@ -209,6 +285,11 @@ impl Checker {
                             Term::Array(Rc::new(n), Rc::new(a))
                         };
                         Ok((t, Val::Type))
+                    }
+                    "DynBuf" => {
+                        arity(1)?;
+                        let a = self.check_type(ctx, &args[0])?;
+                        Ok((Term::DynBuf(Rc::new(a)), Val::Type))
                     }
                     "Fin" => {
                         arity(1)?;
@@ -292,6 +373,8 @@ impl Checker {
             "U8" => simple(Term::U8, Val::Type),
             "Bool" => simple(Term::Bool, Val::Type),
             "Unit" => simple(Term::Unit, Val::Type),
+            "Str" => simple(Term::Str, Val::Type),
+            "File" => simple(Term::File, Val::Type),
             "Z" => simple(Term::Zero, Val::Nat),
             "true" => simple(Term::BoolLit(true), Val::Bool),
             "false" => simple(Term::BoolLit(false), Val::Bool),
@@ -316,6 +399,9 @@ impl Checker {
                 }
                 if self.structs.contains_key(a) {
                     return Ok((Term::Struct(a.into()), Val::Type));
+                }
+                if self.enums.contains_key(a) {
+                    return Ok((Term::Enum(a.into()), Val::Type));
                 }
                 if self.fns.contains_key(a) {
                     return err(
@@ -353,7 +439,6 @@ impl Checker {
             }
         }
         let (mut ft, mut fty) = if head.atom().map_or(false, |h| h != "S" && ctx.lookup(h).is_none() && self.cur_def.as_ref().map_or(false, |(c, _)| c == h)) {
-            // the recursive definition itself (arity check done above)
             let h = head.atom().unwrap();
             (Term::Global(h.into()), self.g.defs[h].ty.clone())
         } else {
@@ -371,7 +456,6 @@ impl Checker {
         Ok((ft, fty))
     }
 
-    /// Infer a proof of an equality: returns (term, A, x, y).
     fn infer_eq(&mut self, ctx: &Ctx, e: &Sexp) -> R<(Term, Rc<Val>, Rc<Val>, Rc<Val>)> {
         let (t, ty) = self.infer(ctx, e)?;
         match ty {
@@ -380,7 +464,6 @@ impl Checker {
         }
     }
 
-    /// Function argument of `cong`: returns its value and (non-dependent) codomain.
     fn cong_fn(&mut self, ctx: &Ctx, f: &Sexp, a: &Val) -> R<(Val, Val)> {
         if let Some(l) = f.list() {
             if l.len() == 3 && l[0].atom() == Some("lam") {
@@ -395,7 +478,6 @@ impl Checker {
                     return err(f, "cong: the function's result type must not depend on its argument");
                 }
                 let lam = Term::Lam(x, Rc::new(bt));
-                // result type does not mention x, so evaluating it with any value is fine
                 let mut env = ctx.env.clone();
                 env.push(Val::var(ctx.depth()));
                 let b = self.g.eval(&env, &bty_t);
@@ -490,7 +572,6 @@ impl Checker {
         }
     }
 
-    /// Re-evaluate the context and goal after learning `level := value`.
     fn refine(&self, ctx: &Ctx, subs: &[(usize, Val)], goal: &Val) -> (Ctx, Val) {
         let d = ctx.depth();
         let mut c = ctx.clone();
@@ -583,7 +664,6 @@ impl Checker {
                         return err(e, format!("unknown Vec constructor '{}' (expected nil or cons)", k));
                     }
                 }
-                // index refinement: n must be a variable or a constructor
                 let nvar = match &*n {
                     Val::Neu(Head::Var(l), sp) if sp.is_empty() => Some(*l),
                     Val::Zero | Val::Succ(_) => None,
@@ -614,7 +694,7 @@ impl Checker {
                     let (c, g) = self.refine(ctx, &subs, goal);
                     self.check(&c, nb, &g)?
                 } else {
-                    Term::Refl // unreachable branch
+                    Term::Refl
                 };
                 let cons_t = if cons_possible {
                     let Some((cv, cb)) = clauses.get("cons") else {
@@ -714,7 +794,12 @@ impl Checker {
     }
 
     pub fn ensure_fresh(&self, s: &Sexp, name: &str) -> R<()> {
-        if self.g.defs.contains_key(name) || self.fns.contains_key(name) || self.structs.contains_key(name) {
+        if self.g.defs.contains_key(name)
+            || self.fns.contains_key(name)
+            || self.structs.contains_key(name)
+            || self.enums.contains_key(name)
+            || self.variants.contains_key(name)
+        {
             return err(s, format!("'{}' is already defined", name));
         }
         Ok(())
@@ -730,7 +815,7 @@ pub fn mentions_var0(t: &Term, i: usize) -> bool {
         Pi(_, _, a, b) => m(a) || mentions_var0(b, i + 1),
         Lam(_, b) => mentions_var0(b, i + 1),
         App(f, a) => m(f) || m(a),
-        Succ(x) | Fin(x) => m(x),
+        Succ(x) | Fin(x) | DynBuf(x) => m(x),
         Eq(a, x, y) | Cons(a, x, y) => m(a) || m(x) || m(y),
         Vec(a, b) | Array(a, b) | Subst(a, b) => m(a) || m(b),
         NatCase(s, z, k) => m(s) || m(z) || mentions_var0(k, i + 1),
