@@ -907,7 +907,7 @@
         (set! c used_args true)
         (let (w u8s) (pool_intern_str (inout c) "uint8_t"))
         (let (w _) (record_dbuf (inout c) u8s))
-        (let (w csp) (pool_intern_str (inout c) "(uint32_t)qtt_g_argc"))
+        (let (w csp) (pool_intern_str (inout c) "(qtt_g_argc > 0 ? (uint32_t)qtt_g_argc : 0u)"))
         (let (w vu32) (mk_val (inout c) VlU32 0 0 0 0))
         (let (w r) (ExprRes false 0 vu32 csp false 0))
         (return r))

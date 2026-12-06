@@ -515,7 +515,7 @@
     (let (w _a131) (get c used_open_file))
     (if _a131
       (then
-        (buf_push_str (inout (field c out_c)) "static inline FILE* qtt_open_file(const DynBuf_uint8_t* restrict p, const char* mode) {\n    char* path = (char*)malloc((size_t)p->len + 1u);\n    if (!path) return NULL;\n    for (uint32_t i = 0u; i < p->len; i++) path[i] = (char)p->data[i];\n    path[p->len] = '\\0';\n    FILE* f = fopen(path, mode);\n    free(path);\n    return f;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline FILE* qtt_open_file(const DynBuf_uint8_t* restrict p, const char* mode) {\n    size_t alloc_n = (size_t)p->len + (size_t)1u;\n    if (alloc_n == 0u) return NULL;\n    char* path = (char*)malloc(alloc_n);\n    if (!path) return NULL;\n    for (uint32_t i = 0u; i < p->len; i++) ((unsigned char*)path)[i] = p->data[i];\n    path[p->len] = '\\0';\n    FILE* f = fopen(path, mode);\n    free(path);\n    return f;\n}\n\n"))
       (else))
     (let (w _a132) (get c used_read_byte))
     (if _a132
@@ -530,7 +530,7 @@
     (let (w _a134) (get c used_argv_push))
     (if _a134
       (then
-        (buf_push_str (inout (field c out_c)) "static inline bool qtt_argv_push(uint32_t idx, DynBuf_uint8_t* restrict out) {\n    if ((int)idx >= qtt_g_argc) return false;\n    const char* s = qtt_g_argv[idx];\n    for (uint32_t i = 0u; s[i] != '\\0'; i++) {\n        DynBuf_uint8_t_push(out, (uint8_t)s[i]);\n    }\n    return true;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline bool qtt_argv_push(uint32_t idx, DynBuf_uint8_t* restrict out) {\n    if (qtt_g_argc <= 0 || idx >= (uint32_t)qtt_g_argc) return false;\n    const unsigned char* s = (const unsigned char*)qtt_g_argv[idx];\n    for (size_t i = 0u; s[i] != 0u; i++) {\n        DynBuf_uint8_t_push(out, (uint8_t)s[i]);\n    }\n    return true;\n}\n\n"))
       (else))
     (buf_push_buf (inout (field c out_c)) (read (field c extern_protos_c)))
     (buf_push_buf (inout (field c out_c)) (read (field c protos_c)))

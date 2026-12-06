@@ -21,7 +21,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=18
+TOTAL=19
 
 check_no_runtime() {
     local cfile="$1"
@@ -558,5 +558,61 @@ cat << 'EOF' > "$OUT_DIR/feat_all.qtt"
 EOF
 build_and_run feat_all "$OUT_DIR/feat_all.qtt" 25 0
 echo "  [18/$TOTAL] ok: stage2_feature_suite -> exit 25"
+
+# 19. portability_edge_cases_run (signed-int io_argv bounds + non-ASCII bytes across char signedness)
+cat << 'EOF' > "$OUT_DIR/portability_edge.qtt"
+(fn main (params) (ret U32)
+  (body
+    (let (w argc) (io_argc))
+    (let (w ok_argc) (ge32 argc 3))
+    (if ok_argc (then) (else (return 91)))
+    (let (1 out_path) (dbuf_new U8 64))
+    (let (w g1) (io_argv 1 out_path))
+    (if g1 (then) (else (dbuf_free out_path) (return 92)))
+    ; Large uint32 index (> INT_MAX) must fail cleanly without wrapping negative
+    (let (1 big_buf) (dbuf_new U8 8))
+    (let (w gbig) (io_argv 2147483648 big_buf))
+    (dbuf_free big_buf)
+    (if gbig (then (dbuf_free out_path) (return 93)) (else))
+    ; Non-ASCII UTF-8 bytes passed via argv and written/read back via File
+    (let (1 arg2) (dbuf_new U8 16))
+    (let (w g2) (io_argv 2 arg2))
+    (if g2 (then) (else (dbuf_free arg2) (dbuf_free out_path) (return 94)))
+    (let (w alen) (dbuf_len arg2))
+    (let (w aok) (eq32 alen 2))
+    (if aok (then) (else (dbuf_free arg2) (dbuf_free out_path) (return 95)))
+    (let (w a0) (dbuf_get arg2 0))
+    (let (w a1) (dbuf_get arg2 1))
+    (let (w a0_ok) (eq8 a0 195))
+    (let (w a1_ok) (eq8 a1 169))
+    (let (w ab_ok) (andb a0_ok a1_ok))
+    (if ab_ok (then) (else (dbuf_free arg2) (dbuf_free out_path) (return 96)))
+    (let (1 wf) (io_open_write out_path))
+    (let (w wv) (io_is_valid wf))
+    (if wv (then) (else (io_close wf) (dbuf_free arg2) (dbuf_free out_path) (return 97)))
+    (let (w wok) (io_write_buf wf arg2))
+    (io_close wf)
+    (dbuf_free arg2)
+    (if wok (then) (else (dbuf_free out_path) (return 98)))
+    (let (1 rf) (io_open_read out_path))
+    (let (w rv) (io_is_valid rf))
+    (if rv (then) (else (io_close rf) (dbuf_free out_path) (return 99)))
+    (let (w b0) (io_read_byte rf))
+    (let (w b1) (io_read_byte rf))
+    (let (w b2) (io_read_byte rf))
+    (io_close rf)
+    (dbuf_free out_path)
+    (let (w k0) (eq32 b0 195))
+    (let (w k1) (eq32 b1 169))
+    (let (w k2) (eq32 b2 256))
+    (let (w k01) (andb k0 k1))
+    (let (w kall) (andb k01 k2))
+    (if kall (then (return 42)) (else (return 100)))))
+EOF
+PORT_FILE="$OUT_DIR/port_edge_café.bin"
+rm -f "$PORT_FILE"
+UTF8_BYTES="$(printf "\303\251")"
+build_and_run portability_edge "$OUT_DIR/portability_edge.qtt" 42 0 "$PORT_FILE" "$UTF8_BYTES"
+echo "  [19/$TOTAL] ok: portability_edge_cases_run -> exit 42"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

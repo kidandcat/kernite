@@ -4,7 +4,7 @@ Prototipo experimental y **autohospedado (self-hosted)** del diseño *"Lenguaje 
 
 * **Semilla C99 (`bootstrap/qttc.c`)**: salida C99 en punto fijo del compilador autohospedado (`stage0` se compila directamente con cualquier compilador ISO C99 como `cc`, `gcc`, `clang` o `zig cc`);
 * **Compilador autohospedado (`selfhost/`, 8 módulos, ~9.869 líneas)** escrito íntegramente en `qtt-lang`, con parser S-expr, kernel NbE, verificador QTT + MVS y backend C99;
-* **Punto fijo bit-a-bit idéntico**: `stage0` (compilado desde `bootstrap/qttc.c`), `stage1` y `stage2` generan exactamente el mismo C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, 523.999 bytes) compilado con `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Punto fijo bit-a-bit idéntico**: `stage0` (compilado desde `bootstrap/qttc.c`), `stage1` y `stage2` generan exactamente el mismo C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, 524.322 bytes, SHA-256 `bf39acec0b4a119135042ecabc1734b025f95300302d6195e1a6ff412d765af3`) compilado con `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Características principales:
 
@@ -59,7 +59,7 @@ rm -rf build/regen
 | `examples/uart_driver.qtt` | Driver UART como `struct linear`: `setf` consume el handle y se compila *in-place*, `inout` → `Uart* restrict`, `consume` cierra el recurso. | exit `8` |
 | `examples/set_pixel.qtt` | Ejemplo 1 del PDF: `n` y `h_ok : Lt idx n` (multiplicidad `0`) desaparecen; C idéntico al PDF. | exit `7` |
 | `tests/fail/*.qtt` | 25 programas negativos (linealidad, aliasing de variables y campos, fugas de `DynBuf`/`File`, use-after-free, `match` no exhaustivo, índices sin prueba, no terminación, etc.). | 25/25 rechazados en `stage2` |
-| `tests/run_tests.sh` | Suite completa en shell (18 grupos de test: los 4 ejemplos, 25/25 negativos, igualdad definicional, longitudes `Vec`, borrado de multiplicidad `0`, exclusividad `inout`/`read`, ANF, strings/chars, enums+match, `DynBuf` lineal + préstamos por campo + `unpack`, recursión mutua + `while`/`break`/`continue`, E/S de ficheros + args CLI, `extern` + `import` y test combinado). | 18/18 OK |
+| `tests/run_tests.sh` | Suite completa en shell (19 grupos de test: los 4 ejemplos, 25/25 negativos, igualdad definicional, longitudes `Vec`, borrado de multiplicidad `0`, exclusividad `inout`/`read`, ANF, strings/chars, enums+match, `DynBuf` lineal + préstamos por campo + `unpack`, recursión mutua + `while`/`break`/`continue`, E/S de ficheros + args CLI, `extern` + `import`, test combinado y casos borde de portabilidad). | 19/19 OK |
 
 ## El lenguaje
 
@@ -105,9 +105,21 @@ El compilador autohospedado sigue un diseño *data-oriented* sin GC ni RC: todas
 | `selfhost/qttc.qtt` | 695 | Preludio embebido, declaraciones de nivel superior, ensamblador C99 y CLI (`check`/`build`/`-o`) |
 | **Total** | **9.869** | Compilador completo autohospedado |
 
+## Portabilidad verificada
+
+El C99 emitido usa exclusivamente tipos de ancho fijo (`uint8_t`, `uint32_t`, `bool`), literales sin signo (`u`), aritmética sin UB y conversiones explícitas independientes de la signedness de `char` y del tamaño de puntero/long (`ILP32`/`LP64`). Compila limpio con `-std=c99 -Wall -Werror -pedantic` (y también con `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
+
+* **Ejecutado (punto fijo `bootstrap/qttc.c` + suite/ejemplos)**:
+  * macOS `arm64` (Apple Clang 21, nativo, incluido `-funsigned-char`, `-fsigned-char` y ASan+UBSan);
+  * macOS `x86_64` (Apple Clang 21 vía Rosetta 2, suite completa 19/19);
+  * Linux `aarch64` (GNU GCC 12.2.0 / glibc en contenedor Docker, `./bootstrap.sh` completo 19/19);
+  * Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU);
+  * Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU).
+* **Compilación cruzada verificada** (`zig cc -std=c99 -Wall -Werror -pedantic -O2`, semilla y ejemplos): `riscv64-linux-musl`, `arm-linux-musleabihf` (32-bit LE), `s390x-linux-musl` (64-bit big-endian), `powerpc-linux-musleabihf` (32-bit big-endian).
+
 ## Limitaciones honestas
 
 * **No es consistente como lógica.** Usa `Type : Type` (sin jerarquía de universos) y proof irrelevance ad hoc en `cong`/`sym`/`trans`.
 * **Inductivos lógicos fijos.** En `def`/`theorem` solo existen `Nat`, `Vec`, `Eq`, `Bool`, `Unit` (los `enum` son tipos suma de runtime). No hay argumentos implícitos ni unificación.
 * **Runtime de primer orden.** No hay clausuras en `fn`; `Nat` se representa como `uint32_t` sin modelar overflow; no hay canales inter-núcleo ni slices paralelos todavía.
-* Probado en macOS con `cc` (clang) en modo `-std=c99 -Wall -Werror -pedantic -O2`.
+* Probado en macOS (`arm64` y `x86_64` vía Rosetta 2), Linux (`aarch64`, `i386` y `x86_64` vía Docker/QEMU) y compilación cruzada para arquitecturas de 32/64 bits y little/big-endian.

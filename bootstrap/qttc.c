@@ -893,9 +893,11 @@ static inline void DynBuf_PendingFn_push(DynBuf_PendingFn* restrict b, PendingFn
 }
 
 static inline FILE* qtt_open_file(const DynBuf_uint8_t* restrict p, const char* mode) {
-    char* path = (char*)malloc((size_t)p->len + 1u);
+    size_t alloc_n = (size_t)p->len + (size_t)1u;
+    if (alloc_n == 0u) return NULL;
+    char* path = (char*)malloc(alloc_n);
     if (!path) return NULL;
-    for (uint32_t i = 0u; i < p->len; i++) path[i] = (char)p->data[i];
+    for (uint32_t i = 0u; i < p->len; i++) ((unsigned char*)path)[i] = p->data[i];
     path[p->len] = '\0';
     FILE* f = fopen(path, mode);
     free(path);
@@ -913,9 +915,9 @@ static inline bool qtt_write_buf(FILE* f, const DynBuf_uint8_t* restrict b) {
 }
 
 static inline bool qtt_argv_push(uint32_t idx, DynBuf_uint8_t* restrict out) {
-    if ((int)idx >= qtt_g_argc) return false;
-    const char* s = qtt_g_argv[idx];
-    for (uint32_t i = 0u; s[i] != '\0'; i++) {
+    if (qtt_g_argc <= 0 || idx >= (uint32_t)qtt_g_argc) return false;
+    const unsigned char* s = (const unsigned char*)qtt_g_argv[idx];
+    for (size_t i = 0u; s[i] != 0u; i++) {
         DynBuf_uint8_t_push(out, (uint8_t)s[i]);
     }
     return true;
@@ -11156,7 +11158,7 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         c->used_args = true;
         uint32_t u8s_4 = pool_intern_str(c, (QttStr){(const uint8_t*)"uint8_t", 7u});
         uint32_t __5 = record_dbuf(c, u8s_4);
-        uint32_t csp_18 = pool_intern_str(c, (QttStr){(const uint8_t*)"(uint32_t)qtt_g_argc", 20u});
+        uint32_t csp_18 = pool_intern_str(c, (QttStr){(const uint8_t*)"(qtt_g_argc > 0 ? (uint32_t)qtt_g_argc : 0u)", 44u});
         uint32_t vu32_7 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
         ExprRes r_86 = (ExprRes){false, 0u, vu32_7, csp_18, false, 0u};
         (void)__5;
@@ -15330,7 +15332,7 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     buf_push_buf(&c->out_c, &c->helpers_c);
     bool _a131 = c->used_open_file;
     if (_a131) {
-        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline FILE* qtt_open_file(const DynBuf_uint8_t* restrict p, const char* mode) {\n    char* path = (char*)malloc((size_t)p->len + 1u);\n    if (!path) return NULL;\n    for (uint32_t i = 0u; i < p->len; i++) path[i] = (char)p->data[i];\n    path[p->len] = '\\0';\n    FILE* f = fopen(path, mode);\n    free(path);\n    return f;\n}\n\n", 331u});
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline FILE* qtt_open_file(const DynBuf_uint8_t* restrict p, const char* mode) {\n    size_t alloc_n = (size_t)p->len + (size_t)1u;\n    if (alloc_n == 0u) return NULL;\n    char* path = (char*)malloc(alloc_n);\n    if (!path) return NULL;\n    for (uint32_t i = 0u; i < p->len; i++) ((unsigned char*)path)[i] = p->data[i];\n    path[p->len] = '\\0';\n    FILE* f = fopen(path, mode);\n    free(path);\n    return f;\n}\n\n", 417u});
     } else {
     }
     bool _a132 = c->used_read_byte;
@@ -15345,7 +15347,7 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     }
     bool _a134 = c->used_argv_push;
     if (_a134) {
-        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline bool qtt_argv_push(uint32_t idx, DynBuf_uint8_t* restrict out) {\n    if ((int)idx >= qtt_g_argc) return false;\n    const char* s = qtt_g_argv[idx];\n    for (uint32_t i = 0u; s[i] != '\\0'; i++) {\n        DynBuf_uint8_t_push(out, (uint8_t)s[i]);\n    }\n    return true;\n}\n\n", 284u});
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline bool qtt_argv_push(uint32_t idx, DynBuf_uint8_t* restrict out) {\n    if (qtt_g_argc <= 0 || idx >= (uint32_t)qtt_g_argc) return false;\n    const unsigned char* s = (const unsigned char*)qtt_g_argv[idx];\n    for (size_t i = 0u; s[i] != 0u; i++) {\n        DynBuf_uint8_t_push(out, (uint8_t)s[i]);\n    }\n    return true;\n}\n\n", 335u});
     } else {
     }
     buf_push_buf(&c->out_c, &c->extern_protos_c);
@@ -15378,7 +15380,7 @@ void print_err_str(QttStr s) {
 int main(int qtt_argc, char** qtt_argv) {
     qtt_g_argc = qtt_argc;
     qtt_g_argv = qtt_argv;
-    uint32_t argc = (uint32_t)qtt_g_argc;
+    uint32_t argc = (qtt_g_argc > 0 ? (uint32_t)qtt_g_argc : 0u);
     bool _a141 = (argc < 3u);
     if (_a141) {
         print_err_str((QttStr){(const uint8_t*)"usage: qttc check <file.qtt>\n       qttc build <file.qtt> [-o out.c]\n", 69u});
