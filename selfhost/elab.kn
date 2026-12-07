@@ -172,6 +172,7 @@
     (if r29 (then (return true)) (else))
     (let (w r30) (span_eq_str (read c) sp "subst"))
     (if r30 (then (return true)) (else))
+    (if (span_eq_str (read c) sp "Fn") (then (return true)))
     (let (w r31) (span_eq_str (read c) sp "w"))
     (if r31 (then (return true)) (else))
     (let (w r32) (span_eq_str (read c) sp "inout"))
@@ -606,6 +607,60 @@
     (let (w t) (elab_check (inout c) ctx e vtype))
     (return t)))
 
+;; (Fn (T1 (read T2) (inout T3)) R): the type of a pointer to a fn without
+;; environment. It is a non-dependent Pi whose multiplicity is 10 + the
+;; parameter mode (11 by value, 13 inout, 14 read), so conversion, quoting and
+;; substitution of generic parameters come from the kernel. The logic cannot
+;; apply such a value or build one with lam; only fn names have this type.
+(fn elab_fn_type (params (inout c Comp) (w ctx Ctx) (w e U32)) (ret InferRes)
+  (body
+    (let (w bad) (InferRes 0 0))
+    (let (w aok) (elab_check_arity (inout c) e 2))
+    (if (notb aok) (then (return bad)))
+    (let (w ps) (sexp_list_get (read c) e 1))
+    (if (notb (sexp_is_list (read c) ps))
+      (then (err_at (inout c) ps "expected (Fn (T1 (read T2) (inout T3) ...) R)") (return bad)))
+    (let (w np) (sexp_list_len (read c) ps))
+    (let (w us) (pool_intern_str (inout c) "_"))
+    (let (1 doms) (dbuf_new U32 8))
+    (let (1 mults) (dbuf_new U32 8))
+    (var cx Ctx ctx)
+    (var ok Bool true)
+    (var i U32 0)
+    (while (lt32 i np)
+      (let (w p) (sexp_list_get (read c) ps i))
+      (var ts U32 p)
+      (var pm U32 11)
+      (if (andb (sexp_is_list (read c) p) (eq32 (sexp_list_len (read c) p) 2))
+        (then
+          (if (sexp_head_is (read c) p "read") (then (assign pm 14) (assign ts (sexp_list_get (read c) p 1))))
+          (if (sexp_head_is (read c) p "inout") (then (assign pm 13) (assign ts (sexp_list_get (read c) p 1))))))
+      (let (w at) (elab_check_type (inout c) cx ts))
+      (if (get c has_err) (then (assign ok false) (break)))
+      (let (w av) (core_eval (inout c) (get cx env) at))
+      (let (w c2) (ctx_bind (inout c) cx us av))
+      (assign cx c2)
+      (dbuf_push doms at)
+      (dbuf_push mults pm)
+      (assign i (add32 i 1)))
+    (var acc U32 0)
+    (if ok
+      (then
+        (let (w rt) (elab_check_type (inout c) cx (sexp_list_get (read c) e 2)))
+        (if (get c has_err) (then (assign ok false)) (else (assign acc rt)))))
+    (if ok
+      (then
+        (var j U32 np)
+        (while (gt32 j 0)
+          (assign j (sub32 j 1))
+          (let (w t) (mk_term (inout c) TmPi (dbuf_get mults j) us (dbuf_get doms j) acc))
+          (assign acc t))))
+    (dbuf_free doms)
+    (dbuf_free mults)
+    (if (notb ok) (then (return bad)))
+    (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
+    (return (InferRes acc vt))))
+
 (fn elab_infer (params (inout c Comp) (w ctx Ctx) (w e U32)) (ret InferRes)
   (body
     (let (w nd) (dbuf_get (field c sexps) e))
@@ -684,7 +739,7 @@
             (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
             (let (w r) (InferRes pt vt))
             (return r))
-          (else)) (let (w is_arr) (sexp_atom_is (read c) head "->")) (if is_arr
+          (else)) (if (sexp_atom_is (read c) head "Fn") (then (return (elab_fn_type (inout c) ctx e)))) (let (w is_arr) (sexp_atom_is (read c) head "->")) (if is_arr
           (then
             (let (w aok) (elab_check_arity (inout c) e 2))
             (let (w na) (notb aok))
@@ -1229,6 +1284,10 @@
       (match ftag
         (VlPi (assign is_pi true) (let (w _a107) (get fnd c)) (assign dom _a107) (let (w _a108) (get fnd d)) (assign clos _a108))
         (_))
+      (if (andb is_pi (ge32 (get fnd a) 10))
+        (then
+          (err_at (inout c) e "a runtime Fn value cannot be applied in a type or proof")
+          (return (InferRes 0 0))))
       (let (w npi) (notb is_pi))
       (if npi
         (then
@@ -1327,7 +1386,7 @@
     (let (w fnd) (dbuf_get (field c vals) _a127))
     (let (w ftg) (get fnd tag))
     (match ftg
-      (VlPi (let (w dom) (get fnd c)) (let (w cod) (get fnd d)) (let (w _a128) (get ctx depth)) (let (w cok) (core_conv (inout c) _a128 dom dom_a)) (let (w nc) (notb cok)) (if nc
+      (VlPi (if (ge32 (get fnd a) 10) (then (err_at (inout c) f "cong: a runtime Fn value cannot be applied in a proof") (return (CongFnRes 0 0)))) (let (w dom) (get fnd c)) (let (w cod) (get fnd d)) (let (w _a128) (get ctx depth)) (let (w cok) (core_conv (inout c) _a128 dom dom_a)) (let (w nc) (notb cok)) (if nc
           (then (elab_type_mismatch (inout c) ctx f dom_a dom) (let (w r) (CongFnRes 0 0)) (return r))
           (else)) (let (w _a129) (get ctx depth)) (let (w vd) (vl_var (inout c) _a129)) (let (w bval) (core_apply_clos1 (inout c) cod vd)) (let (w _a130) (get ctx env)) (let (w _a131) (get fr term)) (let (w fv) (core_eval (inout c) _a130 _a131)) (let (w r) (CongFnRes fv bval)) (return r))
       (_ (err_at (inout c) f "cong: expected a function") (let (w r) (CongFnRes 0 0)) (return r)))))
@@ -1416,6 +1475,11 @@
           (match ctg
             (VlPi (assign ok_pi true) (let (w _a138) (get cnd c)) (assign dom _a138) (let (w _a139) (get cnd d)) (assign clos _a139))
             (_))
+          (if (andb ok_pi (ge32 (get cnd a) 10))
+            (then
+              (err_at (inout c) e "a lam cannot have a runtime Fn type; pass the name of a fn instead")
+              (assign lam_ok false)
+              (break)))
           (let (w npi) (notb ok_pi))
           (if npi
             (then

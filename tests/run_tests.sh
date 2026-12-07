@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=52
+TOTAL=53
 
 check_no_runtime() {
     local cfile="$1"
@@ -4639,5 +4639,54 @@ if grep -Fq "abort" "$OUT_DIR/nat_vec.i"; then
     exit 1
 fi
 echo "  [52/$TOTAL] ok: nat_soundness (O(1) numerals up to 2^64-2 in proofs, fast add/ltb, runtime Nat overflow traps via KN_TRAP, freestanding-friendly)"
+
+# 53. first_class_fns: (Fn (P...) R) is a C function pointer to a top-level fn
+#     (no environment); fn names are values; locals of Fn type are called like
+#     fns, with the same modes, borrow exclusivity and typing; closures are
+#     structs that carry their environment explicitly (linear when it is).
+"$KERNC" test "$ROOT/tests/unit/fn_test.kn" -o "$OUT_DIR/qt_fn.c"
+compile_c "$OUT_DIR/qt_fn.c" "$OUT_DIR/qt_fn" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+qf_out="$(run_bin "$OUT_DIR/qt_fn")"
+qf_rc=$?
+set -e
+if [ "$qf_rc" -ne 0 ] || ! echo "$qf_out" | grep -Fxq "9 passed, 0 failed"; then
+    echo "FAIL: tests/unit/fn_test.kn (rc=$qf_rc):" >&2
+    echo "$qf_out" >&2
+    exit 1
+fi
+for want in "typedef uint32_t (*KnFn_vuint32_t__uint32_t)(uint32_t);" \
+            "typedef uint32_t (*KnFn_mAcc_vuint32_t__uint32_t)(Acc*, uint32_t);" \
+            "typedef uint32_t (*KnFn_rAcc_vuint32_t__uint32_t)(const Acc*, uint32_t);" \
+            "KnFn_vuint32_t__uint32_t f = inc;"; do
+    if ! grep -Fq -- "$want" "$OUT_DIR/qt_fn.c"; then
+        echo "FAIL: qt_fn.c should contain '$want'" >&2
+        exit 1
+    fi
+done
+FINC='(fn inc (params (w x U32)) (ret U32) (body (return (add32 x 1))))'
+FCLO='(struct (Clo E) (env E) (code (Fn ((inout E) U32) U32)))
+(fn pl (params (inout b (DynBuf U32)) (w x U32)) (ret U32) (body (return x)))'
+assert_fails fn_mismatch "(fn peek (params (read k U32) (w by U32)) (ret U32) (body (return by)))
+$(int_main '(let (w f (Fn (U32 U32) U32)) peek)')" "expected (Fn (U32 U32) U32), found (Fn ((read U32) U32) U32)"
+assert_fails fn_arity "$FINC
+$(int_main '(let (w f) inc) (let (w y) (f 1 2))')" "wrong number of arguments to 'f': expected 1, found 2"
+assert_fails fn_alias "(struct P (x U32))
+(fn two (params (inout a P) (read b P)) (ret U32) (body (return 0)))
+$(int_main '(var p P (P 1)) (let (w f) two) (let (w y) (f (inout p) (read p)))')" "Variable 'p' borrowed as 'read' while already borrowed as 'inout'"
+assert_fails fn_erased "(fn idn (params (0 n Nat) (w x U32)) (ret U32) (body (return x)))
+$(int_main '(let (w f) idn)')" "fn 'idn' cannot be used as a value"
+assert_fails fn_main_value "$(int_main '(let (w f) main)')" "fn main cannot be used as a value"
+assert_fails fn_syntax "$(int_main '(let (w f (Fn U32 U32)) main)')" "expected (Fn (T1 (read T2) (inout T3) ...) R)"
+assert_fails fn_logic_lam "(def k (params) (ret (Fn (U32) U32)) (lam (x) x))
+$(int_main '')" "a lam cannot have a runtime Fn type"
+assert_fails fn_logic_app "(def ap (params (w f (Fn (U32) U32)) (w x U32)) (ret U32) (f x))
+$(int_main '')" "a runtime Fn value cannot be applied in a type or proof"
+assert_fails fn_linear_env_leak "$FCLO
+$(int_main '(let (1 b) (dbuf_new U32 4)) (let (1 cl) (Clo b pl))')" "Linear variable 'cl'"
+assert_fails fn_linear_env_var "$FCLO
+$(int_main '(let (1 b) (dbuf_new U32 4)) (var cl (Clo (DynBuf U32)) (Clo b pl))')" "var holds an integer (U8 U16 U32 U64 I32 I64), Bool, Str, a Fn, or a non-linear struct/enum"
+assert_fails fn_unknown_value "$(int_main '(let (w f) incc)')" "incc"
+echo "  [53/$TOTAL] ok: first_class_fns (Fn pointers, fn names as values, indirect calls with modes and exclusivity, closures with explicit (linear) environment, logic rejects Fn application)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

@@ -1,0 +1,151 @@
+; First-class fns and closures with an explicit environment.
+; A (Fn (P...) R) value is a C function pointer to a top-level fn: no
+; environment, copyable, called like a fn. A closure is a struct holding its
+; environment and a Fn that receives that environment as its first parameter:
+; (read E) for a pure closure, (inout E) for a stateful one, E by value for a
+; one-shot closure that consumes it. A linear environment makes the closure
+; struct linear, so QTT checks that it is freed exactly once.
+; Run with: kernc test tests/unit/fn_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+
+(enum (Opt T) (Some T) (None))
+
+(struct Acc (total U32) (scale U32))
+
+(struct (Clo E) (env E) (code (Fn ((inout E) U32) U32)))
+(struct (View E) (env E) (code (Fn ((read E) U32) U32)))
+(struct (Once E) (env E) (code (Fn (E U32) U32)))
+
+(fn inc (params (w x U32)) (ret U32) (body (return (add32 x 1))))
+(fn dbl (params (w x U32)) (ret U32) (body (return (mul32 x 2))))
+(fn plus (params (w x U32) (w y U32)) (ret U32) (body (return (add32 x y))))
+(fn is_even (params (w x U32)) (ret Bool) (body (return (eq32 (mod32 x 2) 0))))
+
+(fn apply_twice (params (w f (Fn (U32) U32)) (w x U32)) (ret U32)
+  (body (return (f (f x)))))
+
+(fn compose_apply (params (w f (Fn (U32) U32)) (w g (Fn (U32) U32)) (w x U32)) (ret U32)
+  (body (return (g (f x)))))
+
+; Higher-order fns over a buffer.
+(fn map_in_place (params (inout b (DynBuf U32)) (w f (Fn (U32) U32))) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len b))
+      (dbuf_set b i (f (dbuf_get b i)))
+      (assign i (add32 i 1)))))
+
+(fn fold (params (read b (DynBuf U32)) (w f (Fn (U32 U32) U32)) (w init U32)) (ret U32)
+  (body
+    (var acc U32 init)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len b))
+      (assign acc (f acc (dbuf_get b i)))
+      (assign i (add32 i 1)))
+    (return acc)))
+
+(fn count_if (params (read b (DynBuf U32)) (w p (Fn (U32) Bool))) (ret U32)
+  (body
+    (var n U32 0)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len b))
+      (if (p (dbuf_get b i)) (then (assign n (add32 n 1))))
+      (assign i (add32 i 1)))
+    (return n)))
+
+(fn acc_add (params (inout a Acc) (w x U32)) (ret U32)
+  (body
+    (set! a total (add32 (get a total) (mul32 x (get a scale))))
+    (return (get a total))))
+
+(fn acc_peek (params (read a Acc) (w x U32)) (ret U32)
+  (body (return (add32 (get a total) x))))
+
+(fn log_push (params (inout b (DynBuf U32)) (w x U32)) (ret U32)
+  (body
+    (dbuf_push b x)
+    (return (dbuf_len b))))
+
+(fn log_sum_free (params (1 b (DynBuf U32)) (w extra U32)) (ret U32)
+  (body
+    (var s U32 extra)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len b))
+      (assign s (add32 s (dbuf_get b i)))
+      (assign i (add32 i 1)))
+    (dbuf_free b)
+    (return s)))
+
+(fn pick (params (w double Bool)) (ret (Fn (U32) U32))
+  (body
+    (if double (then (return dbl)))
+    (return inc)))
+
+(fn test_fn_values (params) (ret Bool)
+  (body
+    (let (w f) inc)
+    (let (w g (Fn (U32) U32)) dbl)
+    (return (andb (eq32 (f 1) 2) (eq32 (g 5) 10)))))
+
+(fn test_higher_order (params) (ret Bool)
+  (body
+    (return (andb (eq32 (apply_twice inc 5) 7) (eq32 (compose_apply inc dbl 3) 8)))))
+
+(fn test_fn_returned_and_reassigned (params) (ret Bool)
+  (body
+    (var h (Fn (U32) U32) (pick false))
+    (let (w a) (h 10))
+    (assign h (pick true))
+    (return (andb (eq32 a 11) (eq32 (h 10) 20)))))
+
+(fn test_map_fold_count (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 1)
+    (dbuf_push b 2)
+    (dbuf_push b 3)
+    (map_in_place (inout b) dbl)
+    (let (w s) (fold (read b) plus 0))
+    (let (w n) (count_if (read b) is_even))
+    (dbuf_free b)
+    (return (andb (eq32 s 12) (eq32 n 3)))))
+
+(fn test_fn_in_generic (params) (ret Bool)
+  (body
+    (let (w o (Opt (Fn (U32) U32))) (Some dbl))
+    (match o
+      ((Some k) (return (eq32 (k 21) 42)))
+      (None (return false)))))
+
+(fn test_stateful_closure (params) (ret Bool)
+  (body
+    (var cl (Clo Acc) (Clo (Acc 0 3) acc_add))
+    (let (w code) (get cl code))
+    (let (w r1) (code (inout (field cl env)) 1))
+    (let (w r2) (code (inout (field cl env)) 2))
+    (return (andb (eq32 r1 3) (eq32 r2 9)))))
+
+(fn test_read_closure (params) (ret Bool)
+  (body
+    (let (w v) (View (Acc 40 1) acc_peek))
+    (let (w code) (get v code))
+    (return (eq32 (code (read (field v env)) 2) 42))))
+
+(fn test_linear_closure (params) (ret Bool)
+  (body
+    (let (1 cl) (Clo (dbuf_new U32 4) log_push))
+    (let (w code) (get cl code))
+    (let (w n1) (code (inout (field cl env)) 7))
+    (let (w n2) (code (inout (field cl env)) 8))
+    (unpack cl (env code2))
+    (let (w last) (dbuf_get env 1))
+    (dbuf_free env)
+    (return (andb (eq32 n2 2) (eq32 last 8)))))
+
+(fn test_once_closure (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 5)
+    (dbuf_push b 6)
+    (let (1 once) (Once b log_sum_free))
+    (unpack once (env code))
+    (return (eq32 (code env 100) 111))))

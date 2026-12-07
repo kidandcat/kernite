@@ -1161,6 +1161,37 @@
       (_ (return false)))))
 
 ; Pretty printer for Terms into dst buffer; names is a DynBuf of SpanIds in level order.
+;; A runtime fn pointer type (Pi with multiplicity 10 + mode) prints as the
+;; (Fn (T1 (read T2) (inout T3)) R) it was written as.
+(fn show_fn_type_to_buf (params (read c Comp) (w tm_id U32) (inout names (DynBuf U32)) (inout dst (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_str (inout dst) "(Fn (")
+    (var cur U32 tm_id)
+    (var k U32 0)
+    (while true
+      (let (w cn) (dbuf_get (field c terms) cur))
+      (let (w ctag) (get cn tag))
+      (var is_fp Bool false)
+      (match ctag
+        (TmPi (if (ge32 (get cn a) 10) (then (assign is_fp true))))
+        (_))
+      (if (notb is_fp) (then (break)))
+      (if (gt32 k 0) (then (dbuf_push dst ' ')))
+      (let (w m) (get cn a))
+      (if (eq32 m 13) (then (buf_push_str (inout dst) "(inout ")))
+      (if (eq32 m 14) (then (buf_push_str (inout dst) "(read ")))
+      (show_term_to_buf (read c) (get cn c) (inout names) (inout dst))
+      (if (ge32 m 13) (then (dbuf_push dst ')')))
+      (dbuf_push names (get cn b))
+      (assign cur (get cn d))
+      (assign k (add32 k 1)))
+    (buf_push_str (inout dst) ") ")
+    (show_term_to_buf (read c) cur (inout names) (inout dst))
+    (dbuf_push dst ')')
+    (while (gt32 k 0)
+      (let (w _dropped) (dbuf_pop names))
+      (assign k (sub32 k 1)))))
+
 (fn show_term_to_buf (params (read c Comp) (w tm_id U32) (inout names (DynBuf U32)) (inout dst (DynBuf U8))) (ret Unit)
   (body
     (let (w tm) (dbuf_get (field c terms) tm_id))
@@ -1185,6 +1216,7 @@
       (TmGlobal (span_push_to (read c) (inout dst) a))
       (TmType (buf_push_str (inout dst) "Type"))
       (TmPi
+        (if (ge32 a 10) (then (show_fn_type_to_buf (read c) tm_id (inout names) (inout dst)) (return)))
         (buf_push_str (inout dst) "(Pi (")
         (let (w is0) (eq32 a 0))
         (let (w is1) (eq32 a 1))

@@ -89,6 +89,16 @@ Constructors are called like fns: `(Point 1 2)`, `(Rect p0 p1)`, `(Stack items 0
 
 **Generics** (`std/result.kn`: `(enum (Opt T) (Some T) (None))`, `(enum (Res T) (Ok T) (Err ErrCode))`): write the instance as a type, `(ret (Res U32))`, `(params (1 f (Res File)))`, `(dbuf_new (Opt U8) 4)`. Constructors are the shared variant names; the instance comes from the expected type (let/var annotation, fn argument, return value, `dbuf_push`, `match` scrutinee) or from an argument whose field type is the parameter: `(return (Err ErrIo))` and `(Some x)` just work, but `(let (w x) None)` needs `(let (w x (Opt U32)) None)` (E0402). Untyped literals are `U32`: `(let (w c (Opt U8)) (Some 'a'))`. `(Res File)` is linear because `File` is. There are no generic `fn`s.
 
+**Fn values and closures** (`tests/unit/fn_test.kn`): `(Fn (U32 (read P) (inout Q)) R)` is a pointer to a top-level fn with those parameter modes. A fn name is a value: `(let (w f) inc)`, `(map_in_place (inout b) dbl)`, `(Some inc)`. Call a local, parameter or `var` of `Fn` type like a fn: `(f x)`, `(code (inout (field cl env)) 5)`. Same arity, modes, exclusivity and linearity checks as a direct call. A `Fn` has no environment and is copyable. For a closure, declare the environment explicitly:
+```lisp
+(struct (Clo E) (env E) (code (Fn ((inout E) U32) U32)))   ; (read E): pure, E by value: one-shot
+(let (1 cl) (Clo (dbuf_new U32 4) log_push))               ; linear because the env is a DynBuf
+(let (w code) (get cl code))
+(let (w n) (code (inout (field cl env)) 7))
+(unpack cl (env code2)) (dbuf_free env)
+```
+There is no capturing `lam` at runtime. Fns with `0` or `Array` parameters, and `main`, are not values (E0603).
+
 ## Primitives
 
 Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: `div x 0 = 0`, `mod x 0 = x`, `div MIN -1 = MIN`, `mod MIN -1 = 0`, shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic.
