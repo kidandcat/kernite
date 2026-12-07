@@ -280,6 +280,7 @@
     (let (w _a6) (span_eq_str (read c) hsp "theorem"))
     (let (w _a7) (orb _a5 _a6))
     (if _a7 (then (let (w ok) (elab_def (inout c) d)) (return ok)) (else))
+    (if (span_eq_str (read c) hsp "inductive") (then (return (elab_inductive (inout c) d))))
     (let (w _a8) (span_eq_str (read c) hsp "c_include"))
     (if _a8
       (then
@@ -429,7 +430,7 @@
     (let (1 prel_src) (dbuf_new U8 512))
     (buf_push_str (inout prel_src) "(def add (params (w n Nat) (w m Nat)) (ret Nat) (match n (Z m) ((S k) (S (add k m)))))\n")
     (buf_push_str (inout prel_src) "(def ltb (params (w a Nat) (w b Nat)) (ret Nat) (match b (Z 0) ((S b1) (match a (Z 1) ((S a1) (ltb a1 b1))))))\n")
-    (buf_push_str (inout prel_src) "(def Lt (params (w a Nat) (w b Nat)) (ret Type) (Eq Nat (ltb a b) 1))\n")
+    (buf_push_str (inout prel_src) "(def Lt (params (w a Nat) (w b Nat)) (ret Prop) (Eq Nat (ltb a b) 1))\n")
     (let (1 prel_forms) (dbuf_new U32 8))
     (let (w pok1) (parse_src (inout c) (read prel_src) (inout prel_forms)))
     (dbuf_free prel_src)
@@ -863,6 +864,7 @@
     (let (w f) (sexp_head_is (read c) d "enum")) (if f (then (return true)) (else))
     (let (w g) (sexp_head_is (read c) d "theorem")) (if g (then (return true)) (else))
     (let (w h) (sexp_head_is (read c) d "extern")) (if h (then (return true)) (else))
+    (if (sexp_head_is (read c) d "inductive") (then (return true)))
     (return false)))
 
 ; True if the declared name starts with `filter` (an empty filter matches all).
@@ -1123,7 +1125,7 @@
     (var found Bool false)
     (var k U32 1)
     (while true
-      (let (w done) (gt32 k 17))
+      (let (w done) (gt32 k 18))
       (if done (then (break)) (else))
       (let (w cs) (diag_code_str k))
       (let (w same) (buf_eq_str (read code) cs))

@@ -518,9 +518,12 @@
 ;  7 E0401 type mismatch     8 E0402 cannot infer       9 E0501 proof
 ; 10 E0502 termination      11 E0503 match coverage    12 E0601 linearity
 ; 13 E0602 borrow conflict  14 E0603 erased at runtime 15 E0701 non-call compound argument
-; 16 E0702 control flow     17 E0801 declaration rule
+; 16 E0702 control flow     17 E0801 declaration rule  18 E0504 logic rule
 (fn diag_classify (params (read m (DynBuf U8))) (ret U32)
   (body
+    (if (buf_starts_with (read m) "universe") (then (return 18)))
+    (if (buf_starts_with (read m) "positivity") (then (return 18)))
+    (if (buf_starts_with (read m) "cannot eliminate a proof") (then (return 18)))
     (let (w a01) (buf_contains (read m) "A-Normal Form")) (if a01 (then (return 15)) (else))
     (let (w a02) (buf_starts_with (read m) "non-Unit result must be bound")) (if a02 (then (return 15)) (else))
     (let (w a03) (buf_starts_with (read m) "a Unit result cannot be bound")) (if a03 (then (return 15)) (else))
@@ -618,6 +621,7 @@
     (let (w k14) (eq32 k 14)) (if k14 (then (return "E0603")) (else))
     (let (w k15) (eq32 k 15)) (if k15 (then (return "E0701")) (else))
     (let (w k16) (eq32 k 16)) (if k16 (then (return "E0702")) (else))
+    (if (eq32 k 18) (then (return "E0504")))
     (return "E0801")))
 
 (fn diag_code_title (params (w k U32)) (ret Str)
@@ -638,6 +642,7 @@
     (let (w k14) (eq32 k 14)) (if k14 (then (return "erased value used at runtime")) (else))
     (let (w k15) (eq32 k 15)) (if k15 (then (return "argument is not a variable, literal or call")) (else))
     (let (w k16) (eq32 k 16)) (if k16 (then (return "control flow")) (else))
+    (if (eq32 k 18) (then (return "logic rule (universe level, positivity, Prop elimination)")))
     (return "declaration or typing rule")))
 
 (fn diag_code_hint (params (w k U32)) (ret Str)
@@ -658,6 +663,7 @@
     (let (w k14) (eq32 k 14)) (if k14 (then (return "erased (0) values exist only in types and proofs; bind runtime values with 1 or w")) (else))
     (let (w k15) (eq32 k 15)) (if k15 (then (return "nested calls are flattened automatically; any other compound argument must be bound first: (let (w tmp) ...), then pass tmp")) (else))
     (let (w k16) (eq32 k 16)) (if k16 (then (return "every path of a fn must end with (return x); nothing may follow return, break or continue")) (else))
+    (if (eq32 k 18) (then (return "Prop : Type, Type = (Type 0) : (Type 1); an inductive may mention itself only as (Name params) in the result of a field; a proof in Prop can only be matched to build another proof, unless its type has at most one constructor whose fields are all proofs")))
     (return "")))
 
 (fn buf_push_json_byte (params (inout dst (DynBuf U8)) (w b U8)) (ret Unit)

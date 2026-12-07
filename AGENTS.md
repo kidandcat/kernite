@@ -68,6 +68,7 @@ $Q lsp                                           # Language Server (stdin/stdout
 (fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) (body ...))
 (def name (params (w n Nat)) (ret Nat) expr)      ; compile-time only (erased), total, structurally recursive
 (theorem name (params ...) (ret (Eq Nat a b)) proof)
+(inductive Or (params (0 A Prop) (0 B Prop)) (ret Prop) (inl (a A)) (inr (b B)))  ; logic only, erased
 ```
 
 Statements inside `(body ...)`:
@@ -101,6 +102,8 @@ Constructors are called like fns: `(Point 1 2)`, `(Rect p0 p1)`, `(Stack items 0
 ```
 There is no capturing `lam` at runtime. Fns with `0` or `Array` parameters, and `main`, are not values (E0603).
 
+**Logic** (`examples/logic.kn`, only in `def`/`theorem`, all erased): universes `Prop : Type`, `Type` = `(Type 0) : (Type 1) : ...` (no `Type : Type`; a `Pi` over `Type` is in `(Type 1)`, a `Pi` into a `Prop` is a `Prop`). Any two proofs of the same `Prop` are equal (`refl` proves it). `(inductive Name (params (0 P T) ...) (ret Prop|Type|(Type n)) (ctor (field T) ...) ...)`: parameters are `0` and uniform, recursive fields only as `(Name P ...)` (strict positivity), field types must fit in the declared universe, and a `match` on an `Or`/`Exists`-like proof can only prove a `Prop` (E0504). Constructors take the parameters implicitly: `(conj x y)`, `(lcons 1 lnil)`; `(match f)` on `False`. **Implicit parameters** `(imp A Type)` come first in a `def`/`theorem` and are omitted at call sites (`(id 5)`, `(len xs)`); if one cannot be inferred (E0402) pass everything with `(@ id Nat 5)`. `imp`, `Prop`, `@` and `inductive` are reserved.
+
 ## Primitives
 
 Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: `div x 0 = 0`, `mod x 0 = x`, `div MIN -1 = MIN`, `mod MIN -1 = 0`, shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic.
@@ -123,7 +126,7 @@ Open calls always return a `File`/`Socket` that must be closed, even when `io_is
 
 ## Error codes
 
-Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules.
+Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules.
 
 ## A complete example
 

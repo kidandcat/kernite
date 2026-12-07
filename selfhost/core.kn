@@ -199,9 +199,16 @@
           (else))
         (let (w v) (mk_val (inout c) VlNeu 1 a 0 0))
         (return v))
-      (TmType
-        (let (w v) (mk_val (inout c) VlType 0 0 0 0))
-        (return v))
+      (TmType (return (mk_val (inout c) VlType a b 0 0)))
+      (TmPrf (return (core_mk_prf (inout c) (core_eval (inout c) env a))))
+      (TmMeta
+        (let (w mn) (dbuf_get (field c metas) a))
+        (if (get mn solved) (then (return (core_eval (inout c) env (get mn sol)))))
+        (return (mk_val (inout c) VlNeu 2 a 0 0)))
+      (TmIndCase
+        (let (w sv) (core_eval (inout c) env a))
+        (return (core_ind_case (inout c) sv env b cc)))
+      (TmIndClause (return 0))
       (TmPi
         (let (w av) (core_eval (inout c) env cc))
         (let (w cl) (mk_clos (inout c) env d))
@@ -315,7 +322,7 @@
         (return v))
       (TmEqOp
         ; a = op (0=sym, 1=trans, 2=cong), b = p1, cc = p2 (for trans)
-        (let (w v1) (core_eval (inout c) env b))
+        (let (w v1) (core_unprf (read c) (core_eval (inout c) env b)))
         (let (w n1) (dbuf_get (field c vals) v1))
         (let (w t1) (get n1 tag))
         (var r1 Bool false)
@@ -323,7 +330,7 @@
         (let (w is_trans) (eq32 a 1))
         (if is_trans
           (then
-            (let (w v2) (core_eval (inout c) env cc))
+            (let (w v2) (core_unprf (read c) (core_eval (inout c) env cc)))
             (let (w n2) (dbuf_get (field c vals) v2))
             (let (w t2) (get n2 tag))
             (var r2 Bool false)
@@ -345,7 +352,7 @@
                 (let (w vo) (mk_val (inout c) VlEqOp a v1 0 0))
                 (return vo))))))
       (TmSubst
-        (let (w pv) (core_eval (inout c) env a))
+        (let (w pv) (core_unprf (read c) (core_eval (inout c) env a)))
         (let (w ev) (core_eval (inout c) env b))
         (let (w pn) (dbuf_get (field c vals) pv))
         (let (w pt) (get pn tag))
@@ -384,11 +391,13 @@
         (match ek
           (EkNatCase (return true))
           (EkVecCase (return true))
+          (EkIndCase (return true))
           (EkApp (return false))))
       (_ (return false)))))
 
-(fn core_app (params (inout c Comp) (w fv U32) (w av U32)) (ret U32)
+(fn core_app (params (inout c Comp) (w fv0 U32) (w av U32)) (ret U32)
   (body
+    (let (w fv) (core_force (inout c) fv0))
     (let (w fn_nd) (dbuf_get (field c vals) fv))
     (let (w ftag) (get fn_nd tag))
     (let (w fa) (get fn_nd a))
@@ -399,6 +408,8 @@
       (VlLam
         (let (w v) (core_apply1 (inout c) fb fc av))
         (return v))
+      ; A proof of a Pi proposition applied to an argument is a proof.
+      (VlPrf (return (core_mk_prf (inout c) (core_app (inout c) fa av))))
       (VlNeu
         (let (w sp2) (mk_elim (inout c) EkApp av 0 0 fc))
         (let (w slen2) (add32 fd 1))
@@ -516,9 +527,247 @@
         (return v))
       (_ (return sv)))))
 
-; ---- Quotation (Val -> Term) ----------------------------------------------
-(fn core_quote (params (inout c Comp) (w d U32) (w val_id U32)) (ret U32)
+; ---- Proofs, implicit arguments and user inductives -------------------------
+(fn core_is_prf (params (read c Comp) (w v U32)) (ret Bool)
   (body
+    (match (get (dbuf_get (field c vals) v) tag)
+      (VlPrf (return true))
+      (_ (return false)))))
+
+(fn core_mk_prf (params (inout c Comp) (w v U32)) (ret U32)
+  (body
+    (if (core_is_prf (read c) v) (then (return v)))
+    (return (mk_val (inout c) VlPrf v 0 0 0))))
+
+; The value inside a proof, for the eliminators that compute on it.
+(fn core_unprf (params (read c Comp) (w v U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (match (get nd tag)
+      (VlPrf (return (get nd a)))
+      (_ (return v)))))
+
+; Replaces a solved implicit argument (possibly applied) by its solution.
+(fn core_force (params (inout c Comp) (w v0 U32)) (ret U32)
+  (body
+    (var v U32 v0)
+    (while true
+      (let (w nd) (dbuf_get (field c vals) v))
+      (var is_meta Bool false)
+      (match (get nd tag) (VlNeu (assign is_meta (eq32 (get nd a) 2))) (_))
+      (if (notb is_meta) (then (return v)))
+      (let (w mn) (dbuf_get (field c metas) (get nd b)))
+      (if (notb (get mn solved)) (then (return v)))
+      (let (1 args) (dbuf_new U32 4))
+      (let (w all_app) (core_spine_args (read c) (get nd c) (get nd d) (inout args)))
+      (if (notb all_app) (then (dbuf_free args) (return v)))
+      (var r U32 (core_eval (inout c) (get mn env) (get mn sol)))
+      (var i U32 0)
+      (while (lt32 i (dbuf_len args))
+        (assign r (core_app (inout c) r (dbuf_get args i)))
+        (assign i (add32 i 1)))
+      (dbuf_free args)
+      (assign v r))
+    (return v)))
+
+; Pushes the arguments of a spine (oldest first); false if it has a case.
+(fn core_spine_args (params (read c Comp) (w sp U32) (w n U32) (inout out (DynBuf U32))) (ret Bool)
+  (body
+    (let (w base) (dbuf_len out))
+    (var cur U32 sp)
+    (var k U32 0)
+    (while (lt32 k n)
+      (let (w el) (dbuf_get (field c elims) cur))
+      (var is_app Bool false)
+      (match (get el kind) (EkApp (assign is_app true)) (_))
+      (if (notb is_app) (then (return false)))
+      (dbuf_push out (get el a))
+      (assign cur (get el prev))
+      (assign k (add32 k 1)))
+    ; reverse the pushed part
+    (var i U32 base)
+    (var j U32 (dbuf_len out))
+    (while (lt32 i j)
+      (assign j (sub32 j 1))
+      (if (lt32 i j)
+        (then
+          (let (w x) (dbuf_get out i))
+          (dbuf_set out i (dbuf_get out j))
+          (dbuf_set out j x)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; True if `v` mentions the meta `m` or a variable of level lo <= l < hi
+; (levels >= hi are binders opened while walking). Cases in a spine are
+; reported as a mention: such a solution is refused, never unsound.
+(fn core_sol_bad (params (inout c Comp) (w m U32) (w lo U32) (w hi U32) (w d U32) (w v0 U32)) (ret Bool)
+  (body
+    (let (w v) (core_force (inout c) v0))
+    (let (w nd) (dbuf_get (field c vals) v))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (let (w cc) (get nd c))
+    (let (w dd) (get nd d))
+    (match (get nd tag)
+      (VlNeu
+        (if (andb (eq32 a 0) (andb (ge32 b lo) (lt32 b hi))) (then (return true)))
+        (if (andb (eq32 a 2) (eq32 b m)) (then (return true)))
+        (let (1 args) (dbuf_new U32 4))
+        (let (w all_app) (core_spine_args (read c) cc dd (inout args)))
+        (var bad Bool (notb all_app))
+        (var i U32 0)
+        (while (andb (notb bad) (lt32 i (dbuf_len args)))
+          (assign bad (core_sol_bad (inout c) m lo hi d (dbuf_get args i)))
+          (assign i (add32 i 1)))
+        (dbuf_free args)
+        (return bad))
+      (VlPi
+        (if (core_sol_bad (inout c) m lo hi d cc) (then (return true)))
+        (let (w bv) (core_apply_clos1 (inout c) dd (vl_var (inout c) d)))
+        (return (core_sol_bad (inout c) m lo hi (add32 d 1) bv)))
+      (VlLam
+        (let (w bv) (core_apply1 (inout c) b cc (vl_var (inout c) d)))
+        (return (core_sol_bad (inout c) m lo hi (add32 d 1) bv)))
+      (VlSucc (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlDynBuf (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlFin (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlPrf (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlVec (return (orb (core_sol_bad (inout c) m lo hi d a) (core_sol_bad (inout c) m lo hi d b))))
+      (VlArray (return (orb (core_sol_bad (inout c) m lo hi d a) (core_sol_bad (inout c) m lo hi d b))))
+      (VlSubst (return (orb (core_sol_bad (inout c) m lo hi d a) (core_sol_bad (inout c) m lo hi d b))))
+      (VlEq
+        (if (core_sol_bad (inout c) m lo hi d a) (then (return true)))
+        (if (core_sol_bad (inout c) m lo hi d b) (then (return true)))
+        (return (core_sol_bad (inout c) m lo hi d cc)))
+      (VlCons
+        (if (core_sol_bad (inout c) m lo hi d a) (then (return true)))
+        (if (core_sol_bad (inout c) m lo hi d b) (then (return true)))
+        (return (core_sol_bad (inout c) m lo hi d cc)))
+      (VlEqOp
+        (if (core_sol_bad (inout c) m lo hi d b) (then (return true)))
+        (if (eq32 a 1) (then (return (core_sol_bad (inout c) m lo hi d cc))))
+        (return false))
+      (_ (return false)))))
+
+; First-order unification of an implicit argument: if `mv` is an unsolved,
+; unapplied meta, solve it with `other` (0 = not a meta, 1 = solved,
+; 2 = cannot solve: it would mention itself or a variable out of its scope).
+(fn core_try_solve (params (inout c Comp) (w d U32) (w mv U32) (w other U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) mv))
+    (var is_meta Bool false)
+    (match (get nd tag) (VlNeu (assign is_meta (eq32 (get nd a) 2))) (_))
+    (if (notb is_meta) (then (return 0)))
+    (if (ne32 (get nd d) 0) (then (return 0)))
+    (let (w m) (get nd b))
+    (let (w mn) (dbuf_get (field c metas) m))
+    (if (get mn solved) (then (return 0)))
+    (let (w on) (dbuf_get (field c vals) other))
+    (var same_meta Bool false)
+    (match (get on tag) (VlNeu (assign same_meta (andb (eq32 (get on a) 2) (andb (eq32 (get on b) m) (eq32 (get on d) 0))))) (_))
+    (if same_meta (then (return 1)))
+    (let (w md) (get mn depth))
+    (if (gt32 md d) (then (return 2)))
+    (if (core_sol_bad (inout c) m md d d other) (then (return 2)))
+    (let (w sol) (core_quote (inout c) md other))
+    (let (w mn2) (dbuf_get (field c metas) m))
+    (dbuf_set (field c metas) m (MetaNode (get mn2 depth) (get mn2 env) (get mn2 ty) true sol (get mn2 sexp) (get mn2 name)))
+    (return 1)))
+
+; Index of constructor `name` in inductive `ind`, or none_id.
+(fn ind_ctor_index (params (read c Comp) (w ind U32) (w name U32)) (ret U32)
+  (body
+    (let (w idf) (dbuf_get (field c inds) ind))
+    (var i U32 0)
+    (while (lt32 i (get idf clen))
+      (let (w ct) (dbuf_get (field c ind_ctors) (add32 (get idf cstart) i)))
+      (if (span_eq (read c) (get ct name) name) (then (return i)))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
+; Match on a user inductive: picks the clause of the constructor and binds
+; its fields; a neutral scrutinee gets an EkIndCase elimination.
+(fn core_ind_case (params (inout c Comp) (w sv0 U32) (w env U32) (w ind U32) (w cls U32)) (ret U32)
+  (body
+    (let (w sv) (core_force (inout c) (core_unprf (read c) sv0)))
+    (let (w sn) (dbuf_get (field c vals) sv))
+    (var is_neu Bool false)
+    (match (get sn tag) (VlNeu (assign is_neu true)) (_))
+    (if (notb is_neu) (then (return sv)))
+    (if (eq32 (get sn a) 1)
+      (then
+        (let (w ci) (ind_ctor_index (read c) ind (get sn b)))
+        (if (ne32 ci (none_id))
+          (then
+            (let (w idf) (dbuf_get (field c inds) ind))
+            (let (w ct) (dbuf_get (field c ind_ctors) (add32 (get idf cstart) ci)))
+            (let (w np) (get idf nparams))
+            (if (eq32 (get sn d) (add32 np (get ct nfields)))
+              (then
+                (let (1 args) (dbuf_new U32 8))
+                (let (w all_app) (core_spine_args (read c) (get sn c) (get sn d) (inout args)))
+                (if all_app
+                  (then
+                    (var e2 U32 env)
+                    (var k U32 np)
+                    (while (lt32 k (dbuf_len args))
+                      (assign e2 (u32list_push (inout c) e2 (dbuf_get args k)))
+                      (assign k (add32 k 1)))
+                    (dbuf_free args)
+                    (var cl U32 cls)
+                    (while (ne32 cl (none_id))
+                      (let (w cn) (dbuf_get (field c terms) cl))
+                      (if (eq32 (get cn a) ci) (then (return (core_eval (inout c) e2 (get cn c)))))
+                      (assign cl (get cn d)))
+                    (return sv)))
+                (dbuf_free args)))))))
+    (let (w sp2) (mk_elim (inout c) EkIndCase env cls ind (get sn c)))
+    (return (mk_val (inout c) VlNeu (get sn a) (get sn b) sp2 (add32 (get sn d) 1)))))
+
+; The clauses of a stuck match, quoted at depth d.
+(fn core_quote_clauses (params (inout c Comp) (w d U32) (w env U32) (w cl U32)) (ret U32)
+  (body
+    (if (eq32 cl (none_id)) (then (return cl)))
+    (let (w cn) (dbuf_get (field c terms) cl))
+    (let (w rest) (core_quote_clauses (inout c) d env (get cn d)))
+    (let (w nf) (get cn b))
+    (var e2 U32 env)
+    (var k U32 0)
+    (while (lt32 k nf)
+      (assign e2 (u32list_push (inout c) e2 (vl_var (inout c) (add32 d k))))
+      (assign k (add32 k 1)))
+    (let (w bv) (core_eval (inout c) e2 (get cn c)))
+    (let (w qb) (core_quote (inout c) (add32 d nf) bv))
+    (return (mk_term (inout c) TmIndClause (get cn a) nf qb rest))))
+
+(fn core_conv_clauses (params (inout c Comp) (w d U32) (w env1 U32) (w cl1 U32) (w env2 U32) (w cl2 U32)) (ret Bool)
+  (body
+    (var p U32 cl1)
+    (var q U32 cl2)
+    (while (andb (ne32 p (none_id)) (ne32 q (none_id)))
+      (let (w pn) (dbuf_get (field c terms) p))
+      (let (w qn) (dbuf_get (field c terms) q))
+      (if (orb (ne32 (get pn a) (get qn a)) (ne32 (get pn b) (get qn b))) (then (return false)))
+      (let (w nf) (get pn b))
+      (var e1 U32 env1)
+      (var e2 U32 env2)
+      (var k U32 0)
+      (while (lt32 k nf)
+        (let (w x) (vl_var (inout c) (add32 d k)))
+        (assign e1 (u32list_push (inout c) e1 x))
+        (assign e2 (u32list_push (inout c) e2 x))
+        (assign k (add32 k 1)))
+      (let (w b1) (core_eval (inout c) e1 (get pn c)))
+      (let (w b2) (core_eval (inout c) e2 (get qn c)))
+      (if (notb (core_conv (inout c) (add32 d nf) b1 b2)) (then (return false)))
+      (assign p (get pn d))
+      (assign q (get qn d)))
+    (return (andb (eq32 p (none_id)) (eq32 q (none_id))))))
+
+; ---- Quotation (Val -> Term) ----------------------------------------------
+(fn core_quote (params (inout c Comp) (w d U32) (w val_id0 U32)) (ret U32)
+  (body
+    (let (w val_id) (core_force (inout c) val_id0))
     (let (w vn) (dbuf_get (field c vals) val_id))
     (let (w tag) (get vn tag))
     (let (w a) (get vn a))
@@ -536,8 +785,11 @@
             (let (w tv) (mk_term (inout c) TmVar idx 0 0 0))
             (assign t tv))
           (else
-            (let (w tg) (mk_term (inout c) TmGlobal b 0 0 0))
-            (assign t tg)))
+            (if (eq32 a 2)
+              (then (assign t (mk_term (inout c) TmMeta b 0 0 0)))
+              (else
+                (let (w tg) (mk_term (inout c) TmGlobal b 0 0 0))
+                (assign t tg)))))
         (let (w has_sp) (gt32 dd 0))
         (if has_sp
           (then
@@ -595,13 +847,15 @@
                   (let (w d3) (add32 d 3))
                   (let (w qc) (core_quote (inout c) d3 cv))
                   (let (w nt) (mk_term (inout c) TmVecCase t qn qc 0))
-                  (assign t nt))))
+                  (assign t nt))
+                (EkIndCase
+                  (let (w qcl) (core_quote_clauses (inout c) d ea eb))
+                  (assign t (mk_term (inout c) TmIndCase t ec qcl 0)))))
             (dbuf_free sp_ids))
           (else))
         (return t))
-      (VlType
-        (let (w t) (mk_term (inout c) TmType 0 0 0 0))
-        (return t))
+      (VlType (return (mk_term (inout c) TmType a b 0 0)))
+      (VlPrf (return (mk_term (inout c) TmPrf (core_quote (inout c) d a) 0 0 0)))
       (VlPi
         (let (w qa) (core_quote (inout c) d cc))
         (let (w vd) (vl_var (inout c) d))
@@ -720,6 +974,12 @@
             (let (w kok) (core_conv (inout c) d1 kv1 kv2))
             (return kok))
           (_ (return false))))
+      (EkIndCase
+        (match k2
+          (EkIndCase
+            (if (ne32 c1 c2) (then (return false)))
+            (return (core_conv_clauses (inout c) d a1 b1 a2 b2)))
+          (_ (return false))))
       (EkVecCase
         (match k2
           (EkVecCase
@@ -746,10 +1006,23 @@
             (return cok))
           (_ (return false)))))))
 
-(fn core_conv (params (inout c Comp) (w d U32) (w va U32) (w vb U32)) (ret Bool)
+(fn core_conv (params (inout c Comp) (w d U32) (w va0 U32) (w vb0 U32)) (ret Bool)
   (body
-    (let (w same) (eq32 va vb))
+    (let (w same) (eq32 va0 vb0))
     (if same (then (return true)) (else))
+    (let (w va) (core_force (inout c) va0))
+    (let (w vb) (core_force (inout c) vb0))
+    (if (eq32 va vb) (then (return true)))
+    ; An unsolved implicit argument on either side is solved by the other.
+    (let (w sa) (core_try_solve (inout c) d va vb))
+    (if (eq32 sa 1) (then (return true)))
+    (var sb U32 0)
+    (if (eq32 sa 0) (then (assign sb (core_try_solve (inout c) d vb va))))
+    (if (eq32 sb 1) (then (return true)))
+    ; Definitional proof irrelevance: conversion only compares values of the
+    ; same type, so two proofs are proofs of the same proposition.
+    (if (orb (core_is_prf (read c) va) (core_is_prf (read c) vb)) (then (return true)))
+    (if (orb (eq32 sa 2) (eq32 sb 2)) (then (return false)))
     (let (w na) (dbuf_get (field c vals) va))
     (let (w nb) (dbuf_get (field c vals) vb))
     (let (w ta) (get na tag))
@@ -818,7 +1091,7 @@
             (let (w sleq) (eq32 da db))
             (let (w nsl) (notb sleq))
             (if nsl (then (return false)) (else))
-            (let (w is_v) (eq32 aa 0))
+            (let (w is_v) (orb (eq32 aa 0) (eq32 aa 2)))
             (if is_v
               (then
                 (let (w lneq) (ne32 ba bb))
@@ -943,7 +1216,8 @@
             (let (w o2) (core_conv (inout c) d ba bb))
             (return o2))
           (_ (return false))))
-      (VlType (match tb (VlType (return true)) (_ (return false))))
+      (VlType (match tb (VlType (return (andb (eq32 aa ab) (eq32 ba bb)))) (_ (return false))))
+      (VlPrf (return true))
       (VlNat (match tb (VlNat (return true)) (_ (return false))))
       (VlZero (match tb (VlZero (return true)) (_ (return false))))
       (VlU32 (match tb (VlU32 (return true)) (_ (return false))))
@@ -1027,8 +1301,9 @@
     (return (mk_val (inout c) VlSucc nv 0 0 0))))
 
 ; VlNatLit n seen as VlSucc (n - 1); any other value is returned unchanged.
-(fn core_nat_view (params (inout c Comp) (w v U32)) (ret U32)
+(fn core_nat_view (params (inout c Comp) (w v0 U32)) (ret U32)
   (body
+    (let (w v) (core_force (inout c) v0))
     (let (w nd) (dbuf_get (field c vals) v))
     (match (get nd tag)
       (VlNatLit
@@ -1158,6 +1433,15 @@
         (if is_tr
           (then (let (w m2) (core_mentions_var (read c) cc idx)) (return m2))
           (else (return false))))
+      (TmPrf (return (core_mentions_var (read c) a idx)))
+      (TmIndCase
+        (if (core_mentions_var (read c) a idx) (then (return true)))
+        (var cl U32 cc)
+        (while (ne32 cl (none_id))
+          (let (w cn) (dbuf_get (field c terms) cl))
+          (if (core_mentions_var (read c) (get cn c) (add32 idx (get cn b))) (then (return true)))
+          (assign cl (get cn d)))
+        (return false))
       (_ (return false)))))
 
 ; Pretty printer for Terms into dst buffer; names is a DynBuf of SpanIds in level order.
@@ -1214,14 +1498,30 @@
             (dbuf_push dst '#')
             (buf_push_u32 (inout dst) a))))
       (TmGlobal (span_push_to (read c) (inout dst) a))
-      (TmType (buf_push_str (inout dst) "Type"))
+      (TmType
+        (if (eq32 b 1) (then (buf_push_str (inout dst) "Prop") (return)))
+        (if (eq32 a 0) (then (buf_push_str (inout dst) "Type") (return)))
+        (buf_push_str (inout dst) "(Type ")
+        (buf_push_u32 (inout dst) a)
+        (dbuf_push dst ')'))
+      (TmPrf (show_term_to_buf (read c) a (inout names) (inout dst)))
+      (TmMeta
+        (let (w mn) (dbuf_get (field c metas) a))
+        (dbuf_push dst '?')
+        (span_push_to (read c) (inout dst) (get mn name)))
+      (TmIndCase
+        (buf_push_str (inout dst) "(match ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (buf_push_str (inout dst) " ...)"))
+      (TmIndClause)
       (TmPi
         (if (ge32 a 10) (then (show_fn_type_to_buf (read c) tm_id (inout names) (inout dst)) (return)))
         (buf_push_str (inout dst) "(Pi (")
         (let (w is0) (eq32 a 0))
         (let (w is1) (eq32 a 1))
         (if is0 (then (dbuf_push dst '0'))
-          (else (if is1 (then (dbuf_push dst '1')) (else (dbuf_push dst 'w')))))
+          (else (if is1 (then (dbuf_push dst '1'))
+              (else (if (eq32 a 5) (then (buf_push_str (inout dst) "imp")) (else (dbuf_push dst 'w')))))))
         (dbuf_push dst ' ')
         (span_push_to (read c) (inout dst) b)
         (dbuf_push dst ' ')

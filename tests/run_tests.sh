@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=54
+TOTAL=55
 
 check_no_runtime() {
     local cfile="$1"
@@ -4789,5 +4789,67 @@ fi
 assert_fails unknown_nested_return "$(int_main '(return (incc 1))')" "unknown function or operation 'incc'"
 assert_fails unknown_nested_assign "$(int_main '(var x U32 0) (assign x (dbll 2)) (return x)')" "unknown function or operation 'dbll'"
 echo "  [54/$TOTAL] ok: lsp (kernc lsp: diagnostics, hover with doc + signature, definition into imports and variants, formatting, UTF-16/UTF-8 positions)"
+
+# 55. logic: a universe hierarchy (Prop : Type, (Type n) : (Type n+1), no
+#     Type : Type), definitional proof irrelevance for every Prop, user
+#     inductives (strict positivity, universe checks, restricted elimination
+#     of proofs) and implicit (imp) arguments solved by unification.
+"$KERNC" check "$ROOT/examples/logic.kn" >/dev/null
+"$KERNC" build "$ROOT/examples/logic.kn" -o "$OUT_DIR/logic.c"
+for gone in conj lcons ex_intro and_comm; do
+    if grep -q "$gone" "$OUT_DIR/logic.c"; then
+        echo "FAIL: logic.c should not mention $gone (logic is erased)" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/logic.c" "$OUT_DIR/logic.o" "-c"
+LG_IND='(inductive And (params (0 A Prop) (0 B Prop)) (ret Prop) (conj (l A) (r B)))
+(inductive Or (params (0 A Prop) (0 B Prop)) (ret Prop) (inl (a A)) (inr (b B)))
+(inductive True (params) (ret Prop) (I))
+(inductive False (params) (ret Prop))
+(inductive Exists (params (0 A Type) (0 P (-> A Prop))) (ret Prop) (ex_intro (x A) (h (P x))))
+(inductive List (params (0 A Type)) (ret Type) (lnil) (lcons (h A) (t (List A))))
+(def len (params (imp A Type) (w xs (List A))) (ret Nat) (match xs (lnil Z) ((lcons h t) (S (len t)))))'
+assert_fails lg_type_in_type "(def bad (params) (ret Type) Type)" "universe level too small in 'Type': expected Type, found (Type 1)"
+assert_fails lg_pi_level "(def bad (params) (ret Type) (Pi (w x Type) x))" "E0504"
+assert_fails lg_prop_not_type0_value "(def bad (params) (ret Prop) Nat)" "expected Prop, found Type"
+assert_fails lg_type_n_syntax "(def bad (params) (ret (Type 1)) (Type x))" "expected a universe level 0 .. 999"
+assert_fails lg_ind_universe "(inductive Big (params) (ret Type) (mk (t Type)))" "universe: the field 't' has a type in (Type 1), above the universe of 'Big'; declare it with (ret (Type 1))"
+assert_fails lg_positivity "$LG_IND
+(inductive Bad (params) (ret Prop) (mk (f (-> Bad False))))" "positivity: 'Bad' may appear in a field type only"
+assert_fails lg_nonuniform "(inductive Bad (params (0 A Type)) (ret Type) (mk (f (Bad Nat))))" "positivity: 'Bad'"
+assert_fails lg_ind_param_mode "(inductive Bad (params (w A Type)) (ret Type) (mk))" "expected an erased parameter (0 A T)"
+assert_fails lg_ind_ret "(inductive Bad (params) (ret Nat) (mk))" "expected (ret Prop), (ret Type) or (ret (Type n))"
+assert_fails lg_or_large_elim "$LG_IND
+(def f (params (0 p (Or True True))) (ret Nat) (match p ((inl a) Z) ((inr b) 1)))" "cannot eliminate a proof of 'Or' into Nat"
+assert_fails lg_exists_large_elim "$LG_IND
+(def f (params (0 p (Exists Nat (lam (n) (Eq Nat n Z))))) (ret Nat) (match p ((ex_intro x h) x)))" "cannot eliminate a proof of 'Exists'"
+printf '%s\n' "$LG_IND" '(def f (params (0 p (And True True))) (ret Nat) (match p ((conj a b) Z)))' > "$OUT_DIR/lg_and_large.kn"
+"$KERNC" check "$OUT_DIR/lg_and_large.kn" >/dev/null
+assert_fails lg_nonexhaustive "$LG_IND
+(theorem f (params (0 p (Or True True))) (ret True) (match p ((inl a) I)))" "non-exhaustive match: missing clause for 'inr'"
+assert_fails lg_dup_clause "$LG_IND
+(theorem f (params (0 p (Or True True))) (ret True) (match p ((inl a) I) ((inl b) I)))" "duplicate clause for 'inl'"
+assert_fails lg_unknown_ctor "$LG_IND
+(theorem f (params (0 p (Or True True))) (ret True) (match p ((foo a) I) (_ I)))" "inductive 'Or' has no such variant 'foo'"
+assert_fails lg_pattern_arity "$LG_IND
+(theorem f (params (0 p (Or True True))) (ret True) (match p (inl I) (_ I)))" "expected the pattern of 'inl' to bind its 1 field(s)"
+assert_fails lg_termination "$LG_IND
+(def g (params (w xs (List Nat))) (ret Nat) (match xs (lnil Z) ((lcons h t) (g xs))))" "termination check failed"
+assert_fails lg_wrong_ctor "$LG_IND
+(theorem t (params) (ret (Or True False)) (inr I))" "type mismatch in 'I': expected False, found True"
+assert_fails lg_wrong_refl "$LG_IND
+(theorem t (params) (ret (Eq Nat (len (lcons 1 lnil)) 2)) refl)" "refl cannot prove 1 = 2"
+assert_fails lg_unsolved_imp "$LG_IND
+(def t (params) (ret Nat) (len lnil))" "cannot infer the implicit argument 'A' of 'len'; pass every argument explicitly with (@ len ...)"
+assert_fails lg_imp_order "(def m (params (w x Nat) (imp A Type)) (ret Nat) x)" "expected every (imp x T) parameter before the explicit ones"
+assert_fails lg_imp_in_fn "(fn g (params (imp A Type) (w x U32)) (ret U32) (body (return x)))" "implicit (imp) parameters are only allowed in def, theorem, Pi and inductive"
+assert_fails lg_imp_let "$(int_main '(let (imp x) 3) (return x)')" "imp is a parameter mode of def/theorem/Pi, not a let binder"
+assert_fails lg_reserved "(def Prop (params) (ret Nat) Z)" "Prop"
+assert_fails lg_ind_runtime "$LG_IND
+(fn g (params (w x (List Nat))) (ret U32) (body (return 0)))" "no runtime representation"
+"$KERNC" explain E0504 | grep -Fq "logic rule (universe level, positivity, Prop elimination)" || { echo "FAIL: kernc explain E0504" >&2; exit 1; }
+"$KERNC" sig "$ROOT/examples/logic.kn" And | grep -Fq "(inductive And (params (0 A Prop) (0 B Prop)) (ret Prop) (conj (l A) (r B)))" || { echo "FAIL: kernc sig lists inductives" >&2; exit 1; }
+echo "  [55/$TOTAL] ok: logic (universes Prop : Type : (Type 1), proof irrelevance, user inductives with positivity and Prop elimination checks, implicit arguments)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

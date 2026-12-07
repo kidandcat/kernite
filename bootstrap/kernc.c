@@ -78,7 +78,11 @@ typedef enum {
     TermTag_TmNatCase = 32,
     TermTag_TmVecCase = 33,
     TermTag_TmEqOp = 34,
-    TermTag_TmSubst = 35
+    TermTag_TmSubst = 35,
+    TermTag_TmPrf = 36,
+    TermTag_TmMeta = 37,
+    TermTag_TmIndCase = 38,
+    TermTag_TmIndClause = 39
 } TermTag_Tag;
 typedef struct {
     TermTag_Tag tag;
@@ -124,7 +128,8 @@ typedef enum {
     ValTag_VlStruct = 28,
     ValTag_VlEnum = 29,
     ValTag_VlEqOp = 30,
-    ValTag_VlSubst = 31
+    ValTag_VlSubst = 31,
+    ValTag_VlPrf = 32
 } ValTag_Tag;
 typedef struct {
     ValTag_Tag tag;
@@ -152,7 +157,8 @@ typedef struct {
 typedef enum {
     ElimKind_EkApp = 0,
     ElimKind_EkNatCase = 1,
-    ElimKind_EkVecCase = 2
+    ElimKind_EkVecCase = 2,
+    ElimKind_EkIndCase = 3
 } ElimKind_Tag;
 typedef struct {
     ElimKind_Tag tag;
@@ -192,6 +198,33 @@ typedef struct {
     uint32_t name;
     uint32_t ty;
 } FieldDef;
+
+typedef struct {
+    uint32_t name;
+    uint32_t nparams;
+    bool is_prop;
+    uint32_t level;
+    uint32_t cstart;
+    uint32_t clen;
+    bool large;
+} IndDef;
+
+typedef struct {
+    uint32_t name;
+    uint32_t ind;
+    uint32_t nfields;
+    uint32_t recmask;
+} IndCtor;
+
+typedef struct {
+    uint32_t depth;
+    uint32_t env;
+    uint32_t ty;
+    bool solved;
+    uint32_t sol;
+    uint32_t sexp;
+    uint32_t name;
+} MetaNode;
 
 typedef struct {
     uint32_t name;
@@ -428,6 +461,24 @@ typedef struct {
 } DynBuf_GenericDef;
 
 typedef struct {
+    IndDef* data;
+    uint32_t len;
+    uint32_t cap;
+} DynBuf_IndDef;
+
+typedef struct {
+    IndCtor* data;
+    uint32_t len;
+    uint32_t cap;
+} DynBuf_IndCtor;
+
+typedef struct {
+    MetaNode* data;
+    uint32_t len;
+    uint32_t cap;
+} DynBuf_MetaNode;
+
+typedef struct {
     DynBuf_uint8_t pool;
     DynBuf_Span spans;
     DynBuf_uint8_t err_buf;
@@ -530,6 +581,12 @@ typedef struct {
     DynBuf_uint32_t gen_stack;
     bool gen_validating;
     uint32_t anf_exp;
+    DynBuf_IndDef inds;
+    DynBuf_IndCtor ind_ctors;
+    DynBuf_MetaNode metas;
+    uint32_t elab_nest;
+    uint32_t meta_mark;
+    uint32_t cur_def_nimp;
 } Comp;
 
 typedef struct {
@@ -908,6 +965,48 @@ static inline DynBuf_GenericDef DynBuf_GenericDef_new(uint32_t cap) {
     return b;
 }
 
+static inline DynBuf_IndDef DynBuf_IndDef_new(uint32_t cap) {
+    DynBuf_IndDef b;
+    b.len = 0u;
+    b.cap = cap;
+    b.data = NULL;
+    if (cap) {
+        size_t bytes = (size_t)cap * sizeof(IndDef);
+        if (bytes / sizeof(IndDef) != (size_t)cap) KN_TRAP();
+        b.data = (IndDef*)malloc(bytes);
+        if (!b.data) KN_TRAP();
+    }
+    return b;
+}
+
+static inline DynBuf_IndCtor DynBuf_IndCtor_new(uint32_t cap) {
+    DynBuf_IndCtor b;
+    b.len = 0u;
+    b.cap = cap;
+    b.data = NULL;
+    if (cap) {
+        size_t bytes = (size_t)cap * sizeof(IndCtor);
+        if (bytes / sizeof(IndCtor) != (size_t)cap) KN_TRAP();
+        b.data = (IndCtor*)malloc(bytes);
+        if (!b.data) KN_TRAP();
+    }
+    return b;
+}
+
+static inline DynBuf_MetaNode DynBuf_MetaNode_new(uint32_t cap) {
+    DynBuf_MetaNode b;
+    b.len = 0u;
+    b.cap = cap;
+    b.data = NULL;
+    if (cap) {
+        size_t bytes = (size_t)cap * sizeof(MetaNode);
+        if (bytes / sizeof(MetaNode) != (size_t)cap) KN_TRAP();
+        b.data = (MetaNode*)malloc(bytes);
+        if (!b.data) KN_TRAP();
+    }
+    return b;
+}
+
 static inline void DynBuf_Span_push(DynBuf_Span* restrict b, Span v) {
     if (b->len == b->cap) {
         uint32_t nc;
@@ -1135,12 +1234,37 @@ static inline TermNode DynBuf_TermNode_get(const DynBuf_TermNode* b, uint32_t i)
     return b->data[i];
 }
 
+static inline MetaNode DynBuf_MetaNode_get(const DynBuf_MetaNode* b, uint32_t i) {
+    if (i >= b->len) KN_TRAP();
+    return b->data[i];
+}
+
 static inline ClosNode DynBuf_ClosNode_get(const DynBuf_ClosNode* b, uint32_t i) {
     if (i >= b->len) KN_TRAP();
     return b->data[i];
 }
 
 static inline ElimNode DynBuf_ElimNode_get(const DynBuf_ElimNode* b, uint32_t i) {
+    if (i >= b->len) KN_TRAP();
+    return b->data[i];
+}
+
+static inline void DynBuf_uint32_t_set(DynBuf_uint32_t* b, uint32_t i, uint32_t v) {
+    if (i >= b->len) KN_TRAP();
+    b->data[i] = v;
+}
+
+static inline void DynBuf_MetaNode_set(DynBuf_MetaNode* b, uint32_t i, MetaNode v) {
+    if (i >= b->len) KN_TRAP();
+    b->data[i] = v;
+}
+
+static inline IndDef DynBuf_IndDef_get(const DynBuf_IndDef* b, uint32_t i) {
+    if (i >= b->len) KN_TRAP();
+    return b->data[i];
+}
+
+static inline IndCtor DynBuf_IndCtor_get(const DynBuf_IndCtor* b, uint32_t i) {
     if (i >= b->len) KN_TRAP();
     return b->data[i];
 }
@@ -1170,26 +1294,16 @@ static inline DecrNode DynBuf_DecrNode_get(const DynBuf_DecrNode* b, uint32_t i)
     return b->data[i];
 }
 
-static inline GenericDef DynBuf_GenericDef_get(const DynBuf_GenericDef* b, uint32_t i) {
-    if (i >= b->len) KN_TRAP();
-    return b->data[i];
-}
-
-static inline void DynBuf_uint32_t_set(DynBuf_uint32_t* b, uint32_t i, uint32_t v) {
-    if (i >= b->len) KN_TRAP();
-    b->data[i] = v;
-}
-
-static inline void DynBuf_ParsedParam_push(DynBuf_ParsedParam* restrict b, ParsedParam v) {
+static inline void DynBuf_MetaNode_push(DynBuf_MetaNode* restrict b, MetaNode v) {
     if (b->len == b->cap) {
         uint32_t nc;
         size_t bytes;
-        ParsedParam* nd;
+        MetaNode* nd;
         if (b->cap > 2147483647u) KN_TRAP();
         nc = b->cap ? b->cap * 2u : 8u;
-        bytes = (size_t)nc * sizeof(ParsedParam);
-        if (bytes / sizeof(ParsedParam) != (size_t)nc) KN_TRAP();
-        nd = (ParsedParam*)realloc(b->data, bytes);
+        bytes = (size_t)nc * sizeof(MetaNode);
+        if (bytes / sizeof(MetaNode) != (size_t)nc) KN_TRAP();
+        nd = (MetaNode*)realloc(b->data, bytes);
         if (!nd) KN_TRAP();
         b->data = nd;
         b->cap = nc;
@@ -1197,18 +1311,9 @@ static inline void DynBuf_ParsedParam_push(DynBuf_ParsedParam* restrict b, Parse
     b->data[b->len++] = v;
 }
 
-static inline DynBuf_ParsedParam DynBuf_ParsedParam_new(uint32_t cap) {
-    DynBuf_ParsedParam b;
-    b.len = 0u;
-    b.cap = cap;
-    b.data = NULL;
-    if (cap) {
-        size_t bytes = (size_t)cap * sizeof(ParsedParam);
-        if (bytes / sizeof(ParsedParam) != (size_t)cap) KN_TRAP();
-        b.data = (ParsedParam*)malloc(bytes);
-        if (!b.data) KN_TRAP();
-    }
-    return b;
+static inline GenericDef DynBuf_GenericDef_get(const DynBuf_GenericDef* b, uint32_t i) {
+    if (i >= b->len) KN_TRAP();
+    return b->data[i];
 }
 
 static inline ParsedParam DynBuf_ParsedParam_get(const DynBuf_ParsedParam* b, uint32_t i) {
@@ -1233,9 +1338,94 @@ static inline void DynBuf_GDefNode_push(DynBuf_GDefNode* restrict b, GDefNode v)
     b->data[b->len++] = v;
 }
 
+static inline void DynBuf_IndCtor_push(DynBuf_IndCtor* restrict b, IndCtor v) {
+    if (b->len == b->cap) {
+        uint32_t nc;
+        size_t bytes;
+        IndCtor* nd;
+        if (b->cap > 2147483647u) KN_TRAP();
+        nc = b->cap ? b->cap * 2u : 8u;
+        bytes = (size_t)nc * sizeof(IndCtor);
+        if (bytes / sizeof(IndCtor) != (size_t)nc) KN_TRAP();
+        nd = (IndCtor*)realloc(b->data, bytes);
+        if (!nd) KN_TRAP();
+        b->data = nd;
+        b->cap = nc;
+    }
+    b->data[b->len++] = v;
+}
+
+static inline DynBuf_ParsedParam DynBuf_ParsedParam_new(uint32_t cap) {
+    DynBuf_ParsedParam b;
+    b.len = 0u;
+    b.cap = cap;
+    b.data = NULL;
+    if (cap) {
+        size_t bytes = (size_t)cap * sizeof(ParsedParam);
+        if (bytes / sizeof(ParsedParam) != (size_t)cap) KN_TRAP();
+        b.data = (ParsedParam*)malloc(bytes);
+        if (!b.data) KN_TRAP();
+    }
+    return b;
+}
+
+static inline void DynBuf_IndDef_push(DynBuf_IndDef* restrict b, IndDef v) {
+    if (b->len == b->cap) {
+        uint32_t nc;
+        size_t bytes;
+        IndDef* nd;
+        if (b->cap > 2147483647u) KN_TRAP();
+        nc = b->cap ? b->cap * 2u : 8u;
+        bytes = (size_t)nc * sizeof(IndDef);
+        if (bytes / sizeof(IndDef) != (size_t)nc) KN_TRAP();
+        nd = (IndDef*)realloc(b->data, bytes);
+        if (!nd) KN_TRAP();
+        b->data = nd;
+        b->cap = nc;
+    }
+    b->data[b->len++] = v;
+}
+
 static inline void DynBuf_GDefNode_trunc(DynBuf_GDefNode* b, uint32_t n) {
     if (n > b->len) KN_TRAP();
     b->len = n;
+}
+
+static inline void DynBuf_IndDef_trunc(DynBuf_IndDef* b, uint32_t n) {
+    if (n > b->len) KN_TRAP();
+    b->len = n;
+}
+
+static inline void DynBuf_IndCtor_trunc(DynBuf_IndCtor* b, uint32_t n) {
+    if (n > b->len) KN_TRAP();
+    b->len = n;
+}
+
+static inline void DynBuf_IndDef_set(DynBuf_IndDef* b, uint32_t i, IndDef v) {
+    if (i >= b->len) KN_TRAP();
+    b->data[i] = v;
+}
+
+static inline void DynBuf_MetaNode_trunc(DynBuf_MetaNode* b, uint32_t n) {
+    if (n > b->len) KN_TRAP();
+    b->len = n;
+}
+
+static inline void DynBuf_ParsedParam_push(DynBuf_ParsedParam* restrict b, ParsedParam v) {
+    if (b->len == b->cap) {
+        uint32_t nc;
+        size_t bytes;
+        ParsedParam* nd;
+        if (b->cap > 2147483647u) KN_TRAP();
+        nc = b->cap ? b->cap * 2u : 8u;
+        bytes = (size_t)nc * sizeof(ParsedParam);
+        if (bytes / sizeof(ParsedParam) != (size_t)nc) KN_TRAP();
+        nd = (ParsedParam*)realloc(b->data, bytes);
+        if (!nd) KN_TRAP();
+        b->data = nd;
+        b->cap = nc;
+    }
+    b->data[b->len++] = v;
 }
 
 static inline void DynBuf_GDefNode_set(DynBuf_GDefNode* b, uint32_t i, GDefNode v) {
@@ -1636,12 +1826,23 @@ uint32_t core_eval(Comp* restrict c, uint32_t env, uint32_t tm_id);
 uint32_t core_apply1(Comp* restrict c, uint32_t env, uint32_t body, uint32_t arg);
 uint32_t core_apply_clos1(Comp* restrict c, uint32_t clos_id, uint32_t arg);
 bool core_is_stuck_match(const Comp* restrict c, uint32_t val_id);
-uint32_t core_app(Comp* restrict c, uint32_t fv, uint32_t av);
+uint32_t core_app(Comp* restrict c, uint32_t fv0, uint32_t av);
 uint32_t core_nat_case(Comp* restrict c, uint32_t sv0, uint32_t env, uint32_t z_tm, uint32_t k_tm);
 uint32_t core_vec_case(Comp* restrict c, uint32_t sv, uint32_t env, uint32_t n_tm, uint32_t c_tm);
-uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id);
+bool core_is_prf(const Comp* restrict c, uint32_t v);
+uint32_t core_mk_prf(Comp* restrict c, uint32_t v);
+uint32_t core_unprf(const Comp* restrict c, uint32_t v);
+uint32_t core_force(Comp* restrict c, uint32_t v0);
+bool core_spine_args(const Comp* restrict c, uint32_t sp, uint32_t n, DynBuf_uint32_t* restrict out);
+bool core_sol_bad(Comp* restrict c, uint32_t m, uint32_t lo, uint32_t hi, uint32_t d, uint32_t v0);
+uint32_t core_try_solve(Comp* restrict c, uint32_t d, uint32_t mv, uint32_t other);
+uint32_t ind_ctor_index(const Comp* restrict c, uint32_t ind, uint32_t name);
+uint32_t core_ind_case(Comp* restrict c, uint32_t sv0, uint32_t env, uint32_t ind, uint32_t cls);
+uint32_t core_quote_clauses(Comp* restrict c, uint32_t d, uint32_t env, uint32_t cl);
+bool core_conv_clauses(Comp* restrict c, uint32_t d, uint32_t env1, uint32_t cl1, uint32_t env2, uint32_t cl2);
+uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id0);
 bool core_conv_elim(Comp* restrict c, uint32_t d, uint32_t e1, uint32_t e2);
-bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb);
+bool core_conv(Comp* restrict c, uint32_t d, uint32_t va0, uint32_t vb0);
 uint32_t core_nat_value(const Comp* restrict c, uint32_t val_id);
 uint32_t core_nat_term(Comp* restrict c, uint32_t n);
 uint32_t core_nat_lit(Comp* restrict c, uint64_t n);
@@ -1649,7 +1850,7 @@ uint64_t nat_lit_u64(uint32_t lo, uint32_t hi);
 uint64_t nat_lit_none(void);
 uint32_t core_nat_term64(Comp* restrict c, uint32_t lo, uint32_t hi);
 uint32_t core_succ(Comp* restrict c, uint32_t nv);
-uint32_t core_nat_view(Comp* restrict c, uint32_t v);
+uint32_t core_nat_view(Comp* restrict c, uint32_t v0);
 uint64_t core_nat_value64(const Comp* restrict c, uint32_t val_id);
 uint32_t core_eval_nat_prim(Comp* restrict c, uint32_t env, uint32_t f_tm, uint32_t y_tm);
 bool core_mentions_var(const Comp* restrict c, uint32_t tm_id, uint32_t idx);
@@ -1685,15 +1886,39 @@ void err_append_val(Comp* restrict c, Ctx ctx, uint32_t val_id);
 void elab_type_mismatch(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t exp_v, uint32_t fnd_v);
 bool elab_check_arity(Comp* restrict c, uint32_t e, uint32_t expected);
 uint32_t elab_check_type(Comp* restrict c, Ctx ctx, uint32_t e);
+InferRes elab_sort(Comp* restrict c, Ctx ctx, uint32_t e);
+uint32_t sort_level(const Comp* restrict c, uint32_t s);
+bool sort_is_prop(const Comp* restrict c, uint32_t s);
+uint32_t elab_pi_sort(Comp* restrict c, uint32_t sa, uint32_t sb);
+InferRes elab_type_n(Comp* restrict c, uint32_t e);
+bool core_sub(Comp* restrict c, uint32_t d, uint32_t va0, uint32_t vb0);
+uint32_t elab_neu_type(Comp* restrict c, Ctx ctx, uint32_t v);
+bool elab_type_is_prop(Comp* restrict c, Ctx ctx, uint32_t ty0);
+uint32_t elab_enter(Comp* restrict c);
+void elab_leave(Comp* restrict c, uint32_t n);
+InferRes elab_insert_imps(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ft0, uint32_t fty0);
+uint32_t elab_fresh_meta(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty, KnStr name);
+bool elab_is_meta(Comp* restrict c, uint32_t v);
+InferRes elab_infer_explicit(Comp* restrict c, Ctx ctx, uint32_t e);
 InferRes elab_fn_type(Comp* restrict c, Ctx ctx, uint32_t e);
 InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e);
 InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp);
 InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head);
+InferRes elab_infer_app_at(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head, uint32_t first, bool explicit);
 EqRes elab_infer_eq(Comp* restrict c, Ctx ctx, uint32_t e);
 CongFnRes elab_cong_fn(Comp* restrict c, Ctx ctx, uint32_t f, uint32_t dom_a);
 uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty);
+uint32_t elab_check_raw(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty0);
 RefineRes elab_refine(Comp* restrict c, Ctx ctx, uint32_t l1, uint32_t v1, uint32_t l2, uint32_t v2, uint32_t goal);
 Ctx add_decr_for(Comp* restrict c, Ctx base, Ctx target, uint32_t svar, uint32_t sub_lvl);
+uint32_t find_ind(const Comp* restrict c, uint32_t name);
+bool sexp_mentions(const Comp* restrict c, uint32_t s, uint32_t name);
+uint32_t ind_occurrence(const Comp* restrict c, uint32_t s, uint32_t name, const DynBuf_uint32_t* restrict pnames);
+uint32_t elab_ind_ctor(Comp* restrict c, Ctx ctx, uint32_t cs, uint32_t ii, uint32_t iname, const DynBuf_uint32_t* restrict pnames, const DynBuf_ParsedParam* restrict ps, bool is_prop, uint32_t level);
+bool ind_fail(Comp* restrict c, uint32_t name);
+bool elab_inductive(Comp* restrict c, uint32_t d);
+uint32_t elab_match_ind(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t st, uint32_t sty, uint32_t svar, uint32_t goal, uint32_t ii);
+uint32_t elab_check_app_imp(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty);
 uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal);
 Ctx elab_params(Comp* restrict c, Ctx ctx_in, uint32_t ps, bool allow_borrow, DynBuf_ParsedParam* restrict out);
 bool elab_def(Comp* restrict c, uint32_t d);
@@ -1943,6 +2168,9 @@ Comp comp_new(void) {
     DynBuf_uint32_t brk_stack = DynBuf_uint32_t_new(16u);
     DynBuf_GenericDef generics = DynBuf_GenericDef_new(16u);
     DynBuf_uint32_t gen_stack = DynBuf_uint32_t_new(8u);
+    DynBuf_IndDef inds = DynBuf_IndDef_new(8u);
+    DynBuf_IndCtor ind_ctors = DynBuf_IndCtor_new(16u);
+    DynBuf_MetaNode metas = DynBuf_MetaNode_new(64u);
     Span sp0 = (Span){0u, 0u};
     DynBuf_Span_push(&spans, sp0);
     U32ListNode ul0 = (U32ListNode){0u, 0u, 0u};
@@ -1955,7 +2183,7 @@ Comp comp_new(void) {
     DynBuf_TermNode_push(&terms, tm0);
     ValNode vl0 = (ValNode){(ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u};
     DynBuf_ValNode_push(&vals, vl0);
-    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str, src_files, 0u, 0u, 0u, 0u, 0u, 0u, err_exp, err_fnd, diag_text, diag_json, 0u, brk_stack, 0u, 0u, 0u, generics, gen_stack, false, 4294967295u};
+    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str, src_files, 0u, 0u, 0u, 0u, 0u, 0u, err_exp, err_fnd, diag_text, diag_json, 0u, brk_stack, 0u, 0u, 0u, generics, gen_stack, false, 4294967295u, inds, ind_ctors, metas, 0u, 0u, 0u};
     return c;
 }
 
@@ -2008,6 +2236,12 @@ void comp_free(Comp c) {
     DynBuf_uint32_t brk_stack = c.brk_stack;
     DynBuf_GenericDef generics = c.generics;
     DynBuf_uint32_t gen_stack = c.gen_stack;
+    DynBuf_IndDef inds = c.inds;
+    DynBuf_IndCtor ind_ctors = c.ind_ctors;
+    DynBuf_MetaNode metas = c.metas;
+    free(inds.data);
+    free(ind_ctors.data);
+    free(metas.data);
     free(generics.data);
     free(gen_stack.data);
     free(brk_stack.data);
@@ -2156,65 +2390,65 @@ void buf_push_u32(DynBuf_uint8_t* restrict dst, uint32_t n) {
 }
 
 U64P u64p_muladd(uint32_t hi, uint32_t lo, uint32_t m, uint32_t d) {
-    uint32_t _anf104969 = (uint32_t)(lo & 65535u);
-    uint32_t _anf104971 = (uint32_t)(_anf104969 * m);
-    uint32_t t0 = (uint32_t)(_anf104971 + d);
-    uint32_t _anf104984 = (uint32_t)(lo >> 16u);
-    uint32_t _anf104986 = (uint32_t)(_anf104984 * m);
-    uint32_t _anf104990 = (uint32_t)(t0 >> 16u);
-    uint32_t t1 = (uint32_t)(_anf104986 + _anf104990);
-    uint32_t _anf105002 = (uint32_t)(hi & 65535u);
-    uint32_t _anf105004 = (uint32_t)(_anf105002 * m);
-    uint32_t _anf105008 = (uint32_t)(t1 >> 16u);
-    uint32_t t2 = (uint32_t)(_anf105004 + _anf105008);
-    uint32_t _anf105020 = (uint32_t)(hi >> 16u);
-    uint32_t _anf105022 = (uint32_t)(_anf105020 * m);
-    uint32_t _anf105026 = (uint32_t)(t2 >> 16u);
-    uint32_t t3 = (uint32_t)(_anf105022 + _anf105026);
-    uint32_t _anf105037 = (uint32_t)(t0 & 65535u);
-    uint32_t _anf105042 = (uint32_t)(t1 & 65535u);
-    uint32_t _anf105044 = (uint32_t)(_anf105042 << 16u);
-    uint32_t nlo = (uint32_t)(_anf105037 | _anf105044);
-    uint32_t _anf105055 = (uint32_t)(t2 & 65535u);
-    uint32_t _anf105060 = (uint32_t)(t3 & 65535u);
-    uint32_t _anf105062 = (uint32_t)(_anf105060 << 16u);
-    uint32_t nhi = (uint32_t)(_anf105055 | _anf105062);
-    uint32_t _anf105073 = (uint32_t)(t3 >> 16u);
-    bool ov = (_anf105073 != 0u);
-    U64P _anf105082 = (U64P){nhi, nlo, ov};
-    return _anf105082;
+    uint32_t _anf114830 = (uint32_t)(lo & 65535u);
+    uint32_t _anf114832 = (uint32_t)(_anf114830 * m);
+    uint32_t t0 = (uint32_t)(_anf114832 + d);
+    uint32_t _anf114845 = (uint32_t)(lo >> 16u);
+    uint32_t _anf114847 = (uint32_t)(_anf114845 * m);
+    uint32_t _anf114851 = (uint32_t)(t0 >> 16u);
+    uint32_t t1 = (uint32_t)(_anf114847 + _anf114851);
+    uint32_t _anf114863 = (uint32_t)(hi & 65535u);
+    uint32_t _anf114865 = (uint32_t)(_anf114863 * m);
+    uint32_t _anf114869 = (uint32_t)(t1 >> 16u);
+    uint32_t t2 = (uint32_t)(_anf114865 + _anf114869);
+    uint32_t _anf114881 = (uint32_t)(hi >> 16u);
+    uint32_t _anf114883 = (uint32_t)(_anf114881 * m);
+    uint32_t _anf114887 = (uint32_t)(t2 >> 16u);
+    uint32_t t3 = (uint32_t)(_anf114883 + _anf114887);
+    uint32_t _anf114898 = (uint32_t)(t0 & 65535u);
+    uint32_t _anf114903 = (uint32_t)(t1 & 65535u);
+    uint32_t _anf114905 = (uint32_t)(_anf114903 << 16u);
+    uint32_t nlo = (uint32_t)(_anf114898 | _anf114905);
+    uint32_t _anf114916 = (uint32_t)(t2 & 65535u);
+    uint32_t _anf114921 = (uint32_t)(t3 & 65535u);
+    uint32_t _anf114923 = (uint32_t)(_anf114921 << 16u);
+    uint32_t nhi = (uint32_t)(_anf114916 | _anf114923);
+    uint32_t _anf114934 = (uint32_t)(t3 >> 16u);
+    bool ov = (_anf114934 != 0u);
+    U64P _anf114943 = (U64P){nhi, nlo, ov};
+    return _anf114943;
 }
 
 U64Div u64p_div10(uint32_t hi, uint32_t lo) {
     uint32_t a3 = (uint32_t)(hi >> 16u);
-    uint32_t _anf105120 = (uint32_t)(a3 % 10u);
-    uint32_t _anf105122 = (uint32_t)(_anf105120 << 16u);
-    uint32_t _anf105126 = (uint32_t)(hi & 65535u);
-    uint32_t a2 = (uint32_t)(_anf105122 | _anf105126);
-    uint32_t _anf105138 = (uint32_t)(a2 % 10u);
-    uint32_t _anf105140 = (uint32_t)(_anf105138 << 16u);
-    uint32_t _anf105144 = (uint32_t)(lo >> 16u);
-    uint32_t a1 = (uint32_t)(_anf105140 | _anf105144);
-    uint32_t _anf105156 = (uint32_t)(a1 % 10u);
-    uint32_t _anf105158 = (uint32_t)(_anf105156 << 16u);
-    uint32_t _anf105162 = (uint32_t)(lo & 65535u);
-    uint32_t a0 = (uint32_t)(_anf105158 | _anf105162);
-    uint32_t _anf105174 = (uint32_t)(a3 / 10u);
-    uint32_t _anf105176 = (uint32_t)(_anf105174 << 16u);
-    uint32_t _anf105180 = (uint32_t)(a2 / 10u);
-    uint32_t nhi = (uint32_t)(_anf105176 | _anf105180);
-    uint32_t _anf105192 = (uint32_t)(a1 / 10u);
-    uint32_t _anf105194 = (uint32_t)(_anf105192 << 16u);
-    uint32_t _anf105198 = (uint32_t)(a0 / 10u);
-    uint32_t nlo = (uint32_t)(_anf105194 | _anf105198);
-    uint32_t _anf105208 = (uint32_t)(a0 % 10u);
-    U64Div _anf105209 = (U64Div){nhi, nlo, _anf105208};
-    return _anf105209;
+    uint32_t _anf114981 = (uint32_t)(a3 % 10u);
+    uint32_t _anf114983 = (uint32_t)(_anf114981 << 16u);
+    uint32_t _anf114987 = (uint32_t)(hi & 65535u);
+    uint32_t a2 = (uint32_t)(_anf114983 | _anf114987);
+    uint32_t _anf114999 = (uint32_t)(a2 % 10u);
+    uint32_t _anf115001 = (uint32_t)(_anf114999 << 16u);
+    uint32_t _anf115005 = (uint32_t)(lo >> 16u);
+    uint32_t a1 = (uint32_t)(_anf115001 | _anf115005);
+    uint32_t _anf115017 = (uint32_t)(a1 % 10u);
+    uint32_t _anf115019 = (uint32_t)(_anf115017 << 16u);
+    uint32_t _anf115023 = (uint32_t)(lo & 65535u);
+    uint32_t a0 = (uint32_t)(_anf115019 | _anf115023);
+    uint32_t _anf115035 = (uint32_t)(a3 / 10u);
+    uint32_t _anf115037 = (uint32_t)(_anf115035 << 16u);
+    uint32_t _anf115041 = (uint32_t)(a2 / 10u);
+    uint32_t nhi = (uint32_t)(_anf115037 | _anf115041);
+    uint32_t _anf115053 = (uint32_t)(a1 / 10u);
+    uint32_t _anf115055 = (uint32_t)(_anf115053 << 16u);
+    uint32_t _anf115059 = (uint32_t)(a0 / 10u);
+    uint32_t nlo = (uint32_t)(_anf115055 | _anf115059);
+    uint32_t _anf115069 = (uint32_t)(a0 % 10u);
+    U64Div _anf115070 = (U64Div){nhi, nlo, _anf115069};
+    return _anf115070;
 }
 
 void buf_push_u64(DynBuf_uint8_t* restrict dst, uint32_t hi, uint32_t lo) {
-    bool _anf105239 = (hi == 0u);
-    if (_anf105239) {
+    bool _anf115100 = (hi == 0u);
+    if (_anf115100) {
         buf_push_u32(dst, lo);
         return;
     } else {
@@ -2223,32 +2457,32 @@ void buf_push_u64(DynBuf_uint8_t* restrict dst, uint32_t hi, uint32_t lo) {
     uint32_t h = hi;
     uint32_t l = lo;
     while (true) {
-        bool _anf105275 = (h != 0u);
-        bool _anf105279 = (l != 0u);
-        bool _anf105280 = (_anf105275 || _anf105279);
-        if (_anf105280) {
+        bool _anf115136 = (h != 0u);
+        bool _anf115140 = (l != 0u);
+        bool _anf115141 = (_anf115136 || _anf115140);
+        if (_anf115141) {
         } else {
             break;
         }
         U64Div q = u64p_div10(h, l);
-        uint32_t _anf105297 = q.rem;
-        uint32_t _anf105299 = (uint32_t)(_anf105297 + 48u);
-        uint8_t _anf105300 = (uint8_t)(_anf105299);
-        DynBuf_uint8_t_push(&digs, _anf105300);
-        uint32_t _anf105307 = q.hi;
-        h = _anf105307;
-        uint32_t _anf105314 = q.lo;
-        l = _anf105314;
+        uint32_t _anf115158 = q.rem;
+        uint32_t _anf115160 = (uint32_t)(_anf115158 + 48u);
+        uint8_t _anf115161 = (uint8_t)(_anf115160);
+        DynBuf_uint8_t_push(&digs, _anf115161);
+        uint32_t _anf115168 = q.hi;
+        h = _anf115168;
+        uint32_t _anf115175 = q.lo;
+        l = _anf115175;
     }
     while (true) {
-        uint32_t _anf105321 = (&digs)->len;
-        bool _anf105323 = (_anf105321 > 0u);
-        if (_anf105323) {
+        uint32_t _anf115182 = (&digs)->len;
+        bool _anf115184 = (_anf115182 > 0u);
+        if (_anf115184) {
         } else {
             break;
         }
-        uint8_t _anf105328 = DynBuf_uint8_t_pop(&digs);
-        DynBuf_uint8_t_push(dst, _anf105328);
+        uint8_t _anf115189 = DynBuf_uint8_t_pop(&digs);
+        DynBuf_uint8_t_push(dst, _anf115189);
     }
     free(digs.data);
 }
@@ -2649,11 +2883,11 @@ uint32_t c_ident_span(Comp* restrict c, uint32_t sid) {
     uint32_t off = sp.off;
     uint32_t len = sp.len;
     uint32_t i = 0u;
-    bool _anf107372 = (len > 0u);
-    if (_anf107372) {
-        uint8_t _anf107382 = DynBuf_uint8_t_get(&c->pool, off);
-        bool _anf107384 = (_anf107382 == (uint8_t)40u);
-        if (_anf107384) {
+    bool _anf117233 = (len > 0u);
+    if (_anf117233) {
+        uint8_t _anf117243 = DynBuf_uint8_t_get(&c->pool, off);
+        bool _anf117245 = (_anf117243 == (uint8_t)40u);
+        if (_anf117245) {
             i = 1u;
         } else {
         }
@@ -2909,6 +3143,21 @@ bool buf_contains(const DynBuf_uint8_t* restrict b, KnStr s) {
 }
 
 uint32_t diag_classify(const DynBuf_uint8_t* restrict m) {
+    bool _anf118613 = buf_starts_with(m, (KnStr){(const uint8_t*)"universe", 8u});
+    if (_anf118613) {
+        return 18u;
+    } else {
+    }
+    bool _anf118626 = buf_starts_with(m, (KnStr){(const uint8_t*)"positivity", 10u});
+    if (_anf118626) {
+        return 18u;
+    } else {
+    }
+    bool _anf118639 = buf_starts_with(m, (KnStr){(const uint8_t*)"cannot eliminate a proof", 24u});
+    if (_anf118639) {
+        return 18u;
+    } else {
+    }
     bool a01 = buf_contains(m, (KnStr){(const uint8_t*)"A-Normal Form", 13u});
     if (a01) {
         return 15u;
@@ -2949,8 +3198,8 @@ uint32_t diag_classify(const DynBuf_uint8_t* restrict m) {
         return 1u;
     } else {
     }
-    bool _anf108920 = buf_starts_with(m, (KnStr){(const uint8_t*)"integer literal does not fit", 28u});
-    if (_anf108920) {
+    bool _anf118820 = buf_starts_with(m, (KnStr){(const uint8_t*)"integer literal does not fit", 28u});
+    if (_anf118820) {
         return 1u;
     } else {
     }
@@ -3064,18 +3313,18 @@ uint32_t diag_classify(const DynBuf_uint8_t* restrict m) {
         return 7u;
     } else {
     }
-    bool _anf109395 = buf_contains(m, (KnStr){(const uint8_t*)"does not fit in", 15u});
-    if (_anf109395) {
+    bool _anf119295 = buf_contains(m, (KnStr){(const uint8_t*)"does not fit in", 15u});
+    if (_anf119295) {
         return 7u;
     } else {
     }
-    bool _anf109408 = buf_starts_with(m, (KnStr){(const uint8_t*)"a negative literal", 18u});
-    if (_anf109408) {
+    bool _anf119308 = buf_starts_with(m, (KnStr){(const uint8_t*)"a negative literal", 18u});
+    if (_anf119308) {
         return 7u;
     } else {
     }
-    bool _anf109421 = buf_starts_with(m, (KnStr){(const uint8_t*)"cast/fits", 9u});
-    if (_anf109421) {
+    bool _anf119321 = buf_starts_with(m, (KnStr){(const uint8_t*)"cast/fits", 9u});
+    if (_anf119321) {
         return 7u;
     } else {
     }
@@ -3378,6 +3627,11 @@ KnStr diag_code_str(uint32_t k) {
         return (KnStr){(const uint8_t*)"E0702", 5u};
     } else {
     }
+    bool _anf120556 = (k == 18u);
+    if (_anf120556) {
+        return (KnStr){(const uint8_t*)"E0504", 5u};
+    } else {
+    }
     return (KnStr){(const uint8_t*)"E0801", 5u};
 }
 
@@ -3462,6 +3716,11 @@ KnStr diag_code_title(uint32_t k) {
         return (KnStr){(const uint8_t*)"control flow", 12u};
     } else {
     }
+    bool _anf120888 = (k == 18u);
+    if (_anf120888) {
+        return (KnStr){(const uint8_t*)"logic rule (universe level, positivity, Prop elimination)", 57u};
+    } else {
+    }
     return (KnStr){(const uint8_t*)"declaration or typing rule", 26u};
 }
 
@@ -3544,6 +3803,11 @@ KnStr diag_code_hint(uint32_t k) {
     bool k16 = (k == 16u);
     if (k16) {
         return (KnStr){(const uint8_t*)"every path of a fn must end with (return x); nothing may follow return, break or continue", 89u};
+    } else {
+    }
+    bool _anf121220 = (k == 18u);
+    if (_anf121220) {
+        return (KnStr){(const uint8_t*)"Prop : Type, Type = (Type 0) : (Type 1); an inductive may mention itself only as (Name params) in the result of a field; a proof in Prop can only be matched to build another proof, unless its type has at most one constructor whose fields are all proofs", 252u};
     } else {
     }
     return (KnStr){(const uint8_t*)"", 0u};
@@ -4318,35 +4582,35 @@ NumLex lex_number(const DynBuf_uint8_t* restrict src, uint32_t start, uint32_t l
     uint32_t i = start;
     bool neg = false;
     uint8_t c0 = DynBuf_uint8_t_get(src, i);
-    bool _anf100596 = (c0 == (uint8_t)45u);
-    if (_anf100596) {
+    bool _anf110457 = (c0 == (uint8_t)45u);
+    if (_anf110457) {
         neg = true;
-        uint32_t _anf100607 = (uint32_t)(i + 1u);
-        i = _anf100607;
+        uint32_t _anf110468 = (uint32_t)(i + 1u);
+        i = _anf110468;
     } else {
     }
-    bool _anf100615 = (i >= end);
-    if (_anf100615) {
+    bool _anf110476 = (i >= end);
+    if (_anf110476) {
         return no;
     } else {
     }
     uint8_t first = DynBuf_uint8_t_get(src, i);
     uint32_t base = 10u;
-    uint32_t _anf100641 = (uint32_t)(end - i);
-    bool _anf100643 = (_anf100641 >= 3u);
-    if (_anf100643) {
+    uint32_t _anf110502 = (uint32_t)(end - i);
+    bool _anf110504 = (_anf110502 >= 3u);
+    if (_anf110504) {
         uint8_t d0 = DynBuf_uint8_t_get(src, i);
         uint32_t i1 = (uint32_t)(i + 1u);
         uint8_t d1 = DynBuf_uint8_t_get(src, i1);
-        bool _anf100680 = (d1 == (uint8_t)120u);
-        bool _anf100684 = (d1 == (uint8_t)88u);
-        bool is_x = (_anf100680 || _anf100684);
-        bool _anf100692 = (d0 == (uint8_t)48u);
-        bool _anf100694 = (_anf100692 && is_x);
-        if (_anf100694) {
+        bool _anf110541 = (d1 == (uint8_t)120u);
+        bool _anf110545 = (d1 == (uint8_t)88u);
+        bool is_x = (_anf110541 || _anf110545);
+        bool _anf110553 = (d0 == (uint8_t)48u);
+        bool _anf110555 = (_anf110553 && is_x);
+        if (_anf110555) {
             base = 16u;
-            uint32_t _anf100705 = (uint32_t)(i + 2u);
-            i = _anf100705;
+            uint32_t _anf110566 = (uint32_t)(i + 2u);
+            i = _anf110566;
         } else {
         }
     } else {
@@ -4356,52 +4620,52 @@ NumLex lex_number(const DynBuf_uint8_t* restrict src, uint32_t start, uint32_t l
     bool ovf = false;
     bool first_ok = false;
     while (true) {
-        bool _anf100735 = (i < end);
-        if (_anf100735) {
+        bool _anf110596 = (i < end);
+        if (_anf110596) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(src, i);
-        uint32_t _anf100750 = (uint32_t)(i + 1u);
-        i = _anf100750;
-        bool _anf100758 = (ch == (uint8_t)95u);
-        bool _anf100759 = (first_ok && _anf100758);
-        if (_anf100759) {
+        uint32_t _anf110611 = (uint32_t)(i + 1u);
+        i = _anf110611;
+        bool _anf110619 = (ch == (uint8_t)95u);
+        bool _anf110620 = (first_ok && _anf110619);
+        if (_anf110620) {
             continue;
         } else {
         }
         uint32_t dv = 99u;
-        bool _anf100773 = is_ascii_digit(ch);
-        if (_anf100773) {
-            uint32_t _anf100780 = (uint32_t)(ch);
-            uint32_t _anf100782 = (uint32_t)(_anf100780 - 48u);
-            dv = _anf100782;
+        bool _anf110634 = is_ascii_digit(ch);
+        if (_anf110634) {
+            uint32_t _anf110641 = (uint32_t)(ch);
+            uint32_t _anf110643 = (uint32_t)(_anf110641 - 48u);
+            dv = _anf110643;
         } else {
         }
-        bool _anf100790 = (base == 16u);
-        if (_anf100790) {
-            bool _anf100797 = (ch >= (uint8_t)97u);
-            bool _anf100801 = (ch <= (uint8_t)102u);
-            bool _anf100802 = (_anf100797 && _anf100801);
-            if (_anf100802) {
-                uint32_t _anf100809 = (uint32_t)(ch);
-                uint32_t _anf100811 = (uint32_t)(_anf100809 - 87u);
-                dv = _anf100811;
+        bool _anf110651 = (base == 16u);
+        if (_anf110651) {
+            bool _anf110658 = (ch >= (uint8_t)97u);
+            bool _anf110662 = (ch <= (uint8_t)102u);
+            bool _anf110663 = (_anf110658 && _anf110662);
+            if (_anf110663) {
+                uint32_t _anf110670 = (uint32_t)(ch);
+                uint32_t _anf110672 = (uint32_t)(_anf110670 - 87u);
+                dv = _anf110672;
             } else {
             }
-            bool _anf100820 = (ch >= (uint8_t)65u);
-            bool _anf100824 = (ch <= (uint8_t)70u);
-            bool _anf100825 = (_anf100820 && _anf100824);
-            if (_anf100825) {
-                uint32_t _anf100832 = (uint32_t)(ch);
-                uint32_t _anf100834 = (uint32_t)(_anf100832 - 55u);
-                dv = _anf100834;
+            bool _anf110681 = (ch >= (uint8_t)65u);
+            bool _anf110685 = (ch <= (uint8_t)70u);
+            bool _anf110686 = (_anf110681 && _anf110685);
+            if (_anf110686) {
+                uint32_t _anf110693 = (uint32_t)(ch);
+                uint32_t _anf110695 = (uint32_t)(_anf110693 - 55u);
+                dv = _anf110695;
             } else {
             }
         } else {
         }
-        bool _anf100844 = (dv >= base);
-        if (_anf100844) {
+        bool _anf110705 = (dv >= base);
+        if (_anf110705) {
             (void)first;
             (void)hi;
             (void)lo;
@@ -4411,19 +4675,19 @@ NumLex lex_number(const DynBuf_uint8_t* restrict src, uint32_t start, uint32_t l
         }
         first_ok = true;
         U64P r = u64p_muladd(hi, lo, base, dv);
-        uint32_t _anf100871 = r.hi;
-        hi = _anf100871;
-        uint32_t _anf100878 = r.lo;
-        lo = _anf100878;
-        bool _anf100884 = r.ovf;
-        if (_anf100884) {
+        uint32_t _anf110732 = r.hi;
+        hi = _anf110732;
+        uint32_t _anf110739 = r.lo;
+        lo = _anf110739;
+        bool _anf110745 = r.ovf;
+        if (_anf110745) {
             ovf = true;
         } else {
         }
     }
-    bool _anf100897 = is_ascii_digit(first);
-    bool _anf100898 = (!(_anf100897));
-    if (_anf100898) {
+    bool _anf110758 = is_ascii_digit(first);
+    bool _anf110759 = (!(_anf110758));
+    if (_anf110759) {
         return no;
     } else {
     }
@@ -4432,8 +4696,8 @@ NumLex lex_number(const DynBuf_uint8_t* restrict src, uint32_t start, uint32_t l
         kind = 2u;
     } else {
     }
-    NumLex _anf100925 = (NumLex){kind, neg, hi, lo};
-    return _anf100925;
+    NumLex _anf110786 = (NumLex){kind, neg, hi, lo};
+    return _anf110786;
 }
 
 bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint32_t* restrict out_forms) {
@@ -4815,25 +5079,25 @@ bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint
         col = c2_5;
         NumLex nl_2 = lex_number(src, start, tlen);
         uint32_t nk = nl_2.kind;
-        bool _anf102824 = (nk == 2u);
-        if (_anf102824) {
+        bool _anf112685 = (nk == 2u);
+        if (_anf112685) {
             err_msg(c, cur_line, cur_col, (KnStr){(const uint8_t*)"integer literal does not fit in 64 bits (max 18446744073709551615)", 66u});
             ok = false;
             break;
         } else {
         }
-        bool _anf102846 = (nk == 1u);
-        if (_anf102846) {
+        bool _anf112707 = (nk == 1u);
+        if (_anf112707) {
             uint32_t node_id_3 = (&c->sexps)->len;
             SexpKind nkind = (SexpKind){ .tag = SexpKind_SkNum };
-            bool _anf102868 = nl_2.neg;
-            if (_anf102868) {
+            bool _anf112729 = nl_2.neg;
+            if (_anf112729) {
                 nkind = (SexpKind){ .tag = SexpKind_SkNeg };
             } else {
             }
-            uint32_t _anf102887 = nl_2.lo;
-            uint32_t _anf102891 = nl_2.hi;
-            SexpNode nd_3 = (SexpNode){nkind, cur_line, cur_col, _anf102887, _anf102891, line, col};
+            uint32_t _anf112748 = nl_2.lo;
+            uint32_t _anf112752 = nl_2.hi;
+            SexpNode nd_3 = (SexpNode){nkind, cur_line, cur_col, _anf112748, _anf112752, line, col};
             DynBuf_SexpNode_push(&c->sexps, nd_3);
             DynBuf_uint32_t_push(&items_buf, node_id_3);
         } else {
@@ -5176,38 +5440,38 @@ uint32_t find_gdef(const Comp* restrict c, uint32_t name_sp) {
 }
 
 uint32_t int_kind_width(uint32_t k) {
-    uint32_t _anf87899 = (uint32_t)(k & 127u);
-    return _anf87899;
+    uint32_t _anf94896 = (uint32_t)(k & 127u);
+    return _anf94896;
 }
 
 bool int_kind_signed(uint32_t k) {
-    bool _anf87919 = (k >= 128u);
-    return _anf87919;
+    bool _anf94916 = (k >= 128u);
+    return _anf94916;
 }
 
 KnStr int_kind_name(uint32_t k) {
-    bool _anf87939 = (k == 8u);
-    if (_anf87939) {
+    bool _anf94936 = (k == 8u);
+    if (_anf94936) {
         return (KnStr){(const uint8_t*)"U8", 2u};
     } else {
     }
-    bool _anf87950 = (k == 16u);
-    if (_anf87950) {
+    bool _anf94947 = (k == 16u);
+    if (_anf94947) {
         return (KnStr){(const uint8_t*)"U16", 3u};
     } else {
     }
-    bool _anf87961 = (k == 32u);
-    if (_anf87961) {
+    bool _anf94958 = (k == 32u);
+    if (_anf94958) {
         return (KnStr){(const uint8_t*)"U32", 3u};
     } else {
     }
-    bool _anf87972 = (k == 64u);
-    if (_anf87972) {
+    bool _anf94969 = (k == 64u);
+    if (_anf94969) {
         return (KnStr){(const uint8_t*)"U64", 3u};
     } else {
     }
-    bool _anf87983 = (k == 160u);
-    if (_anf87983) {
+    bool _anf94980 = (k == 160u);
+    if (_anf94980) {
         return (KnStr){(const uint8_t*)"I32", 3u};
     } else {
     }
@@ -5215,28 +5479,28 @@ KnStr int_kind_name(uint32_t k) {
 }
 
 KnStr int_kind_ctype(uint32_t k) {
-    bool _anf88011 = (k == 8u);
-    if (_anf88011) {
+    bool _anf95008 = (k == 8u);
+    if (_anf95008) {
         return (KnStr){(const uint8_t*)"uint8_t", 7u};
     } else {
     }
-    bool _anf88022 = (k == 16u);
-    if (_anf88022) {
+    bool _anf95019 = (k == 16u);
+    if (_anf95019) {
         return (KnStr){(const uint8_t*)"uint16_t", 8u};
     } else {
     }
-    bool _anf88033 = (k == 32u);
-    if (_anf88033) {
+    bool _anf95030 = (k == 32u);
+    if (_anf95030) {
         return (KnStr){(const uint8_t*)"uint32_t", 8u};
     } else {
     }
-    bool _anf88044 = (k == 64u);
-    if (_anf88044) {
+    bool _anf95041 = (k == 64u);
+    if (_anf95041) {
         return (KnStr){(const uint8_t*)"uint64_t", 8u};
     } else {
     }
-    bool _anf88055 = (k == 160u);
-    if (_anf88055) {
+    bool _anf95052 = (k == 160u);
+    if (_anf95052) {
         return (KnStr){(const uint8_t*)"int32_t", 7u};
     } else {
     }
@@ -5245,18 +5509,18 @@ KnStr int_kind_ctype(uint32_t k) {
 
 KnStr int_kind_utype(uint32_t k) {
     uint32_t wd = int_kind_width(k);
-    bool _anf88091 = (wd == 8u);
-    if (_anf88091) {
+    bool _anf95088 = (wd == 8u);
+    if (_anf95088) {
         return (KnStr){(const uint8_t*)"uint8_t", 7u};
     } else {
     }
-    bool _anf88102 = (wd == 16u);
-    if (_anf88102) {
+    bool _anf95099 = (wd == 16u);
+    if (_anf95099) {
         return (KnStr){(const uint8_t*)"uint16_t", 8u};
     } else {
     }
-    bool _anf88113 = (wd == 32u);
-    if (_anf88113) {
+    bool _anf95110 = (wd == 32u);
+    if (_anf95110) {
         return (KnStr){(const uint8_t*)"uint32_t", 8u};
     } else {
     }
@@ -5275,8 +5539,8 @@ uint32_t int_kind_of(const Comp* restrict c, uint32_t ty) {
             return 32u;
         }
         case ValTag_VlInt: {
-            uint32_t _anf88179 = nd.a;
-            return _anf88179;
+            uint32_t _anf95176 = nd.a;
+            return _anf95176;
         }
         default: {
             return 0u;
@@ -5285,50 +5549,50 @@ uint32_t int_kind_of(const Comp* restrict c, uint32_t ty) {
 }
 
 uint32_t int_kind_val(Comp* restrict c, uint32_t k) {
-    bool _anf88210 = (k == 8u);
-    if (_anf88210) {
-        uint32_t _anf88222 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
-        return _anf88222;
+    bool _anf95207 = (k == 8u);
+    if (_anf95207) {
+        uint32_t _anf95219 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
+        return _anf95219;
     } else {
     }
-    bool _anf88230 = (k == 32u);
-    if (_anf88230) {
-        uint32_t _anf88242 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        return _anf88242;
+    bool _anf95227 = (k == 32u);
+    if (_anf95227) {
+        uint32_t _anf95239 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        return _anf95239;
     } else {
     }
-    uint32_t _anf88256 = mk_val(c, (ValTag){ .tag = ValTag_VlInt }, k, 0u, 0u, 0u);
-    return _anf88256;
+    uint32_t _anf95253 = mk_val(c, (ValTag){ .tag = ValTag_VlInt }, k, 0u, 0u, 0u);
+    return _anf95253;
 }
 
 uint32_t int_kind_by_name(const Comp* restrict c, uint32_t sp) {
-    bool _anf88283 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U8", 2u});
-    if (_anf88283) {
+    bool _anf95280 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U8", 2u});
+    if (_anf95280) {
         return 8u;
     } else {
     }
-    bool _anf88297 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U16", 3u});
-    if (_anf88297) {
+    bool _anf95294 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U16", 3u});
+    if (_anf95294) {
         return 16u;
     } else {
     }
-    bool _anf88311 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U32", 3u});
-    if (_anf88311) {
+    bool _anf95308 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U32", 3u});
+    if (_anf95308) {
         return 32u;
     } else {
     }
-    bool _anf88325 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U64", 3u});
-    if (_anf88325) {
+    bool _anf95322 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U64", 3u});
+    if (_anf95322) {
         return 64u;
     } else {
     }
-    bool _anf88339 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"I32", 3u});
-    if (_anf88339) {
+    bool _anf95336 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"I32", 3u});
+    if (_anf95336) {
         return 160u;
     } else {
     }
-    bool _anf88353 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"I64", 3u});
-    if (_anf88353) {
+    bool _anf95350 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"I64", 3u});
+    if (_anf95350) {
         return 192u;
     } else {
     }
@@ -5338,78 +5602,78 @@ uint32_t int_kind_by_name(const Comp* restrict c, uint32_t sp) {
 bool int_lit_fits(uint32_t k, bool neg, uint32_t hi, uint32_t lo) {
     uint32_t wd = int_kind_width(k);
     bool sg = int_kind_signed(k);
-    bool _anf88413 = (hi == 0u);
-    bool _anf88417 = (lo == 0u);
-    bool zero = (_anf88413 && _anf88417);
-    bool _anf88425 = (!(sg));
-    bool _anf88426 = (neg && _anf88425);
-    if (_anf88426) {
+    bool _anf95410 = (hi == 0u);
+    bool _anf95414 = (lo == 0u);
+    bool zero = (_anf95410 && _anf95414);
+    bool _anf95422 = (!(sg));
+    bool _anf95423 = (neg && _anf95422);
+    if (_anf95423) {
         (void)wd;
         return zero;
     } else {
     }
-    bool _anf88437 = (wd == 8u);
-    if (_anf88437) {
-        bool _anf88444 = (hi == 0u);
-        bool _anf88448 = (lo <= 255u);
-        bool _anf88449 = (_anf88444 && _anf88448);
-        return _anf88449;
+    bool _anf95434 = (wd == 8u);
+    if (_anf95434) {
+        bool _anf95441 = (hi == 0u);
+        bool _anf95445 = (lo <= 255u);
+        bool _anf95446 = (_anf95441 && _anf95445);
+        return _anf95446;
     } else {
     }
-    bool _anf88457 = (wd == 16u);
-    if (_anf88457) {
-        bool _anf88464 = (hi == 0u);
-        bool _anf88468 = (lo <= 65535u);
-        bool _anf88469 = (_anf88464 && _anf88468);
-        return _anf88469;
+    bool _anf95454 = (wd == 16u);
+    if (_anf95454) {
+        bool _anf95461 = (hi == 0u);
+        bool _anf95465 = (lo <= 65535u);
+        bool _anf95466 = (_anf95461 && _anf95465);
+        return _anf95466;
     } else {
     }
-    bool _anf88477 = (wd == 32u);
-    if (_anf88477) {
-        bool _anf88483 = (hi != 0u);
-        if (_anf88483) {
+    bool _anf95474 = (wd == 32u);
+    if (_anf95474) {
+        bool _anf95480 = (hi != 0u);
+        if (_anf95480) {
             return false;
         } else {
         }
-        bool _anf88493 = (!(sg));
-        if (_anf88493) {
+        bool _anf95490 = (!(sg));
+        if (_anf95490) {
             return true;
         } else {
         }
         if (neg) {
-            bool _anf88507 = (lo <= 2147483648u);
-            return _anf88507;
+            bool _anf95504 = (lo <= 2147483648u);
+            return _anf95504;
         } else {
         }
-        bool _anf88515 = (lo <= 2147483647u);
-        return _anf88515;
+        bool _anf95512 = (lo <= 2147483647u);
+        return _anf95512;
     } else {
     }
-    bool _anf88522 = (!(sg));
-    if (_anf88522) {
+    bool _anf95519 = (!(sg));
+    if (_anf95519) {
         return true;
     } else {
     }
     if (neg) {
-        bool _anf88537 = (hi < 2147483648u);
-        bool _anf88542 = (hi == 2147483648u);
-        bool _anf88546 = (lo == 0u);
-        bool _anf88547 = (_anf88542 && _anf88546);
-        bool _anf88548 = (_anf88537 || _anf88547);
-        return _anf88548;
+        bool _anf95534 = (hi < 2147483648u);
+        bool _anf95539 = (hi == 2147483648u);
+        bool _anf95543 = (lo == 0u);
+        bool _anf95544 = (_anf95539 && _anf95543);
+        bool _anf95545 = (_anf95534 || _anf95544);
+        return _anf95545;
     } else {
     }
-    bool _anf88556 = (hi < 2147483648u);
-    return _anf88556;
+    bool _anf95553 = (hi < 2147483648u);
+    return _anf95553;
 }
 
 void int_lit_c(DynBuf_uint8_t* restrict dst, uint32_t k, bool neg, uint32_t hi, uint32_t lo) {
     uint32_t wd = int_kind_width(k);
     bool sg = int_kind_signed(k);
-    bool _anf88609 = (!(sg));
-    if (_anf88609) {
-        bool _anf88615 = (wd == 8u);
-        if (_anf88615) {
+    bool _anf95606 = (!(sg));
+    if (_anf95606) {
+        bool _anf95612 = (wd == 8u);
+        if (_anf95612) {
             buf_push_str(dst, (KnStr){(const uint8_t*)"(uint8_t)", 9u});
             buf_push_u32(dst, lo);
             DynBuf_uint8_t_push(dst, (uint8_t)117u);
@@ -5418,8 +5682,8 @@ void int_lit_c(DynBuf_uint8_t* restrict dst, uint32_t k, bool neg, uint32_t hi, 
             return;
         } else {
         }
-        bool _anf88641 = (wd == 16u);
-        if (_anf88641) {
+        bool _anf95638 = (wd == 16u);
+        if (_anf95638) {
             buf_push_str(dst, (KnStr){(const uint8_t*)"(uint16_t)", 10u});
             buf_push_u32(dst, lo);
             DynBuf_uint8_t_push(dst, (uint8_t)117u);
@@ -5428,8 +5692,8 @@ void int_lit_c(DynBuf_uint8_t* restrict dst, uint32_t k, bool neg, uint32_t hi, 
             return;
         } else {
         }
-        bool _anf88667 = (wd == 32u);
-        if (_anf88667) {
+        bool _anf95664 = (wd == 32u);
+        if (_anf95664) {
             buf_push_u32(dst, lo);
             DynBuf_uint8_t_push(dst, (uint8_t)117u);
             (void)neg;
@@ -5445,29 +5709,29 @@ void int_lit_c(DynBuf_uint8_t* restrict dst, uint32_t k, bool neg, uint32_t hi, 
     } else {
     }
     KnStr macro = (KnStr){(const uint8_t*)"INT32_C(", 8u};
-    bool _anf88713 = (wd == 64u);
-    if (_anf88713) {
+    bool _anf95710 = (wd == 64u);
+    if (_anf95710) {
         macro = (KnStr){(const uint8_t*)"INT64_C(", 8u};
     } else {
     }
-    bool _anf88724 = (!(neg));
-    if (_anf88724) {
+    bool _anf95721 = (!(neg));
+    if (_anf95721) {
         buf_push_str(dst, macro);
         buf_push_u64(dst, hi, lo);
         DynBuf_uint8_t_push(dst, (uint8_t)41u);
         return;
     } else {
     }
-    bool _anf88755 = (wd == 32u);
-    bool _anf88759 = (lo == 2147483648u);
-    bool is_min32 = (_anf88755 && _anf88759);
-    bool _anf88770 = (wd == 64u);
-    bool _anf88775 = (hi == 2147483648u);
-    bool _anf88779 = (lo == 0u);
-    bool _anf88780 = (_anf88775 && _anf88779);
-    bool is_min64 = (_anf88770 && _anf88780);
-    bool _anf88787 = (is_min32 || is_min64);
-    if (_anf88787) {
+    bool _anf95752 = (wd == 32u);
+    bool _anf95756 = (lo == 2147483648u);
+    bool is_min32 = (_anf95752 && _anf95756);
+    bool _anf95767 = (wd == 64u);
+    bool _anf95772 = (hi == 2147483648u);
+    bool _anf95776 = (lo == 0u);
+    bool _anf95777 = (_anf95772 && _anf95776);
+    bool is_min64 = (_anf95767 && _anf95777);
+    bool _anf95784 = (is_min32 || is_min64);
+    if (_anf95784) {
         buf_push_str(dst, (KnStr){(const uint8_t*)"(-", 2u});
         buf_push_str(dst, macro);
         if (is_min32) {
@@ -5529,164 +5793,197 @@ uint32_t core_eval(Comp* restrict c, uint32_t env, uint32_t tm_id) {
             return v_2;
         }
         case TermTag_TmType: {
-            uint32_t v_3 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
-            (void)b;
+            uint32_t _anf96094 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, a, b, 0u, 0u);
             (void)cc;
             (void)d;
-            return v_3;
+            return _anf96094;
+        }
+        case TermTag_TmPrf: {
+            uint32_t _anf96109 = core_eval(c, env, a);
+            uint32_t _anf96110 = core_mk_prf(c, _anf96109);
+            (void)cc;
+            (void)d;
+            return _anf96110;
+        }
+        case TermTag_TmMeta: {
+            MetaNode mn = DynBuf_MetaNode_get(&c->metas, a);
+            bool _anf96130 = mn.solved;
+            if (_anf96130) {
+                uint32_t _anf96141 = mn.sol;
+                uint32_t _anf96142 = core_eval(c, env, _anf96141);
+                (void)cc;
+                (void)d;
+                return _anf96142;
+            } else {
+            }
+            uint32_t _anf96156 = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 2u, a, 0u, 0u);
+            (void)cc;
+            (void)d;
+            return _anf96156;
+        }
+        case TermTag_TmIndCase: {
+            uint32_t sv = core_eval(c, env, a);
+            uint32_t _anf96181 = core_ind_case(c, sv, env, b, cc);
+            (void)d;
+            return _anf96181;
+        }
+        case TermTag_TmIndClause: {
+            (void)d;
+            return 0u;
         }
         case TermTag_TmPi: {
             uint32_t av = core_eval(c, env, cc);
             uint32_t cl = mk_clos(c, env, d);
-            uint32_t v_4 = mk_val(c, (ValTag){ .tag = ValTag_VlPi }, a, b, av, cl);
-            return v_4;
+            uint32_t v_3 = mk_val(c, (ValTag){ .tag = ValTag_VlPi }, a, b, av, cl);
+            return v_3;
         }
         case TermTag_TmLam: {
-            uint32_t v_5 = mk_val(c, (ValTag){ .tag = ValTag_VlLam }, a, env, b, 0u);
-            return v_5;
+            uint32_t v_4 = mk_val(c, (ValTag){ .tag = ValTag_VlLam }, a, env, b, 0u);
+            return v_4;
         }
         case TermTag_TmApp: {
             uint32_t fast = core_eval_nat_prim(c, env, a, b);
-            uint32_t _anf89188 = none_id();
-            bool _anf89189 = (fast != _anf89188);
-            if (_anf89189) {
+            uint32_t _anf96271 = none_id();
+            bool _anf96272 = (fast != _anf96271);
+            if (_anf96272) {
                 return fast;
             } else {
             }
             uint32_t fv = core_eval(c, env, a);
             uint32_t av_1 = core_eval(c, env, b);
-            uint32_t v_6 = core_app(c, fv, av_1);
-            return v_6;
+            uint32_t v_5 = core_app(c, fv, av_1);
+            return v_5;
         }
         case TermTag_TmNat: {
-            uint32_t v_7 = mk_val(c, (ValTag){ .tag = ValTag_VlNat }, 0u, 0u, 0u, 0u);
-            return v_7;
+            uint32_t v_6 = mk_val(c, (ValTag){ .tag = ValTag_VlNat }, 0u, 0u, 0u, 0u);
+            return v_6;
         }
         case TermTag_TmZero: {
-            uint32_t v_8 = mk_val(c, (ValTag){ .tag = ValTag_VlZero }, 0u, 0u, 0u, 0u);
-            return v_8;
+            uint32_t v_7 = mk_val(c, (ValTag){ .tag = ValTag_VlZero }, 0u, 0u, 0u, 0u);
+            return v_7;
         }
         case TermTag_TmSucc: {
             uint32_t nv = core_eval(c, env, a);
-            uint32_t _anf89295 = core_succ(c, nv);
-            return _anf89295;
+            uint32_t _anf96378 = core_succ(c, nv);
+            return _anf96378;
         }
         case TermTag_TmNatLit: {
-            uint32_t _anf89309 = mk_val(c, (ValTag){ .tag = ValTag_VlNatLit }, a, b, 0u, 0u);
-            return _anf89309;
+            uint32_t _anf96392 = mk_val(c, (ValTag){ .tag = ValTag_VlNatLit }, a, b, 0u, 0u);
+            return _anf96392;
         }
         case TermTag_TmU32: {
-            uint32_t v_9 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-            return v_9;
+            uint32_t v_8 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+            return v_8;
         }
         case TermTag_TmU8: {
-            uint32_t v_10 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
-            return v_10;
+            uint32_t v_9 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
+            return v_9;
         }
         case TermTag_TmBool: {
-            uint32_t v_11 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-            return v_11;
+            uint32_t v_10 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+            return v_10;
         }
         case TermTag_TmUnit: {
-            uint32_t v_12 = mk_val(c, (ValTag){ .tag = ValTag_VlUnit }, 0u, 0u, 0u, 0u);
-            return v_12;
+            uint32_t v_11 = mk_val(c, (ValTag){ .tag = ValTag_VlUnit }, 0u, 0u, 0u, 0u);
+            return v_11;
         }
         case TermTag_TmStr: {
-            uint32_t v_13 = mk_val(c, (ValTag){ .tag = ValTag_VlStr }, 0u, 0u, 0u, 0u);
-            return v_13;
+            uint32_t v_12 = mk_val(c, (ValTag){ .tag = ValTag_VlStr }, 0u, 0u, 0u, 0u);
+            return v_12;
         }
         case TermTag_TmFile: {
-            uint32_t v_14 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-            return v_14;
+            uint32_t v_13 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+            return v_13;
         }
         case TermTag_TmSocket: {
-            uint32_t v_15 = mk_val(c, (ValTag){ .tag = ValTag_VlSocket }, 0u, 0u, 0u, 0u);
-            return v_15;
+            uint32_t v_14 = mk_val(c, (ValTag){ .tag = ValTag_VlSocket }, 0u, 0u, 0u, 0u);
+            return v_14;
         }
         case TermTag_TmDynBuf: {
             uint32_t av_2 = core_eval(c, env, a);
-            uint32_t v_16 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, av_2, 0u, 0u, 0u);
-            return v_16;
+            uint32_t v_15 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, av_2, 0u, 0u, 0u);
+            return v_15;
         }
         case TermTag_TmInt: {
-            uint32_t v_17 = mk_val(c, (ValTag){ .tag = ValTag_VlInt }, a, 0u, 0u, 0u);
-            return v_17;
+            uint32_t v_16 = mk_val(c, (ValTag){ .tag = ValTag_VlInt }, a, 0u, 0u, 0u);
+            return v_16;
         }
         case TermTag_TmLit: {
-            uint32_t v_18 = mk_val(c, (ValTag){ .tag = ValTag_VlLit }, a, b, cc, 0u);
-            return v_18;
+            uint32_t v_17 = mk_val(c, (ValTag){ .tag = ValTag_VlLit }, a, b, cc, 0u);
+            return v_17;
         }
         case TermTag_TmBoolLit: {
-            uint32_t v_19 = mk_val(c, (ValTag){ .tag = ValTag_VlBoolLit }, a, 0u, 0u, 0u);
-            return v_19;
+            uint32_t v_18 = mk_val(c, (ValTag){ .tag = ValTag_VlBoolLit }, a, 0u, 0u, 0u);
+            return v_18;
         }
         case TermTag_TmStrLit: {
-            uint32_t v_20 = mk_val(c, (ValTag){ .tag = ValTag_VlStrLit }, a, 0u, 0u, 0u);
-            return v_20;
+            uint32_t v_19 = mk_val(c, (ValTag){ .tag = ValTag_VlStrLit }, a, 0u, 0u, 0u);
+            return v_19;
         }
         case TermTag_TmTT: {
-            uint32_t v_21 = mk_val(c, (ValTag){ .tag = ValTag_VlTT }, 0u, 0u, 0u, 0u);
-            return v_21;
+            uint32_t v_20 = mk_val(c, (ValTag){ .tag = ValTag_VlTT }, 0u, 0u, 0u, 0u);
+            return v_20;
         }
         case TermTag_TmEq: {
             uint32_t av_3 = core_eval(c, env, a);
             uint32_t xv = core_eval(c, env, b);
             uint32_t yv = core_eval(c, env, cc);
-            uint32_t v_22 = mk_val(c, (ValTag){ .tag = ValTag_VlEq }, av_3, xv, yv, 0u);
-            return v_22;
+            uint32_t v_21 = mk_val(c, (ValTag){ .tag = ValTag_VlEq }, av_3, xv, yv, 0u);
+            return v_21;
         }
         case TermTag_TmRefl: {
-            uint32_t v_23 = mk_val(c, (ValTag){ .tag = ValTag_VlRefl }, 0u, 0u, 0u, 0u);
-            return v_23;
+            uint32_t v_22 = mk_val(c, (ValTag){ .tag = ValTag_VlRefl }, 0u, 0u, 0u, 0u);
+            return v_22;
         }
         case TermTag_TmVec: {
             uint32_t nv_1 = core_eval(c, env, a);
             uint32_t av_4 = core_eval(c, env, b);
-            uint32_t v_24 = mk_val(c, (ValTag){ .tag = ValTag_VlVec }, nv_1, av_4, 0u, 0u);
-            return v_24;
+            uint32_t v_23 = mk_val(c, (ValTag){ .tag = ValTag_VlVec }, nv_1, av_4, 0u, 0u);
+            return v_23;
         }
         case TermTag_TmNil: {
-            uint32_t v_25 = mk_val(c, (ValTag){ .tag = ValTag_VlNil }, 0u, 0u, 0u, 0u);
-            return v_25;
+            uint32_t v_24 = mk_val(c, (ValTag){ .tag = ValTag_VlNil }, 0u, 0u, 0u, 0u);
+            return v_24;
         }
         case TermTag_TmCons: {
             uint32_t kv = core_eval(c, env, a);
             uint32_t hv = core_eval(c, env, b);
             uint32_t tv = core_eval(c, env, cc);
-            uint32_t v_26 = mk_val(c, (ValTag){ .tag = ValTag_VlCons }, kv, hv, tv, 0u);
-            return v_26;
+            uint32_t v_25 = mk_val(c, (ValTag){ .tag = ValTag_VlCons }, kv, hv, tv, 0u);
+            return v_25;
         }
         case TermTag_TmFin: {
             uint32_t nv_2 = core_eval(c, env, a);
-            uint32_t v_27 = mk_val(c, (ValTag){ .tag = ValTag_VlFin }, nv_2, 0u, 0u, 0u);
-            return v_27;
+            uint32_t v_26 = mk_val(c, (ValTag){ .tag = ValTag_VlFin }, nv_2, 0u, 0u, 0u);
+            return v_26;
         }
         case TermTag_TmArray: {
             uint32_t nv_3 = core_eval(c, env, a);
             uint32_t av_5 = core_eval(c, env, b);
-            uint32_t v_28 = mk_val(c, (ValTag){ .tag = ValTag_VlArray }, nv_3, av_5, 0u, 0u);
-            return v_28;
+            uint32_t v_27 = mk_val(c, (ValTag){ .tag = ValTag_VlArray }, nv_3, av_5, 0u, 0u);
+            return v_27;
         }
         case TermTag_TmStruct: {
-            uint32_t v_29 = mk_val(c, (ValTag){ .tag = ValTag_VlStruct }, a, 0u, 0u, 0u);
-            return v_29;
+            uint32_t v_28 = mk_val(c, (ValTag){ .tag = ValTag_VlStruct }, a, 0u, 0u, 0u);
+            return v_28;
         }
         case TermTag_TmEnum: {
-            uint32_t v_30 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, a, 0u, 0u, 0u);
-            return v_30;
+            uint32_t v_29 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, a, 0u, 0u, 0u);
+            return v_29;
         }
         case TermTag_TmNatCase: {
-            uint32_t sv = core_eval(c, env, a);
-            uint32_t v_31 = core_nat_case(c, sv, env, b, cc);
-            return v_31;
+            uint32_t sv_1 = core_eval(c, env, a);
+            uint32_t v_30 = core_nat_case(c, sv_1, env, b, cc);
+            return v_30;
         }
         case TermTag_TmVecCase: {
-            uint32_t sv_1 = core_eval(c, env, a);
-            uint32_t v_32 = core_vec_case(c, sv_1, env, b, cc);
-            return v_32;
+            uint32_t sv_2 = core_eval(c, env, a);
+            uint32_t v_31 = core_vec_case(c, sv_2, env, b, cc);
+            return v_31;
         }
         case TermTag_TmEqOp: {
-            uint32_t v1 = core_eval(c, env, b);
+            uint32_t _anf97056 = core_eval(c, env, b);
+            uint32_t v1 = core_unprf(c, _anf97056);
             ValNode n1 = DynBuf_ValNode_get(&c->vals, v1);
             ValTag t1 = n1.tag;
             bool r1 = false;
@@ -5702,7 +5999,8 @@ uint32_t core_eval(Comp* restrict c, uint32_t env, uint32_t tm_id) {
             }
             bool is_trans = (a == 1u);
             if (is_trans) {
-                uint32_t v2 = core_eval(c, env, cc);
+                uint32_t _anf97122 = core_eval(c, env, cc);
+                uint32_t v2 = core_unprf(c, _anf97122);
                 ValNode n2 = DynBuf_ValNode_get(&c->vals, v2);
                 ValTag t2 = n2.tag;
                 bool r2 = false;
@@ -5735,7 +6033,8 @@ uint32_t core_eval(Comp* restrict c, uint32_t env, uint32_t tm_id) {
             }
         }
         case TermTag_TmSubst: default: {
-            uint32_t pv = core_eval(c, env, a);
+            uint32_t _anf97277 = core_eval(c, env, a);
+            uint32_t pv = core_unprf(c, _anf97277);
             uint32_t ev = core_eval(c, env, b);
             ValNode pn = DynBuf_ValNode_get(&c->vals, pv);
             ValTag pt = pn.tag;
@@ -5745,8 +6044,8 @@ uint32_t core_eval(Comp* restrict c, uint32_t env, uint32_t tm_id) {
                     return ev;
                 }
                 default: {
-                    uint32_t v_33 = mk_val(c, (ValTag){ .tag = ValTag_VlSubst }, pv, ev, 0u, 0u);
-                    return v_33;
+                    uint32_t v_32 = mk_val(c, (ValTag){ .tag = ValTag_VlSubst }, pv, ev, 0u, 0u);
+                    return v_32;
                 }
             }
         }
@@ -5791,6 +6090,9 @@ bool core_is_stuck_match(const Comp* restrict c, uint32_t val_id) {
                 case ElimKind_EkVecCase: {
                     return true;
                 }
+                case ElimKind_EkIndCase: {
+                    return true;
+                }
                 case ElimKind_EkApp: default: {
                     return false;
                 }
@@ -5802,7 +6104,8 @@ bool core_is_stuck_match(const Comp* restrict c, uint32_t val_id) {
     }
 }
 
-uint32_t core_app(Comp* restrict c, uint32_t fv, uint32_t av) {
+uint32_t core_app(Comp* restrict c, uint32_t fv0, uint32_t av) {
+    uint32_t fv = core_force(c, fv0);
     ValNode fn_nd = DynBuf_ValNode_get(&c->vals, fv);
     ValTag ftag = fn_nd.tag;
     uint32_t fa = fn_nd.a;
@@ -5816,6 +6119,12 @@ uint32_t core_app(Comp* restrict c, uint32_t fv, uint32_t av) {
             (void)fa;
             (void)fd;
             return v;
+        }
+        case ValTag_VlPrf: {
+            uint32_t _anf97716 = core_app(c, fa, av);
+            uint32_t _anf97717 = core_mk_prf(c, _anf97716);
+            (void)fd;
+            return _anf97717;
         }
         case ValTag_VlNeu: {
             uint32_t sp2 = mk_elim(c, (ElimKind){ .tag = ElimKind_EkApp }, av, 0u, 0u, fc);
@@ -5985,7 +6294,659 @@ uint32_t core_vec_case(Comp* restrict c, uint32_t sv, uint32_t env, uint32_t n_t
     }
 }
 
-uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id) {
+bool core_is_prf(const Comp* restrict c, uint32_t v) {
+    ValNode _anf98571 = DynBuf_ValNode_get(&c->vals, v);
+    ValTag _anf98573 = _anf98571.tag;
+    ValTag match_scrut = _anf98573;
+    switch (match_scrut.tag) {
+        case ValTag_VlPrf: {
+            return true;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+uint32_t core_mk_prf(Comp* restrict c, uint32_t v) {
+    bool _anf98609 = core_is_prf(c, v);
+    if (_anf98609) {
+        return v;
+    } else {
+    }
+    uint32_t _anf98626 = mk_val(c, (ValTag){ .tag = ValTag_VlPrf }, v, 0u, 0u, 0u);
+    return _anf98626;
+}
+
+uint32_t core_unprf(const Comp* restrict c, uint32_t v) {
+    ValNode nd = DynBuf_ValNode_get(&c->vals, v);
+    ValTag _anf98662 = nd.tag;
+    ValTag match_scrut = _anf98662;
+    switch (match_scrut.tag) {
+        case ValTag_VlPrf: {
+            uint32_t _anf98668 = nd.a;
+            return _anf98668;
+        }
+        default: {
+            return v;
+        }
+    }
+}
+
+uint32_t core_force(Comp* restrict c, uint32_t v0) {
+    uint32_t v = v0;
+    while (true) {
+        ValNode nd = DynBuf_ValNode_get(&c->vals, v);
+        bool is_meta = false;
+        ValTag _anf98723 = nd.tag;
+        ValTag match_scrut = _anf98723;
+        switch (match_scrut.tag) {
+            case ValTag_VlNeu: {
+                uint32_t _anf98731 = nd.a;
+                bool _anf98733 = (_anf98731 == 2u);
+                is_meta = _anf98733;
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        bool _anf98742 = (!(is_meta));
+        if (_anf98742) {
+            return v;
+        } else {
+        }
+        uint32_t _anf98761 = nd.b;
+        MetaNode mn = DynBuf_MetaNode_get(&c->metas, _anf98761);
+        bool _anf98769 = mn.solved;
+        bool _anf98770 = (!(_anf98769));
+        if (_anf98770) {
+            return v;
+        } else {
+        }
+        DynBuf_uint32_t args = DynBuf_uint32_t_new(4u);
+        uint32_t _anf98797 = nd.c;
+        uint32_t _anf98801 = nd.d;
+        bool all_app = core_spine_args(c, _anf98797, _anf98801, &args);
+        bool _anf98810 = (!(all_app));
+        if (_anf98810) {
+            free(args.data);
+            return v;
+        } else {
+        }
+        uint32_t _anf98830 = mn.env;
+        uint32_t _anf98834 = mn.sol;
+        uint32_t _anf98835 = core_eval(c, _anf98830, _anf98834);
+        uint32_t r = _anf98835;
+        uint32_t i = 0u;
+        while (true) {
+            uint32_t _anf98847 = (&args)->len;
+            bool _anf98848 = (i < _anf98847);
+            if (_anf98848) {
+            } else {
+                break;
+            }
+            uint32_t _anf98859 = DynBuf_uint32_t_get(&args, i);
+            uint32_t _anf98860 = core_app(c, r, _anf98859);
+            r = _anf98860;
+            uint32_t _anf98867 = (uint32_t)(i + 1u);
+            i = _anf98867;
+        }
+        free(args.data);
+        v = r;
+    }
+    return v;
+}
+
+bool core_spine_args(const Comp* restrict c, uint32_t sp, uint32_t n, DynBuf_uint32_t* restrict out) {
+    uint32_t base = (out)->len;
+    uint32_t cur = sp;
+    uint32_t k = 0u;
+    while (true) {
+        bool _anf98931 = (k < n);
+        if (_anf98931) {
+        } else {
+            break;
+        }
+        ElimNode el = DynBuf_ElimNode_get(&c->elims, cur);
+        bool is_app = false;
+        ElimKind _anf98953 = el.kind;
+        ElimKind match_scrut = _anf98953;
+        switch (match_scrut.tag) {
+            case ElimKind_EkApp: {
+                is_app = true;
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        bool _anf98966 = (!(is_app));
+        if (_anf98966) {
+            (void)base;
+            return false;
+        } else {
+        }
+        uint32_t _anf98978 = el.a;
+        DynBuf_uint32_t_push(out, _anf98978);
+        uint32_t _anf98985 = el.prev;
+        cur = _anf98985;
+        uint32_t _anf98992 = (uint32_t)(k + 1u);
+        k = _anf98992;
+    }
+    uint32_t i = base;
+    uint32_t _anf99005 = (out)->len;
+    uint32_t j = _anf99005;
+    while (true) {
+        bool _anf99011 = (i < j);
+        if (_anf99011) {
+        } else {
+            break;
+        }
+        uint32_t _anf99017 = (uint32_t)(j - 1u);
+        j = _anf99017;
+        bool _anf99023 = (i < j);
+        if (_anf99023) {
+            uint32_t x = DynBuf_uint32_t_get(out, i);
+            uint32_t _anf99040 = DynBuf_uint32_t_get(out, j);
+            DynBuf_uint32_t_set(out, i, _anf99040);
+            DynBuf_uint32_t_set(out, j, x);
+        } else {
+        }
+        uint32_t _anf99054 = (uint32_t)(i + 1u);
+        i = _anf99054;
+    }
+    return true;
+}
+
+bool core_sol_bad(Comp* restrict c, uint32_t m, uint32_t lo, uint32_t hi, uint32_t d, uint32_t v0) {
+    uint32_t v = core_force(c, v0);
+    ValNode nd = DynBuf_ValNode_get(&c->vals, v);
+    uint32_t a = nd.a;
+    uint32_t b = nd.b;
+    uint32_t cc = nd.c;
+    uint32_t dd = nd.d;
+    ValTag _anf99157 = nd.tag;
+    ValTag match_scrut = _anf99157;
+    switch (match_scrut.tag) {
+        case ValTag_VlNeu: {
+            bool _anf99164 = (a == 0u);
+            bool _anf99169 = (b >= lo);
+            bool _anf99173 = (b < hi);
+            bool _anf99174 = (_anf99169 && _anf99173);
+            bool _anf99175 = (_anf99164 && _anf99174);
+            if (_anf99175) {
+                (void)m;
+                (void)d;
+                (void)cc;
+                (void)dd;
+                return true;
+            } else {
+            }
+            bool _anf99187 = (a == 2u);
+            bool _anf99191 = (b == m);
+            bool _anf99192 = (_anf99187 && _anf99191);
+            if (_anf99192) {
+                (void)d;
+                (void)cc;
+                (void)dd;
+                return true;
+            } else {
+            }
+            DynBuf_uint32_t args = DynBuf_uint32_t_new(4u);
+            bool all_app = core_spine_args(c, cc, dd, &args);
+            bool _anf99228 = (!(all_app));
+            bool bad = _anf99228;
+            uint32_t i = 0u;
+            while (true) {
+                bool _anf99239 = (!(bad));
+                uint32_t _anf99244 = (&args)->len;
+                bool _anf99245 = (i < _anf99244);
+                bool _anf99246 = (_anf99239 && _anf99245);
+                if (_anf99246) {
+                } else {
+                    break;
+                }
+                uint32_t _anf99260 = DynBuf_uint32_t_get(&args, i);
+                bool _anf99261 = core_sol_bad(c, m, lo, hi, d, _anf99260);
+                bad = _anf99261;
+                uint32_t _anf99268 = (uint32_t)(i + 1u);
+                i = _anf99268;
+            }
+            free(args.data);
+            return bad;
+        }
+        case ValTag_VlPi: {
+            bool _anf99289 = core_sol_bad(c, m, lo, hi, d, cc);
+            if (_anf99289) {
+                return true;
+            } else {
+            }
+            uint32_t _anf99310 = vl_var(c, d);
+            uint32_t bv = core_apply_clos1(c, dd, _anf99310);
+            uint32_t _anf99324 = (uint32_t)(d + 1u);
+            bool _anf99326 = core_sol_bad(c, m, lo, hi, _anf99324, bv);
+            return _anf99326;
+        }
+        case ValTag_VlLam: {
+            uint32_t _anf99345 = vl_var(c, d);
+            uint32_t bv_1 = core_apply1(c, b, cc, _anf99345);
+            uint32_t _anf99359 = (uint32_t)(d + 1u);
+            bool _anf99361 = core_sol_bad(c, m, lo, hi, _anf99359, bv_1);
+            return _anf99361;
+        }
+        case ValTag_VlSucc: {
+            bool _anf99375 = core_sol_bad(c, m, lo, hi, d, a);
+            return _anf99375;
+        }
+        case ValTag_VlDynBuf: {
+            bool _anf99389 = core_sol_bad(c, m, lo, hi, d, a);
+            return _anf99389;
+        }
+        case ValTag_VlFin: {
+            bool _anf99403 = core_sol_bad(c, m, lo, hi, d, a);
+            return _anf99403;
+        }
+        case ValTag_VlPrf: {
+            bool _anf99417 = core_sol_bad(c, m, lo, hi, d, a);
+            return _anf99417;
+        }
+        case ValTag_VlVec: {
+            bool _anf99432 = core_sol_bad(c, m, lo, hi, d, a);
+            bool _anf99442 = core_sol_bad(c, m, lo, hi, d, b);
+            bool _anf99443 = (_anf99432 || _anf99442);
+            return _anf99443;
+        }
+        case ValTag_VlArray: {
+            bool _anf99458 = core_sol_bad(c, m, lo, hi, d, a);
+            bool _anf99468 = core_sol_bad(c, m, lo, hi, d, b);
+            bool _anf99469 = (_anf99458 || _anf99468);
+            return _anf99469;
+        }
+        case ValTag_VlSubst: {
+            bool _anf99484 = core_sol_bad(c, m, lo, hi, d, a);
+            bool _anf99494 = core_sol_bad(c, m, lo, hi, d, b);
+            bool _anf99495 = (_anf99484 || _anf99494);
+            return _anf99495;
+        }
+        case ValTag_VlEq: {
+            bool _anf99509 = core_sol_bad(c, m, lo, hi, d, a);
+            if (_anf99509) {
+                return true;
+            } else {
+            }
+            bool _anf99526 = core_sol_bad(c, m, lo, hi, d, b);
+            if (_anf99526) {
+                return true;
+            } else {
+            }
+            bool _anf99543 = core_sol_bad(c, m, lo, hi, d, cc);
+            return _anf99543;
+        }
+        case ValTag_VlCons: {
+            bool _anf99557 = core_sol_bad(c, m, lo, hi, d, a);
+            if (_anf99557) {
+                return true;
+            } else {
+            }
+            bool _anf99574 = core_sol_bad(c, m, lo, hi, d, b);
+            if (_anf99574) {
+                return true;
+            } else {
+            }
+            bool _anf99591 = core_sol_bad(c, m, lo, hi, d, cc);
+            return _anf99591;
+        }
+        case ValTag_VlEqOp: {
+            bool _anf99605 = core_sol_bad(c, m, lo, hi, d, b);
+            if (_anf99605) {
+                return true;
+            } else {
+            }
+            bool _anf99616 = (a == 1u);
+            if (_anf99616) {
+                bool _anf99628 = core_sol_bad(c, m, lo, hi, d, cc);
+                return _anf99628;
+            } else {
+            }
+            return false;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+uint32_t core_try_solve(Comp* restrict c, uint32_t d, uint32_t mv, uint32_t other) {
+    ValNode nd = DynBuf_ValNode_get(&c->vals, mv);
+    bool is_meta = false;
+    ValTag _anf99689 = nd.tag;
+    ValTag match_scrut = _anf99689;
+    switch (match_scrut.tag) {
+        case ValTag_VlNeu: {
+            uint32_t _anf99697 = nd.a;
+            bool _anf99699 = (_anf99697 == 2u);
+            is_meta = _anf99699;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    bool _anf99708 = (!(is_meta));
+    if (_anf99708) {
+        (void)d;
+        (void)other;
+        return 0u;
+    } else {
+    }
+    uint32_t _anf99720 = nd.d;
+    bool _anf99722 = (_anf99720 != 0u);
+    if (_anf99722) {
+        (void)d;
+        (void)other;
+        return 0u;
+    } else {
+    }
+    uint32_t m = nd.b;
+    MetaNode mn = DynBuf_MetaNode_get(&c->metas, m);
+    bool _anf99754 = mn.solved;
+    if (_anf99754) {
+        (void)d;
+        (void)other;
+        return 0u;
+    } else {
+    }
+    ValNode on = DynBuf_ValNode_get(&c->vals, other);
+    bool same_meta = false;
+    ValTag _anf99782 = on.tag;
+    ValTag match_scrut_1 = _anf99782;
+    switch (match_scrut_1.tag) {
+        case ValTag_VlNeu: {
+            uint32_t _anf99791 = on.a;
+            bool _anf99793 = (_anf99791 == 2u);
+            uint32_t _anf99799 = on.b;
+            bool _anf99801 = (_anf99799 == m);
+            uint32_t _anf99806 = on.d;
+            bool _anf99808 = (_anf99806 == 0u);
+            bool _anf99809 = (_anf99801 && _anf99808);
+            bool _anf99810 = (_anf99793 && _anf99809);
+            same_meta = _anf99810;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    if (same_meta) {
+        (void)d;
+        return 1u;
+    } else {
+    }
+    uint32_t md = mn.depth;
+    bool _anf99837 = (md > d);
+    if (_anf99837) {
+        return 2u;
+    } else {
+    }
+    bool _anf99854 = core_sol_bad(c, m, md, d, d, other);
+    if (_anf99854) {
+        return 2u;
+    } else {
+    }
+    uint32_t sol = core_quote(c, md, other);
+    MetaNode mn2 = DynBuf_MetaNode_get(&c->metas, m);
+    uint32_t _anf99895 = mn2.depth;
+    uint32_t _anf99899 = mn2.env;
+    uint32_t _anf99903 = mn2.ty;
+    uint32_t _anf99909 = mn2.sexp;
+    uint32_t _anf99913 = mn2.name;
+    MetaNode _anf99914 = (MetaNode){_anf99895, _anf99899, _anf99903, true, sol, _anf99909, _anf99913};
+    DynBuf_MetaNode_set(&c->metas, m, _anf99914);
+    return 1u;
+}
+
+uint32_t ind_ctor_index(const Comp* restrict c, uint32_t ind, uint32_t name) {
+    IndDef idf = DynBuf_IndDef_get(&c->inds, ind);
+    uint32_t i = 0u;
+    while (true) {
+        uint32_t _anf99964 = idf.clen;
+        bool _anf99965 = (i < _anf99964);
+        if (_anf99965) {
+        } else {
+            break;
+        }
+        uint32_t _anf99979 = idf.cstart;
+        uint32_t _anf99981 = (uint32_t)(_anf99979 + i);
+        IndCtor ct = DynBuf_IndCtor_get(&c->ind_ctors, _anf99981);
+        uint32_t _anf99992 = ct.name;
+        bool _anf99994 = span_eq(c, _anf99992, name);
+        if (_anf99994) {
+            return i;
+        } else {
+        }
+        uint32_t _anf100006 = (uint32_t)(i + 1u);
+        i = _anf100006;
+    }
+    uint32_t _anf100011 = none_id();
+    return _anf100011;
+}
+
+uint32_t core_ind_case(Comp* restrict c, uint32_t sv0, uint32_t env, uint32_t ind, uint32_t cls) {
+    uint32_t _anf100056 = core_unprf(c, sv0);
+    uint32_t sv = core_force(c, _anf100056);
+    ValNode sn = DynBuf_ValNode_get(&c->vals, sv);
+    bool is_neu = false;
+    ValTag _anf100080 = sn.tag;
+    ValTag match_scrut = _anf100080;
+    switch (match_scrut.tag) {
+        case ValTag_VlNeu: {
+            is_neu = true;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    bool _anf100093 = (!(is_neu));
+    if (_anf100093) {
+        (void)env;
+        (void)ind;
+        (void)cls;
+        return sv;
+    } else {
+    }
+    uint32_t _anf100105 = sn.a;
+    bool _anf100107 = (_anf100105 == 1u);
+    if (_anf100107) {
+        uint32_t _anf100121 = sn.b;
+        uint32_t ci = ind_ctor_index(c, ind, _anf100121);
+        uint32_t _anf100128 = none_id();
+        bool _anf100129 = (ci != _anf100128);
+        if (_anf100129) {
+            IndDef idf = DynBuf_IndDef_get(&c->inds, ind);
+            uint32_t _anf100156 = idf.cstart;
+            uint32_t _anf100158 = (uint32_t)(_anf100156 + ci);
+            IndCtor ct = DynBuf_IndCtor_get(&c->ind_ctors, _anf100158);
+            uint32_t np = idf.nparams;
+            uint32_t _anf100175 = sn.d;
+            uint32_t _anf100181 = ct.nfields;
+            uint32_t _anf100182 = (uint32_t)(np + _anf100181);
+            bool _anf100183 = (_anf100175 == _anf100182);
+            if (_anf100183) {
+                DynBuf_uint32_t args = DynBuf_uint32_t_new(8u);
+                uint32_t _anf100205 = sn.c;
+                uint32_t _anf100209 = sn.d;
+                bool all_app = core_spine_args(c, _anf100205, _anf100209, &args);
+                if (all_app) {
+                    uint32_t e2 = env;
+                    uint32_t k = np;
+                    while (true) {
+                        uint32_t _anf100233 = (&args)->len;
+                        bool _anf100234 = (k < _anf100233);
+                        if (_anf100234) {
+                        } else {
+                            break;
+                        }
+                        uint32_t _anf100245 = DynBuf_uint32_t_get(&args, k);
+                        uint32_t _anf100246 = u32list_push(c, e2, _anf100245);
+                        e2 = _anf100246;
+                        uint32_t _anf100253 = (uint32_t)(k + 1u);
+                        k = _anf100253;
+                    }
+                    free(args.data);
+                    uint32_t cl = cls;
+                    while (true) {
+                        uint32_t _anf100268 = none_id();
+                        bool _anf100269 = (cl != _anf100268);
+                        if (_anf100269) {
+                        } else {
+                            break;
+                        }
+                        TermNode cn = DynBuf_TermNode_get(&c->terms, cl);
+                        uint32_t _anf100287 = cn.a;
+                        bool _anf100289 = (_anf100287 == ci);
+                        if (_anf100289) {
+                            uint32_t _anf100300 = cn.c;
+                            uint32_t _anf100301 = core_eval(c, e2, _anf100300);
+                            return _anf100301;
+                        } else {
+                        }
+                        uint32_t _anf100310 = cn.d;
+                        cl = _anf100310;
+                    }
+                    return sv;
+                } else {
+                }
+                free(args.data);
+            } else {
+            }
+        } else {
+        }
+    } else {
+    }
+    uint32_t _anf100342 = sn.c;
+    uint32_t sp2 = mk_elim(c, (ElimKind){ .tag = ElimKind_EkIndCase }, env, cls, ind, _anf100342);
+    uint32_t _anf100354 = sn.a;
+    uint32_t _anf100358 = sn.b;
+    uint32_t _anf100364 = sn.d;
+    uint32_t _anf100366 = (uint32_t)(_anf100364 + 1u);
+    uint32_t _anf100367 = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, _anf100354, _anf100358, sp2, _anf100366);
+    return _anf100367;
+}
+
+uint32_t core_quote_clauses(Comp* restrict c, uint32_t d, uint32_t env, uint32_t cl) {
+    uint32_t _anf100399 = none_id();
+    bool _anf100400 = (cl == _anf100399);
+    if (_anf100400) {
+        (void)c;
+        (void)d;
+        (void)env;
+        return cl;
+    } else {
+    }
+    TermNode cn = DynBuf_TermNode_get(&c->terms, cl);
+    uint32_t _anf100432 = cn.d;
+    uint32_t rest = core_quote_clauses(c, d, env, _anf100432);
+    uint32_t nf = cn.b;
+    uint32_t e2 = env;
+    uint32_t k = 0u;
+    while (true) {
+        bool _anf100458 = (k < nf);
+        if (_anf100458) {
+        } else {
+            break;
+        }
+        uint32_t _anf100473 = (uint32_t)(d + k);
+        uint32_t _anf100474 = vl_var(c, _anf100473);
+        uint32_t _anf100475 = u32list_push(c, e2, _anf100474);
+        e2 = _anf100475;
+        uint32_t _anf100482 = (uint32_t)(k + 1u);
+        k = _anf100482;
+    }
+    uint32_t _anf100497 = cn.c;
+    uint32_t bv = core_eval(c, e2, _anf100497);
+    uint32_t _anf100511 = (uint32_t)(d + nf);
+    uint32_t qb = core_quote(c, _anf100511, bv);
+    uint32_t _anf100524 = cn.a;
+    uint32_t _anf100528 = mk_term(c, (TermTag){ .tag = TermTag_TmIndClause }, _anf100524, nf, qb, rest);
+    return _anf100528;
+}
+
+bool core_conv_clauses(Comp* restrict c, uint32_t d, uint32_t env1, uint32_t cl1, uint32_t env2, uint32_t cl2) {
+    uint32_t p = cl1;
+    uint32_t q = cl2;
+    while (true) {
+        uint32_t _anf100579 = none_id();
+        bool _anf100580 = (p != _anf100579);
+        uint32_t _anf100584 = none_id();
+        bool _anf100585 = (q != _anf100584);
+        bool _anf100586 = (_anf100580 && _anf100585);
+        if (_anf100586) {
+        } else {
+            break;
+        }
+        TermNode pn = DynBuf_TermNode_get(&c->terms, p);
+        TermNode qn = DynBuf_TermNode_get(&c->terms, q);
+        uint32_t _anf100617 = pn.a;
+        uint32_t _anf100621 = qn.a;
+        bool _anf100622 = (_anf100617 != _anf100621);
+        uint32_t _anf100627 = pn.b;
+        uint32_t _anf100631 = qn.b;
+        bool _anf100632 = (_anf100627 != _anf100631);
+        bool _anf100633 = (_anf100622 || _anf100632);
+        if (_anf100633) {
+            (void)d;
+            (void)env1;
+            (void)env2;
+            return false;
+        } else {
+        }
+        uint32_t nf = pn.b;
+        uint32_t e1 = env1;
+        uint32_t e2 = env2;
+        uint32_t k = 0u;
+        while (true) {
+            bool _anf100668 = (k < nf);
+            if (_anf100668) {
+            } else {
+                break;
+            }
+            uint32_t _anf100680 = (uint32_t)(d + k);
+            uint32_t x = vl_var(c, _anf100680);
+            uint32_t _anf100691 = u32list_push(c, e1, x);
+            e1 = _anf100691;
+            uint32_t _anf100701 = u32list_push(c, e2, x);
+            e2 = _anf100701;
+            uint32_t _anf100708 = (uint32_t)(k + 1u);
+            k = _anf100708;
+        }
+        uint32_t _anf100723 = pn.c;
+        uint32_t b1 = core_eval(c, e1, _anf100723);
+        uint32_t _anf100738 = qn.c;
+        uint32_t b2 = core_eval(c, e2, _anf100738);
+        uint32_t _anf100750 = (uint32_t)(d + nf);
+        bool _anf100753 = core_conv(c, _anf100750, b1, b2);
+        bool _anf100754 = (!(_anf100753));
+        if (_anf100754) {
+            return false;
+        } else {
+        }
+        uint32_t _anf100766 = pn.d;
+        p = _anf100766;
+        uint32_t _anf100773 = qn.d;
+        q = _anf100773;
+    }
+    uint32_t _anf100781 = none_id();
+    bool _anf100782 = (p == _anf100781);
+    uint32_t _anf100786 = none_id();
+    bool _anf100787 = (q == _anf100786);
+    bool _anf100788 = (_anf100782 && _anf100787);
+    return _anf100788;
+}
+
+uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id0) {
+    uint32_t val_id = core_force(c, val_id0);
     ValNode vn = DynBuf_ValNode_get(&c->vals, val_id);
     ValTag tag = vn.tag;
     uint32_t a = vn.a;
@@ -6003,8 +6964,14 @@ uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id) {
                 uint32_t tv = mk_term(c, (TermTag){ .tag = TermTag_TmVar }, idx, 0u, 0u, 0u);
                 t = tv;
             } else {
-                uint32_t tg = mk_term(c, (TermTag){ .tag = TermTag_TmGlobal }, b, 0u, 0u, 0u);
-                t = tg;
+                bool _anf100943 = (a == 2u);
+                if (_anf100943) {
+                    uint32_t _anf100956 = mk_term(c, (TermTag){ .tag = TermTag_TmMeta }, b, 0u, 0u, 0u);
+                    t = _anf100956;
+                } else {
+                    uint32_t tg = mk_term(c, (TermTag){ .tag = TermTag_TmGlobal }, b, 0u, 0u, 0u);
+                    t = tg;
+                }
             }
             bool has_sp = (dd > 0u);
             if (has_sp) {
@@ -6059,7 +7026,7 @@ uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id) {
                             t = nt_1;
                             break;
                         }
-                        case ElimKind_EkVecCase: default: {
+                        case ElimKind_EkVecCase: {
                             uint32_t nv = core_eval(c, ea, eb);
                             uint32_t qn = core_quote(c, d, nv);
                             uint32_t v0 = vl_var(c, d);
@@ -6077,6 +7044,12 @@ uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id) {
                             t = nt_2;
                             break;
                         }
+                        case ElimKind_EkIndCase: default: {
+                            uint32_t qcl = core_quote_clauses(c, d, ea, eb);
+                            uint32_t _anf101498 = mk_term(c, (TermTag){ .tag = TermTag_TmIndCase }, t, ec, qcl, 0u);
+                            t = _anf101498;
+                            break;
+                        }
                     }
                 }
                 free(sp_ids.data);
@@ -6085,8 +7058,13 @@ uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id) {
             return t;
         }
         case ValTag_VlType: {
-            uint32_t t_1 = mk_term(c, (TermTag){ .tag = TermTag_TmType }, 0u, 0u, 0u, 0u);
-            return t_1;
+            uint32_t _anf101525 = mk_term(c, (TermTag){ .tag = TermTag_TmType }, a, b, 0u, 0u);
+            return _anf101525;
+        }
+        case ValTag_VlPrf: {
+            uint32_t _anf101541 = core_quote(c, d, a);
+            uint32_t _anf101545 = mk_term(c, (TermTag){ .tag = TermTag_TmPrf }, _anf101541, 0u, 0u, 0u);
+            return _anf101545;
         }
         case ValTag_VlPi: {
             uint32_t qa_1 = core_quote(c, d, cc);
@@ -6094,151 +7072,151 @@ uint32_t core_quote(Comp* restrict c, uint32_t d, uint32_t val_id) {
             uint32_t bv = core_apply_clos1(c, dd, vd_1);
             uint32_t d1_3 = (uint32_t)(d + 1u);
             uint32_t qb = core_quote(c, d1_3, bv);
-            uint32_t t_2 = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, a, b, qa_1, qb);
-            return t_2;
+            uint32_t t_1 = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, a, b, qa_1, qb);
+            return t_1;
         }
         case ValTag_VlLam: {
             uint32_t vd_2 = vl_var(c, d);
             uint32_t bv_1 = core_apply1(c, b, cc, vd_2);
             uint32_t d1_4 = (uint32_t)(d + 1u);
             uint32_t qb_1 = core_quote(c, d1_4, bv_1);
-            uint32_t t_3 = mk_term(c, (TermTag){ .tag = TermTag_TmLam }, a, qb_1, 0u, 0u);
-            return t_3;
+            uint32_t t_2 = mk_term(c, (TermTag){ .tag = TermTag_TmLam }, a, qb_1, 0u, 0u);
+            return t_2;
         }
         case ValTag_VlNat: {
-            uint32_t t_4 = mk_term(c, (TermTag){ .tag = TermTag_TmNat }, 0u, 0u, 0u, 0u);
-            return t_4;
+            uint32_t t_3 = mk_term(c, (TermTag){ .tag = TermTag_TmNat }, 0u, 0u, 0u, 0u);
+            return t_3;
         }
         case ValTag_VlZero: {
-            uint32_t t_5 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
-            return t_5;
+            uint32_t t_4 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
+            return t_4;
         }
         case ValTag_VlNatLit: {
-            uint32_t _anf92289 = mk_term(c, (TermTag){ .tag = TermTag_TmNatLit }, a, b, 0u, 0u);
-            return _anf92289;
+            uint32_t _anf101740 = mk_term(c, (TermTag){ .tag = TermTag_TmNatLit }, a, b, 0u, 0u);
+            return _anf101740;
         }
         case ValTag_VlSucc: {
             uint32_t qn_1 = core_quote(c, d, a);
-            uint32_t t_6 = mk_term(c, (TermTag){ .tag = TermTag_TmSucc }, qn_1, 0u, 0u, 0u);
-            return t_6;
+            uint32_t t_5 = mk_term(c, (TermTag){ .tag = TermTag_TmSucc }, qn_1, 0u, 0u, 0u);
+            return t_5;
         }
         case ValTag_VlU32: {
-            uint32_t t_7 = mk_term(c, (TermTag){ .tag = TermTag_TmU32 }, 0u, 0u, 0u, 0u);
-            return t_7;
+            uint32_t t_6 = mk_term(c, (TermTag){ .tag = TermTag_TmU32 }, 0u, 0u, 0u, 0u);
+            return t_6;
         }
         case ValTag_VlU8: {
-            uint32_t t_8 = mk_term(c, (TermTag){ .tag = TermTag_TmU8 }, 0u, 0u, 0u, 0u);
-            return t_8;
+            uint32_t t_7 = mk_term(c, (TermTag){ .tag = TermTag_TmU8 }, 0u, 0u, 0u, 0u);
+            return t_7;
         }
         case ValTag_VlBool: {
-            uint32_t t_9 = mk_term(c, (TermTag){ .tag = TermTag_TmBool }, 0u, 0u, 0u, 0u);
-            return t_9;
+            uint32_t t_8 = mk_term(c, (TermTag){ .tag = TermTag_TmBool }, 0u, 0u, 0u, 0u);
+            return t_8;
         }
         case ValTag_VlUnit: {
-            uint32_t t_10 = mk_term(c, (TermTag){ .tag = TermTag_TmUnit }, 0u, 0u, 0u, 0u);
-            return t_10;
+            uint32_t t_9 = mk_term(c, (TermTag){ .tag = TermTag_TmUnit }, 0u, 0u, 0u, 0u);
+            return t_9;
         }
         case ValTag_VlStr: {
-            uint32_t t_11 = mk_term(c, (TermTag){ .tag = TermTag_TmStr }, 0u, 0u, 0u, 0u);
-            return t_11;
+            uint32_t t_10 = mk_term(c, (TermTag){ .tag = TermTag_TmStr }, 0u, 0u, 0u, 0u);
+            return t_10;
         }
         case ValTag_VlFile: {
-            uint32_t t_12 = mk_term(c, (TermTag){ .tag = TermTag_TmFile }, 0u, 0u, 0u, 0u);
-            return t_12;
+            uint32_t t_11 = mk_term(c, (TermTag){ .tag = TermTag_TmFile }, 0u, 0u, 0u, 0u);
+            return t_11;
         }
         case ValTag_VlSocket: {
-            uint32_t t_13 = mk_term(c, (TermTag){ .tag = TermTag_TmSocket }, 0u, 0u, 0u, 0u);
-            return t_13;
+            uint32_t t_12 = mk_term(c, (TermTag){ .tag = TermTag_TmSocket }, 0u, 0u, 0u, 0u);
+            return t_12;
         }
         case ValTag_VlDynBuf: {
             uint32_t qa_2 = core_quote(c, d, a);
-            uint32_t t_14 = mk_term(c, (TermTag){ .tag = TermTag_TmDynBuf }, qa_2, 0u, 0u, 0u);
-            return t_14;
+            uint32_t t_13 = mk_term(c, (TermTag){ .tag = TermTag_TmDynBuf }, qa_2, 0u, 0u, 0u);
+            return t_13;
         }
         case ValTag_VlInt: {
-            uint32_t t_15 = mk_term(c, (TermTag){ .tag = TermTag_TmInt }, a, 0u, 0u, 0u);
-            return t_15;
+            uint32_t t_14 = mk_term(c, (TermTag){ .tag = TermTag_TmInt }, a, 0u, 0u, 0u);
+            return t_14;
         }
         case ValTag_VlLit: {
-            uint32_t t_16 = mk_term(c, (TermTag){ .tag = TermTag_TmLit }, a, b, cc, 0u);
-            return t_16;
+            uint32_t t_15 = mk_term(c, (TermTag){ .tag = TermTag_TmLit }, a, b, cc, 0u);
+            return t_15;
         }
         case ValTag_VlBoolLit: {
-            uint32_t t_17 = mk_term(c, (TermTag){ .tag = TermTag_TmBoolLit }, a, 0u, 0u, 0u);
-            return t_17;
+            uint32_t t_16 = mk_term(c, (TermTag){ .tag = TermTag_TmBoolLit }, a, 0u, 0u, 0u);
+            return t_16;
         }
         case ValTag_VlStrLit: {
-            uint32_t t_18 = mk_term(c, (TermTag){ .tag = TermTag_TmStrLit }, a, 0u, 0u, 0u);
-            return t_18;
+            uint32_t t_17 = mk_term(c, (TermTag){ .tag = TermTag_TmStrLit }, a, 0u, 0u, 0u);
+            return t_17;
         }
         case ValTag_VlTT: {
-            uint32_t t_19 = mk_term(c, (TermTag){ .tag = TermTag_TmTT }, 0u, 0u, 0u, 0u);
-            return t_19;
+            uint32_t t_18 = mk_term(c, (TermTag){ .tag = TermTag_TmTT }, 0u, 0u, 0u, 0u);
+            return t_18;
         }
         case ValTag_VlEq: {
             uint32_t qa_3 = core_quote(c, d, a);
             uint32_t qx = core_quote(c, d, b);
             uint32_t qy = core_quote(c, d, cc);
-            uint32_t t_20 = mk_term(c, (TermTag){ .tag = TermTag_TmEq }, qa_3, qx, qy, 0u);
-            return t_20;
+            uint32_t t_19 = mk_term(c, (TermTag){ .tag = TermTag_TmEq }, qa_3, qx, qy, 0u);
+            return t_19;
         }
         case ValTag_VlRefl: {
-            uint32_t t_21 = mk_term(c, (TermTag){ .tag = TermTag_TmRefl }, 0u, 0u, 0u, 0u);
-            return t_21;
+            uint32_t t_20 = mk_term(c, (TermTag){ .tag = TermTag_TmRefl }, 0u, 0u, 0u, 0u);
+            return t_20;
         }
         case ValTag_VlVec: {
             uint32_t qn_2 = core_quote(c, d, a);
             uint32_t qa_4 = core_quote(c, d, b);
-            uint32_t t_22 = mk_term(c, (TermTag){ .tag = TermTag_TmVec }, qn_2, qa_4, 0u, 0u);
-            return t_22;
+            uint32_t t_21 = mk_term(c, (TermTag){ .tag = TermTag_TmVec }, qn_2, qa_4, 0u, 0u);
+            return t_21;
         }
         case ValTag_VlNil: {
-            uint32_t t_23 = mk_term(c, (TermTag){ .tag = TermTag_TmNil }, 0u, 0u, 0u, 0u);
-            return t_23;
+            uint32_t t_22 = mk_term(c, (TermTag){ .tag = TermTag_TmNil }, 0u, 0u, 0u, 0u);
+            return t_22;
         }
         case ValTag_VlCons: {
             uint32_t qk_1 = core_quote(c, d, a);
             uint32_t qh = core_quote(c, d, b);
             uint32_t qt = core_quote(c, d, cc);
-            uint32_t t_24 = mk_term(c, (TermTag){ .tag = TermTag_TmCons }, qk_1, qh, qt, 0u);
-            return t_24;
+            uint32_t t_23 = mk_term(c, (TermTag){ .tag = TermTag_TmCons }, qk_1, qh, qt, 0u);
+            return t_23;
         }
         case ValTag_VlFin: {
             uint32_t qn_3 = core_quote(c, d, a);
-            uint32_t t_25 = mk_term(c, (TermTag){ .tag = TermTag_TmFin }, qn_3, 0u, 0u, 0u);
-            return t_25;
+            uint32_t t_24 = mk_term(c, (TermTag){ .tag = TermTag_TmFin }, qn_3, 0u, 0u, 0u);
+            return t_24;
         }
         case ValTag_VlArray: {
             uint32_t qn_4 = core_quote(c, d, a);
             uint32_t qa_5 = core_quote(c, d, b);
-            uint32_t t_26 = mk_term(c, (TermTag){ .tag = TermTag_TmArray }, qn_4, qa_5, 0u, 0u);
-            return t_26;
+            uint32_t t_25 = mk_term(c, (TermTag){ .tag = TermTag_TmArray }, qn_4, qa_5, 0u, 0u);
+            return t_25;
         }
         case ValTag_VlStruct: {
-            uint32_t t_27 = mk_term(c, (TermTag){ .tag = TermTag_TmStruct }, a, 0u, 0u, 0u);
-            return t_27;
+            uint32_t t_26 = mk_term(c, (TermTag){ .tag = TermTag_TmStruct }, a, 0u, 0u, 0u);
+            return t_26;
         }
         case ValTag_VlEnum: {
-            uint32_t t_28 = mk_term(c, (TermTag){ .tag = TermTag_TmEnum }, a, 0u, 0u, 0u);
-            return t_28;
+            uint32_t t_27 = mk_term(c, (TermTag){ .tag = TermTag_TmEnum }, a, 0u, 0u, 0u);
+            return t_27;
         }
         case ValTag_VlEqOp: {
             uint32_t q1 = core_quote(c, d, b);
             bool is_tr = (a == 1u);
             if (is_tr) {
                 uint32_t q2 = core_quote(c, d, cc);
-                uint32_t t_29 = mk_term(c, (TermTag){ .tag = TermTag_TmEqOp }, a, q1, q2, 0u);
-                return t_29;
+                uint32_t t_28 = mk_term(c, (TermTag){ .tag = TermTag_TmEqOp }, a, q1, q2, 0u);
+                return t_28;
             } else {
-                uint32_t t_30 = mk_term(c, (TermTag){ .tag = TermTag_TmEqOp }, a, q1, 0u, 0u);
-                return t_30;
+                uint32_t t_29 = mk_term(c, (TermTag){ .tag = TermTag_TmEqOp }, a, q1, 0u, 0u);
+                return t_29;
             }
         }
         case ValTag_VlSubst: default: {
             uint32_t qp = core_quote(c, d, a);
             uint32_t qe = core_quote(c, d, b);
-            uint32_t t_31 = mk_term(c, (TermTag){ .tag = TermTag_TmSubst }, qp, qe, 0u, 0u);
-            return t_31;
+            uint32_t t_30 = mk_term(c, (TermTag){ .tag = TermTag_TmSubst }, qp, qe, 0u, 0u);
+            return t_30;
         }
     }
 }
@@ -6304,9 +7282,26 @@ bool core_conv_elim(Comp* restrict c, uint32_t d, uint32_t e1, uint32_t e2) {
                 }
             }
         }
-        case ElimKind_EkVecCase: default: {
+        case ElimKind_EkIndCase: {
             ElimKind match_scrut_3 = k2;
             switch (match_scrut_3.tag) {
+                case ElimKind_EkIndCase: {
+                    bool _anf102793 = (c1 != c2);
+                    if (_anf102793) {
+                        return false;
+                    } else {
+                    }
+                    bool _anf102810 = core_conv_clauses(c, d, a1, b1, a2, b2);
+                    return _anf102810;
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case ElimKind_EkVecCase: default: {
+            ElimKind match_scrut_4 = k2;
+            switch (match_scrut_4.tag) {
                 case ElimKind_EkVecCase: {
                     uint32_t nv1 = core_eval(c, a1, b1);
                     uint32_t nv2 = core_eval(c, a2, b2);
@@ -6341,12 +7336,52 @@ bool core_conv_elim(Comp* restrict c, uint32_t d, uint32_t e1, uint32_t e2) {
     }
 }
 
-bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb) {
-    bool same = (va == vb);
+bool core_conv(Comp* restrict c, uint32_t d, uint32_t va0, uint32_t vb0) {
+    bool same = (va0 == vb0);
     if (same) {
         (void)c;
         (void)d;
         return true;
+    } else {
+    }
+    uint32_t va = core_force(c, va0);
+    uint32_t vb = core_force(c, vb0);
+    bool _anf103131 = (va == vb);
+    if (_anf103131) {
+        (void)d;
+        return true;
+    } else {
+    }
+    uint32_t sa = core_try_solve(c, d, va, vb);
+    bool _anf103155 = (sa == 1u);
+    if (_anf103155) {
+        return true;
+    } else {
+    }
+    uint32_t sb = 0u;
+    bool _anf103171 = (sa == 0u);
+    if (_anf103171) {
+        uint32_t _anf103182 = core_try_solve(c, d, vb, va);
+        sb = _anf103182;
+    } else {
+    }
+    bool _anf103190 = (sb == 1u);
+    if (_anf103190) {
+        return true;
+    } else {
+    }
+    bool _anf103204 = core_is_prf(c, va);
+    bool _anf103210 = core_is_prf(c, vb);
+    bool _anf103211 = (_anf103204 || _anf103210);
+    if (_anf103211) {
+        return true;
+    } else {
+    }
+    bool _anf103223 = (sa == 2u);
+    bool _anf103227 = (sb == 2u);
+    bool _anf103228 = (_anf103223 || _anf103227);
+    if (_anf103228) {
+        return false;
     } else {
     }
     ValNode na = DynBuf_ValNode_get(&c->vals, va);
@@ -6383,37 +7418,36 @@ bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb) {
             break;
         }
     }
-    bool _anf93769 = (a_lit && b_lit);
-    if (_anf93769) {
-        bool _anf93776 = (aa == ab);
-        bool _anf93780 = (ba == bb);
-        bool _anf93781 = (_anf93776 && _anf93780);
-        (void)d;
+    bool _anf103385 = (a_lit && b_lit);
+    if (_anf103385) {
+        bool _anf103392 = (aa == ab);
+        bool _anf103396 = (ba == bb);
+        bool _anf103397 = (_anf103392 && _anf103396);
         (void)ca;
         (void)da;
         (void)cb;
         (void)db;
-        return _anf93781;
+        return _anf103397;
     } else {
     }
     if (a_lit) {
-        uint32_t _anf93799 = core_nat_view(c, va);
-        bool _anf93801 = core_conv(c, d, _anf93799, vb);
+        uint32_t _anf103415 = core_nat_view(c, va);
+        bool _anf103417 = core_conv(c, d, _anf103415, vb);
         (void)ca;
         (void)da;
         (void)cb;
         (void)db;
-        return _anf93801;
+        return _anf103417;
     } else {
     }
     if (b_lit) {
-        uint32_t _anf93820 = core_nat_view(c, vb);
-        bool _anf93821 = core_conv(c, d, va, _anf93820);
+        uint32_t _anf103436 = core_nat_view(c, vb);
+        bool _anf103437 = core_conv(c, d, va, _anf103436);
         (void)ca;
         (void)da;
         (void)cb;
         (void)db;
-        return _anf93821;
+        return _anf103437;
     } else {
     }
     ValTag match_scrut_2 = ta;
@@ -6513,7 +7547,9 @@ bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb) {
                         return false;
                     } else {
                     }
-                    bool is_v = (aa == 0u);
+                    bool _anf103844 = (aa == 0u);
+                    bool _anf103848 = (aa == 2u);
+                    bool is_v = (_anf103844 || _anf103848);
                     if (is_v) {
                         bool lneq = (ba != bb);
                         if (lneq) {
@@ -6575,12 +7611,12 @@ bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb) {
             ValTag match_scrut_9 = tb;
             switch (match_scrut_9.tag) {
                 case ValTag_VlLit: {
-                    bool _anf94463 = (aa == ab);
-                    bool _anf94468 = (ba == bb);
-                    bool _anf94472 = (ca == cb);
-                    bool _anf94473 = (_anf94468 && _anf94472);
-                    bool _anf94474 = (_anf94463 && _anf94473);
-                    return _anf94474;
+                    bool _anf104085 = (aa == ab);
+                    bool _anf104090 = (ba == bb);
+                    bool _anf104094 = (ca == cb);
+                    bool _anf104095 = (_anf104090 && _anf104094);
+                    bool _anf104096 = (_anf104085 && _anf104095);
+                    return _anf104096;
                 }
                 default: {
                     return false;
@@ -6794,12 +7830,18 @@ bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb) {
             ValTag match_scrut_22 = tb;
             switch (match_scrut_22.tag) {
                 case ValTag_VlType: {
-                    return true;
+                    bool _anf104738 = (aa == ab);
+                    bool _anf104742 = (ba == bb);
+                    bool _anf104743 = (_anf104738 && _anf104742);
+                    return _anf104743;
                 }
                 default: {
                     return false;
                 }
             }
+        }
+        case ValTag_VlPrf: {
+            return true;
         }
         case ValTag_VlNat: {
             ValTag match_scrut_23 = tb;
@@ -6849,8 +7891,8 @@ bool core_conv(Comp* restrict c, uint32_t d, uint32_t va, uint32_t vb) {
             ValTag match_scrut_27 = tb;
             switch (match_scrut_27.tag) {
                 case ValTag_VlInt: {
-                    bool _anf95190 = (aa == ab);
-                    return _anf95190;
+                    bool _anf104826 = (aa == ab);
+                    return _anf104826;
                 }
                 default: {
                     return false;
@@ -6966,23 +8008,23 @@ uint32_t core_nat_value(const Comp* restrict c, uint32_t val_id) {
                 return k;
             }
             case ValTag_VlNatLit: {
-                uint32_t _anf95398 = vn.a;
-                uint32_t _anf95402 = vn.b;
-                uint64_t n = nat_lit_u64(_anf95398, _anf95402);
-                uint64_t _anf95413 = (uint64_t)(k);
-                uint64_t tot = (uint64_t)(_anf95413 + n);
-                uint64_t _anf95423 = (uint64_t)(k);
-                bool _anf95425 = ((uint64_t)((_anf95423) + (n)) < (_anf95423));
-                bool _anf95430 = ((uint64_t)(tot) <= UINT64_C(4294967295));
-                bool _anf95431 = (!(_anf95430));
-                bool _anf95432 = (_anf95425 || _anf95431);
-                if (_anf95432) {
-                    uint32_t _anf95436 = none_id();
-                    return _anf95436;
+                uint32_t _anf105034 = vn.a;
+                uint32_t _anf105038 = vn.b;
+                uint64_t n = nat_lit_u64(_anf105034, _anf105038);
+                uint64_t _anf105049 = (uint64_t)(k);
+                uint64_t tot = (uint64_t)(_anf105049 + n);
+                uint64_t _anf105059 = (uint64_t)(k);
+                bool _anf105061 = ((uint64_t)((_anf105059) + (n)) < (_anf105059));
+                bool _anf105066 = ((uint64_t)(tot) <= UINT64_C(4294967295));
+                bool _anf105067 = (!(_anf105066));
+                bool _anf105068 = (_anf105061 || _anf105067);
+                if (_anf105068) {
+                    uint32_t _anf105072 = none_id();
+                    return _anf105072;
                 } else {
                 }
-                uint32_t _anf95444 = (uint32_t)(tot);
-                return _anf95444;
+                uint32_t _anf105080 = (uint32_t)(tot);
+                return _anf105080;
             }
             case ValTag_VlSucc: {
                 uint32_t inner = vn.a;
@@ -7001,36 +8043,36 @@ uint32_t core_nat_value(const Comp* restrict c, uint32_t val_id) {
 }
 
 uint32_t core_nat_term(Comp* restrict c, uint32_t n) {
-    bool _anf95514 = (n == 0u);
-    if (_anf95514) {
-        uint32_t _anf95526 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
-        return _anf95526;
+    bool _anf105150 = (n == 0u);
+    if (_anf105150) {
+        uint32_t _anf105162 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
+        return _anf105162;
     } else {
     }
-    uint32_t _anf95540 = mk_term(c, (TermTag){ .tag = TermTag_TmNatLit }, n, 0u, 0u, 0u);
-    return _anf95540;
+    uint32_t _anf105176 = mk_term(c, (TermTag){ .tag = TermTag_TmNatLit }, n, 0u, 0u, 0u);
+    return _anf105176;
 }
 
 uint32_t core_nat_lit(Comp* restrict c, uint64_t n) {
-    bool _anf95564 = (n == UINT64_C(0));
-    if (_anf95564) {
-        uint32_t _anf95576 = mk_val(c, (ValTag){ .tag = ValTag_VlZero }, 0u, 0u, 0u, 0u);
-        return _anf95576;
+    bool _anf105200 = (n == UINT64_C(0));
+    if (_anf105200) {
+        uint32_t _anf105212 = mk_val(c, (ValTag){ .tag = ValTag_VlZero }, 0u, 0u, 0u, 0u);
+        return _anf105212;
     } else {
     }
     uint32_t lo = (uint32_t)(n);
-    uint64_t _anf95598 = (uint64_t)(n >> UINT64_C(32));
-    uint32_t hi = (uint32_t)(_anf95598);
-    uint32_t _anf95611 = mk_val(c, (ValTag){ .tag = ValTag_VlNatLit }, lo, hi, 0u, 0u);
-    return _anf95611;
+    uint64_t _anf105234 = (uint64_t)(n >> UINT64_C(32));
+    uint32_t hi = (uint32_t)(_anf105234);
+    uint32_t _anf105247 = mk_val(c, (ValTag){ .tag = ValTag_VlNatLit }, lo, hi, 0u, 0u);
+    return _anf105247;
 }
 
 uint64_t nat_lit_u64(uint32_t lo, uint32_t hi) {
-    uint64_t _anf95637 = (uint64_t)(hi);
-    uint64_t _anf95639 = (uint64_t)(_anf95637 << UINT64_C(32));
-    uint64_t _anf95643 = (uint64_t)(lo);
-    uint64_t _anf95644 = (uint64_t)(_anf95639 | _anf95643);
-    return _anf95644;
+    uint64_t _anf105273 = (uint64_t)(hi);
+    uint64_t _anf105275 = (uint64_t)(_anf105273 << UINT64_C(32));
+    uint64_t _anf105279 = (uint64_t)(lo);
+    uint64_t _anf105280 = (uint64_t)(_anf105275 | _anf105279);
+    return _anf105280;
 }
 
 uint64_t nat_lit_none(void) {
@@ -7038,37 +8080,37 @@ uint64_t nat_lit_none(void) {
 }
 
 uint32_t core_nat_term64(Comp* restrict c, uint32_t lo, uint32_t hi) {
-    bool _anf95686 = (lo == 0u);
-    bool _anf95690 = (hi == 0u);
-    bool _anf95691 = (_anf95686 && _anf95690);
-    if (_anf95691) {
-        uint32_t _anf95703 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
-        return _anf95703;
+    bool _anf105322 = (lo == 0u);
+    bool _anf105326 = (hi == 0u);
+    bool _anf105327 = (_anf105322 && _anf105326);
+    if (_anf105327) {
+        uint32_t _anf105339 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
+        return _anf105339;
     } else {
     }
-    uint32_t _anf95717 = mk_term(c, (TermTag){ .tag = TermTag_TmNatLit }, lo, hi, 0u, 0u);
-    return _anf95717;
+    uint32_t _anf105353 = mk_term(c, (TermTag){ .tag = TermTag_TmNatLit }, lo, hi, 0u, 0u);
+    return _anf105353;
 }
 
 uint32_t core_succ(Comp* restrict c, uint32_t nv) {
     ValNode nd = DynBuf_ValNode_get(&c->vals, nv);
-    ValTag _anf95753 = nd.tag;
-    ValTag match_scrut = _anf95753;
+    ValTag _anf105389 = nd.tag;
+    ValTag match_scrut = _anf105389;
     switch (match_scrut.tag) {
         case ValTag_VlZero: {
-            uint32_t _anf95761 = core_nat_lit(c, UINT64_C(1));
-            return _anf95761;
+            uint32_t _anf105397 = core_nat_lit(c, UINT64_C(1));
+            return _anf105397;
         }
         case ValTag_VlNatLit: {
-            uint32_t _anf95773 = nd.a;
-            uint32_t _anf95777 = nd.b;
-            uint64_t n = nat_lit_u64(_anf95773, _anf95777);
+            uint32_t _anf105409 = nd.a;
+            uint32_t _anf105413 = nd.b;
+            uint64_t n = nat_lit_u64(_anf105409, _anf105413);
             uint64_t n1 = (uint64_t)(n + UINT64_C(1));
-            uint64_t _anf95793 = nat_lit_none();
-            bool _anf95794 = (n1 < _anf95793);
-            if (_anf95794) {
-                uint32_t _anf95802 = core_nat_lit(c, n1);
-                return _anf95802;
+            uint64_t _anf105429 = nat_lit_none();
+            bool _anf105430 = (n1 < _anf105429);
+            if (_anf105430) {
+                uint32_t _anf105438 = core_nat_lit(c, n1);
+                return _anf105438;
             } else {
             }
             break;
@@ -7077,23 +8119,24 @@ uint32_t core_succ(Comp* restrict c, uint32_t nv) {
             break;
         }
     }
-    uint32_t _anf95820 = mk_val(c, (ValTag){ .tag = ValTag_VlSucc }, nv, 0u, 0u, 0u);
-    return _anf95820;
+    uint32_t _anf105456 = mk_val(c, (ValTag){ .tag = ValTag_VlSucc }, nv, 0u, 0u, 0u);
+    return _anf105456;
 }
 
-uint32_t core_nat_view(Comp* restrict c, uint32_t v) {
+uint32_t core_nat_view(Comp* restrict c, uint32_t v0) {
+    uint32_t v = core_force(c, v0);
     ValNode nd = DynBuf_ValNode_get(&c->vals, v);
-    ValTag _anf95856 = nd.tag;
-    ValTag match_scrut = _anf95856;
+    ValTag _anf105503 = nd.tag;
+    ValTag match_scrut = _anf105503;
     switch (match_scrut.tag) {
         case ValTag_VlNatLit: {
-            uint32_t _anf95866 = nd.a;
-            uint32_t _anf95870 = nd.b;
-            uint64_t n = nat_lit_u64(_anf95866, _anf95870);
-            uint64_t _anf95884 = (uint64_t)(n - UINT64_C(1));
-            uint32_t p = core_nat_lit(c, _anf95884);
-            uint32_t _anf95897 = mk_val(c, (ValTag){ .tag = ValTag_VlSucc }, p, 0u, 0u, 0u);
-            return _anf95897;
+            uint32_t _anf105513 = nd.a;
+            uint32_t _anf105517 = nd.b;
+            uint64_t n = nat_lit_u64(_anf105513, _anf105517);
+            uint64_t _anf105531 = (uint64_t)(n - UINT64_C(1));
+            uint32_t p = core_nat_lit(c, _anf105531);
+            uint32_t _anf105544 = mk_val(c, (ValTag){ .tag = ValTag_VlSucc }, p, 0u, 0u, 0u);
+            return _anf105544;
         }
         default: {
             return v;
@@ -7106,35 +8149,35 @@ uint64_t core_nat_value64(const Comp* restrict c, uint32_t val_id) {
     uint64_t k = UINT64_C(0);
     while (true) {
         ValNode vn = DynBuf_ValNode_get(&c->vals, cur);
-        ValTag _anf95952 = vn.tag;
-        ValTag match_scrut = _anf95952;
+        ValTag _anf105599 = vn.tag;
+        ValTag match_scrut = _anf105599;
         switch (match_scrut.tag) {
             case ValTag_VlZero: {
                 return k;
             }
             case ValTag_VlNatLit: {
-                uint32_t _anf95967 = vn.a;
-                uint32_t _anf95971 = vn.b;
-                uint64_t n = nat_lit_u64(_anf95967, _anf95971);
-                bool _anf95978 = ((uint64_t)((k) + (n)) < (k));
-                if (_anf95978) {
-                    uint64_t _anf95982 = nat_lit_none();
-                    return _anf95982;
+                uint32_t _anf105614 = vn.a;
+                uint32_t _anf105618 = vn.b;
+                uint64_t n = nat_lit_u64(_anf105614, _anf105618);
+                bool _anf105625 = ((uint64_t)((k) + (n)) < (k));
+                if (_anf105625) {
+                    uint64_t _anf105629 = nat_lit_none();
+                    return _anf105629;
                 } else {
                 }
-                uint64_t _anf95990 = (uint64_t)(k + n);
-                return _anf95990;
+                uint64_t _anf105637 = (uint64_t)(k + n);
+                return _anf105637;
             }
             case ValTag_VlSucc: {
-                uint32_t _anf95999 = vn.a;
-                cur = _anf95999;
-                uint64_t _anf96006 = (uint64_t)(k + UINT64_C(1));
-                k = _anf96006;
+                uint32_t _anf105646 = vn.a;
+                cur = _anf105646;
+                uint64_t _anf105653 = (uint64_t)(k + UINT64_C(1));
+                k = _anf105653;
                 break;
             }
             default: {
-                uint64_t _anf96012 = nat_lit_none();
-                return _anf96012;
+                uint64_t _anf105659 = nat_lit_none();
+                return _anf105659;
             }
         }
     }
@@ -7145,8 +8188,8 @@ uint32_t core_eval_nat_prim(Comp* restrict c, uint32_t env, uint32_t f_tm, uint3
     uint32_t none = none_id();
     TermNode fnd = DynBuf_TermNode_get(&c->terms, f_tm);
     bool is_app = false;
-    TermTag _anf96074 = fnd.tag;
-    TermTag match_scrut = _anf96074;
+    TermTag _anf105721 = fnd.tag;
+    TermTag match_scrut = _anf105721;
     switch (match_scrut.tag) {
         case TermTag_TmApp: {
             is_app = true;
@@ -7156,8 +8199,8 @@ uint32_t core_eval_nat_prim(Comp* restrict c, uint32_t env, uint32_t f_tm, uint3
             break;
         }
     }
-    bool _anf96087 = (!(is_app));
-    if (_anf96087) {
+    bool _anf105734 = (!(is_app));
+    if (_anf105734) {
         (void)env;
         (void)y_tm;
         return none;
@@ -7166,8 +8209,8 @@ uint32_t core_eval_nat_prim(Comp* restrict c, uint32_t env, uint32_t f_tm, uint3
     uint32_t g_tm = fnd.a;
     TermNode gn = DynBuf_TermNode_get(&c->terms, g_tm);
     bool is_glob = false;
-    TermTag _anf96124 = gn.tag;
-    TermTag match_scrut_1 = _anf96124;
+    TermTag _anf105771 = gn.tag;
+    TermTag match_scrut_1 = _anf105771;
     switch (match_scrut_1.tag) {
         case TermTag_TmGlobal: {
             is_glob = true;
@@ -7177,8 +8220,8 @@ uint32_t core_eval_nat_prim(Comp* restrict c, uint32_t env, uint32_t f_tm, uint3
             break;
         }
     }
-    bool _anf96137 = (!(is_glob));
-    if (_anf96137) {
+    bool _anf105784 = (!(is_glob));
+    if (_anf105784) {
         (void)env;
         (void)y_tm;
         return none;
@@ -7187,55 +8230,55 @@ uint32_t core_eval_nat_prim(Comp* restrict c, uint32_t env, uint32_t f_tm, uint3
     uint32_t gname = gn.a;
     bool is_add = span_eq_str(c, gname, (KnStr){(const uint8_t*)"add", 3u});
     bool is_ltb = span_eq_str(c, gname, (KnStr){(const uint8_t*)"ltb", 3u});
-    bool _anf96182 = (is_add || is_ltb);
-    bool _anf96183 = (!(_anf96182));
-    if (_anf96183) {
+    bool _anf105829 = (is_add || is_ltb);
+    bool _anf105830 = (!(_anf105829));
+    if (_anf105830) {
         (void)env;
         (void)y_tm;
         return none;
     } else {
     }
-    uint32_t _anf96202 = fnd.b;
-    uint32_t xv = core_eval(c, env, _anf96202);
+    uint32_t _anf105849 = fnd.b;
+    uint32_t xv = core_eval(c, env, _anf105849);
     uint32_t yv = core_eval(c, env, y_tm);
     uint64_t nx = core_nat_value64(c, xv);
     uint64_t ny = core_nat_value64(c, yv);
     uint64_t nn = nat_lit_none();
-    bool _anf96251 = (nx != nn);
-    bool _anf96255 = (ny != nn);
-    bool _anf96256 = (_anf96251 && _anf96255);
-    if (_anf96256) {
+    bool _anf105898 = (nx != nn);
+    bool _anf105902 = (ny != nn);
+    bool _anf105903 = (_anf105898 && _anf105902);
+    if (_anf105903) {
         if (is_ltb) {
-            bool _anf96265 = (nx < ny);
-            if (_anf96265) {
-                uint32_t _anf96273 = core_nat_lit(c, UINT64_C(1));
-                return _anf96273;
+            bool _anf105912 = (nx < ny);
+            if (_anf105912) {
+                uint32_t _anf105920 = core_nat_lit(c, UINT64_C(1));
+                return _anf105920;
             } else {
             }
-            uint32_t _anf96283 = core_nat_lit(c, UINT64_C(0));
-            return _anf96283;
+            uint32_t _anf105930 = core_nat_lit(c, UINT64_C(0));
+            return _anf105930;
         } else {
         }
         uint64_t sum = (uint64_t)(nx + ny);
-        bool _anf96302 = ((uint64_t)((nx) + (ny)) < (nx));
-        bool _anf96303 = (!(_anf96302));
-        bool _anf96307 = (sum < nn);
-        bool _anf96308 = (_anf96303 && _anf96307);
-        if (_anf96308) {
-            uint32_t _anf96316 = core_nat_lit(c, sum);
-            return _anf96316;
+        bool _anf105949 = ((uint64_t)((nx) + (ny)) < (nx));
+        bool _anf105950 = (!(_anf105949));
+        bool _anf105954 = (sum < nn);
+        bool _anf105955 = (_anf105950 && _anf105954);
+        if (_anf105955) {
+            uint32_t _anf105963 = core_nat_lit(c, sum);
+            return _anf105963;
         } else {
         }
         uint32_t stuck = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 1u, gname, 0u, 0u);
         uint32_t s1 = core_app(c, stuck, xv);
-        uint32_t _anf96354 = core_app(c, s1, yv);
-        return _anf96354;
+        uint32_t _anf106001 = core_app(c, s1, yv);
+        return _anf106001;
     } else {
     }
     uint32_t gv = core_eval(c, env, g_tm);
     uint32_t g1 = core_app(c, gv, xv);
-    uint32_t _anf96389 = core_app(c, g1, yv);
-    return _anf96389;
+    uint32_t _anf106036 = core_app(c, g1, yv);
+    return _anf106036;
 }
 
 bool core_mentions_var(const Comp* restrict c, uint32_t tm_id, uint32_t idx) {
@@ -7392,6 +8435,38 @@ bool core_mentions_var(const Comp* restrict c, uint32_t tm_id, uint32_t idx) {
                 return false;
             }
         }
+        case TermTag_TmPrf: {
+            bool _anf106742 = core_mentions_var(c, a, idx);
+            return _anf106742;
+        }
+        case TermTag_TmIndCase: {
+            bool _anf106753 = core_mentions_var(c, a, idx);
+            if (_anf106753) {
+                return true;
+            } else {
+            }
+            uint32_t cl = cc;
+            while (true) {
+                uint32_t _anf106769 = none_id();
+                bool _anf106770 = (cl != _anf106769);
+                if (_anf106770) {
+                } else {
+                    break;
+                }
+                TermNode cn = DynBuf_TermNode_get(&c->terms, cl);
+                uint32_t _anf106791 = cn.c;
+                uint32_t _anf106797 = cn.b;
+                uint32_t _anf106798 = (uint32_t)(idx + _anf106797);
+                bool _anf106799 = core_mentions_var(c, _anf106791, _anf106798);
+                if (_anf106799) {
+                    return true;
+                } else {
+                }
+                uint32_t _anf106811 = cn.d;
+                cl = _anf106811;
+            }
+            return false;
+        }
         default: {
             return false;
         }
@@ -7409,9 +8484,9 @@ void show_fn_type_to_buf(const Comp* restrict c, uint32_t tm_id, DynBuf_uint32_t
         TermTag match_scrut = ctag;
         switch (match_scrut.tag) {
             case TermTag_TmPi: {
-                uint32_t _anf97175 = cn.a;
-                bool _anf97177 = (_anf97175 >= 10u);
-                if (_anf97177) {
+                uint32_t _anf106906 = cn.a;
+                bool _anf106908 = (_anf106906 >= 10u);
+                if (_anf106908) {
                     is_fp = true;
                 } else {
                 }
@@ -7421,53 +8496,53 @@ void show_fn_type_to_buf(const Comp* restrict c, uint32_t tm_id, DynBuf_uint32_t
                 break;
             }
         }
-        bool _anf97192 = (!(is_fp));
-        if (_anf97192) {
+        bool _anf106923 = (!(is_fp));
+        if (_anf106923) {
             break;
         } else {
         }
-        bool _anf97202 = (k > 0u);
-        if (_anf97202) {
+        bool _anf106933 = (k > 0u);
+        if (_anf106933) {
             DynBuf_uint8_t_push(dst, (uint8_t)32u);
         } else {
         }
         uint32_t m = cn.a;
-        bool _anf97223 = (m == 13u);
-        if (_anf97223) {
+        bool _anf106954 = (m == 13u);
+        if (_anf106954) {
             buf_push_str(dst, (KnStr){(const uint8_t*)"(inout ", 7u});
         } else {
         }
-        bool _anf97237 = (m == 14u);
-        if (_anf97237) {
+        bool _anf106968 = (m == 14u);
+        if (_anf106968) {
             buf_push_str(dst, (KnStr){(const uint8_t*)"(read ", 6u});
         } else {
         }
-        uint32_t _anf97254 = cn.c;
-        show_term_to_buf(c, _anf97254, names, dst);
-        bool _anf97266 = (m >= 13u);
-        if (_anf97266) {
+        uint32_t _anf106985 = cn.c;
+        show_term_to_buf(c, _anf106985, names, dst);
+        bool _anf106997 = (m >= 13u);
+        if (_anf106997) {
             DynBuf_uint8_t_push(dst, (uint8_t)41u);
         } else {
         }
-        uint32_t _anf97279 = cn.b;
-        DynBuf_uint32_t_push(names, _anf97279);
-        uint32_t _anf97286 = cn.d;
-        cur = _anf97286;
-        uint32_t _anf97293 = (uint32_t)(k + 1u);
-        k = _anf97293;
+        uint32_t _anf107010 = cn.b;
+        DynBuf_uint32_t_push(names, _anf107010);
+        uint32_t _anf107017 = cn.d;
+        cur = _anf107017;
+        uint32_t _anf107024 = (uint32_t)(k + 1u);
+        k = _anf107024;
     }
     buf_push_str(dst, (KnStr){(const uint8_t*)") ", 2u});
     show_term_to_buf(c, cur, names, dst);
     DynBuf_uint8_t_push(dst, (uint8_t)41u);
     while (true) {
-        bool _anf97322 = (k > 0u);
-        if (_anf97322) {
+        bool _anf107053 = (k > 0u);
+        if (_anf107053) {
         } else {
             break;
         }
         uint32_t _dropped = DynBuf_uint32_t_pop(names);
-        uint32_t _anf97336 = (uint32_t)(k - 1u);
-        k = _anf97336;
+        uint32_t _anf107067 = (uint32_t)(k - 1u);
+        k = _anf107067;
         (void)_dropped;
     }
 }
@@ -7500,14 +8575,51 @@ void show_term_to_buf(const Comp* restrict c, uint32_t tm_id, DynBuf_uint32_t* r
             break;
         }
         case TermTag_TmType: {
-            buf_push_str(dst, (KnStr){(const uint8_t*)"Type", 4u});
+            bool _anf107247 = (b == 1u);
+            if (_anf107247) {
+                buf_push_str(dst, (KnStr){(const uint8_t*)"Prop", 4u});
+                (void)cc;
+                (void)dd;
+                return;
+            } else {
+            }
+            bool _anf107263 = (a == 0u);
+            if (_anf107263) {
+                buf_push_str(dst, (KnStr){(const uint8_t*)"Type", 4u});
+                (void)cc;
+                (void)dd;
+                return;
+            } else {
+            }
+            buf_push_str(dst, (KnStr){(const uint8_t*)"(Type ", 6u});
+            buf_push_u32(dst, a);
+            DynBuf_uint8_t_push(dst, (uint8_t)41u);
+            break;
+        }
+        case TermTag_TmPrf: {
+            show_term_to_buf(c, a, names, dst);
+            break;
+        }
+        case TermTag_TmMeta: {
+            MetaNode mn = DynBuf_MetaNode_get(&c->metas, a);
+            DynBuf_uint8_t_push(dst, (uint8_t)63u);
+            uint32_t _anf107333 = mn.name;
+            span_push_to(c, dst, _anf107333);
+            break;
+        }
+        case TermTag_TmIndCase: {
+            buf_push_str(dst, (KnStr){(const uint8_t*)"(match ", 7u});
+            show_term_to_buf(c, a, names, dst);
+            buf_push_str(dst, (KnStr){(const uint8_t*)" ...)", 5u});
+            break;
+        }
+        case TermTag_TmIndClause: {
             break;
         }
         case TermTag_TmPi: {
-            bool _anf97524 = (a >= 10u);
-            if (_anf97524) {
+            bool _anf107369 = (a >= 10u);
+            if (_anf107369) {
                 show_fn_type_to_buf(c, tm_id, names, dst);
-                (void)b;
                 (void)cc;
                 (void)dd;
                 return;
@@ -7522,7 +8634,12 @@ void show_term_to_buf(const Comp* restrict c, uint32_t tm_id, DynBuf_uint32_t* r
                 if (is1) {
                     DynBuf_uint8_t_push(dst, (uint8_t)49u);
                 } else {
-                    DynBuf_uint8_t_push(dst, (uint8_t)119u);
+                    bool _anf107433 = (a == 5u);
+                    if (_anf107433) {
+                        buf_push_str(dst, (KnStr){(const uint8_t*)"imp", 3u});
+                    } else {
+                        DynBuf_uint8_t_push(dst, (uint8_t)119u);
+                    }
                 }
             }
             DynBuf_uint8_t_push(dst, (uint8_t)32u);
@@ -7646,23 +8763,23 @@ void show_term_to_buf(const Comp* restrict c, uint32_t tm_id, DynBuf_uint32_t* r
                 }
                 case TermTag_TmNatLit: {
                     is_z = true;
-                    uint32_t _anf98067 = cn2.a;
-                    base = _anf98067;
+                    uint32_t _anf107928 = cn2.a;
+                    base = _anf107928;
                     break;
                 }
                 default: {
                     break;
                 }
             }
-            uint32_t _anf98081 = cn2.b;
-            bool _anf98083 = (_anf98081 == 0u);
-            bool _anf98088 = ((uint32_t)((k) + (base)) < (k));
-            bool _anf98089 = (!(_anf98088));
-            bool _anf98090 = (_anf98083 && _anf98089);
-            bool _anf98091 = (is_z && _anf98090);
-            if (_anf98091) {
-                uint32_t _anf98100 = (uint32_t)(k + base);
-                buf_push_u32(dst, _anf98100);
+            uint32_t _anf107942 = cn2.b;
+            bool _anf107944 = (_anf107942 == 0u);
+            bool _anf107949 = ((uint32_t)((k) + (base)) < (k));
+            bool _anf107950 = (!(_anf107949));
+            bool _anf107951 = (_anf107944 && _anf107950);
+            bool _anf107952 = (is_z && _anf107951);
+            if (_anf107952) {
+                uint32_t _anf107961 = (uint32_t)(k + base);
+                buf_push_u32(dst, _anf107961);
             } else {
                 uint32_t p = 0u;
                 while (true) {
@@ -7725,13 +8842,13 @@ void show_term_to_buf(const Comp* restrict c, uint32_t tm_id, DynBuf_uint32_t* r
             break;
         }
         case TermTag_TmInt: {
-            KnStr _anf98294 = int_kind_name(a);
-            buf_push_str(dst, _anf98294);
+            KnStr _anf108155 = int_kind_name(a);
+            buf_push_str(dst, _anf108155);
             break;
         }
         case TermTag_TmLit: {
-            bool _anf98302 = (cc != 0u);
-            if (_anf98302) {
+            bool _anf108163 = (cc != 0u);
+            if (_anf108163) {
                 DynBuf_uint8_t_push(dst, (uint8_t)45u);
             } else {
             }
@@ -7978,9 +9095,9 @@ bool ensure_fresh(Comp* restrict c, uint32_t sexp_id, uint32_t name_sp) {
     uint32_t va = find_variant(c, name_sp);
     uint32_t gt = find_generic(c, name_sp);
     uint32_t gv = find_gvariant(c, name_sp);
-    bool _anf69709 = (gt != none);
-    bool _anf69713 = (gv != none);
-    bool b6 = (_anf69709 || _anf69713);
+    bool _anf69760 = (gt != none);
+    bool _anf69764 = (gv != none);
+    bool b6 = (_anf69760 || _anf69764);
     bool b1 = (g != none);
     bool b2 = (f != none);
     bool b3 = (st != none);
@@ -8014,6 +9131,26 @@ bool is_reserved_span(const Comp* restrict c, uint32_t sp) {
         return true;
     } else {
     }
+    bool _anf69984 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Prop", 4u});
+    if (_anf69984) {
+        return true;
+    } else {
+    }
+    bool _anf69998 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"imp", 3u});
+    if (_anf69998) {
+        return true;
+    } else {
+    }
+    bool _anf70012 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"@", 1u});
+    if (_anf70012) {
+        return true;
+    } else {
+    }
+    bool _anf70026 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"inductive", 9u});
+    if (_anf70026) {
+        return true;
+    } else {
+    }
     bool r02 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Nat", 3u});
     if (r02) {
         return true;
@@ -8029,9 +9166,9 @@ bool is_reserved_span(const Comp* restrict c, uint32_t sp) {
         return true;
     } else {
     }
-    uint32_t _anf69999 = int_kind_by_name(c, sp);
-    bool _anf70001 = (_anf69999 != 0u);
-    if (_anf70001) {
+    uint32_t _anf70106 = int_kind_by_name(c, sp);
+    bool _anf70108 = (_anf70106 != 0u);
+    if (_anf70108) {
         return true;
     } else {
     }
@@ -8170,8 +9307,8 @@ bool is_reserved_span(const Comp* restrict c, uint32_t sp) {
         return true;
     } else {
     }
-    bool _anf70609 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Fn", 2u});
-    if (_anf70609) {
+    bool _anf70716 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Fn", 2u});
+    if (_anf70716) {
         return true;
     } else {
     }
@@ -8244,16 +9381,16 @@ bool match_sk_neg(SexpKind k) {
 }
 
 void err_lit_range(Comp* restrict c, uint32_t e, uint32_t k, bool hint) {
-    bool _anf70988 = err_at_start(c, e);
-    if (_anf70988) {
+    bool _anf71095 = err_at_start(c, e);
+    if (_anf71095) {
         err_append_str(c, (KnStr){(const uint8_t*)"literal ", 8u});
         err_append_sexp(c, e);
         err_append_str(c, (KnStr){(const uint8_t*)" does not fit in ", 17u});
-        KnStr _anf71014 = int_kind_name(k);
-        err_append_str(c, _anf71014);
+        KnStr _anf71121 = int_kind_name(k);
+        err_append_str(c, _anf71121);
         err_append_str(c, (KnStr){(const uint8_t*)" (", 2u});
-        KnStr _anf71028 = int_kind_range(k);
-        err_append_str(c, _anf71028);
+        KnStr _anf71135 = int_kind_range(k);
+        err_append_str(c, _anf71135);
         err_append_str(c, (KnStr){(const uint8_t*)")", 1u});
         if (hint) {
             err_append_str(c, (KnStr){(const uint8_t*)"; an untyped literal is a U32: give the binding a type, e.g. (let (w x I64) -5)", 79u});
@@ -8264,28 +9401,28 @@ void err_lit_range(Comp* restrict c, uint32_t e, uint32_t k, bool hint) {
 }
 
 KnStr int_kind_range(uint32_t k) {
-    bool _anf71067 = (k == 8u);
-    if (_anf71067) {
+    bool _anf71174 = (k == 8u);
+    if (_anf71174) {
         return (KnStr){(const uint8_t*)"0 .. 255", 8u};
     } else {
     }
-    bool _anf71078 = (k == 16u);
-    if (_anf71078) {
+    bool _anf71185 = (k == 16u);
+    if (_anf71185) {
         return (KnStr){(const uint8_t*)"0 .. 65535", 10u};
     } else {
     }
-    bool _anf71089 = (k == 32u);
-    if (_anf71089) {
+    bool _anf71196 = (k == 32u);
+    if (_anf71196) {
         return (KnStr){(const uint8_t*)"0 .. 4294967295", 15u};
     } else {
     }
-    bool _anf71100 = (k == 64u);
-    if (_anf71100) {
+    bool _anf71207 = (k == 64u);
+    if (_anf71207) {
         return (KnStr){(const uint8_t*)"0 .. 18446744073709551615", 25u};
     } else {
     }
-    bool _anf71111 = (k == 160u);
-    if (_anf71111) {
+    bool _anf71218 = (k == 160u);
+    if (_anf71218) {
         return (KnStr){(const uint8_t*)"-2147483648 .. 2147483647", 25u};
     } else {
     }
@@ -8299,16 +9436,16 @@ uint32_t parse_pmode(Comp* restrict c, uint32_t sexp_id) {
     SexpKind match_scrut = k;
     switch (match_scrut.tag) {
         case SexpKind_SkNum: {
-            uint32_t _anf71180 = nd.b;
-            bool small = (_anf71180 == 0u);
-            bool _anf71193 = (a == 0u);
-            bool is0 = (small && _anf71193);
+            uint32_t _anf71287 = nd.b;
+            bool small = (_anf71287 == 0u);
+            bool _anf71300 = (a == 0u);
+            bool is0 = (small && _anf71300);
             if (is0) {
                 return 0u;
             } else {
             }
-            bool _anf71215 = (a == 1u);
-            bool is1 = (small && _anf71215);
+            bool _anf71322 = (a == 1u);
+            bool is1 = (small && _anf71322);
             if (is1) {
                 return 1u;
             } else {
@@ -8331,6 +9468,11 @@ uint32_t parse_pmode(Comp* restrict c, uint32_t sexp_id) {
                 return 4u;
             } else {
             }
+            bool _anf71410 = span_eq_str(c, a, (KnStr){(const uint8_t*)"imp", 3u});
+            if (_anf71410) {
+                return 5u;
+            } else {
+            }
             break;
         }
         default: {
@@ -8341,7 +9483,7 @@ uint32_t parse_pmode(Comp* restrict c, uint32_t sexp_id) {
     uint32_t _a6 = nd.col;
     bool ok = err_start(c, _a5, _a6);
     if (ok) {
-        err_append_str(c, (KnStr){(const uint8_t*)"expected a multiplicity (0, 1, w) or mode (inout, read), found '", 64u});
+        err_append_str(c, (KnStr){(const uint8_t*)"expected a multiplicity (0, 1, w, imp) or mode (inout, read), found '", 69u});
         err_append_sexp(c, sexp_id);
         err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
     } else {
@@ -8358,6 +9500,11 @@ uint32_t pmode_mult(uint32_t m) {
     bool is1 = (m == 1u);
     if (is1) {
         return 1u;
+    } else {
+    }
+    bool _anf71535 = (m == 5u);
+    if (_anf71535) {
+        return 5u;
     } else {
     }
     return 2u;
@@ -8684,7 +9831,37 @@ void elab_type_mismatch(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t exp_v, u
     uint32_t _a26 = nd.col;
     bool ok = err_start(c, _a25, _a26);
     if (ok) {
-        err_append_str(c, (KnStr){(const uint8_t*)"type mismatch in '", 18u});
+        bool both_sorts = false;
+        uint32_t ev = core_force(c, exp_v);
+        uint32_t fv = core_force(c, fnd_v);
+        ValNode _anf73705 = DynBuf_ValNode_get(&c->vals, ev);
+        ValTag _anf73707 = _anf73705.tag;
+        ValTag match_scrut = _anf73707;
+        switch (match_scrut.tag) {
+            case ValTag_VlType: {
+                ValNode _anf73717 = DynBuf_ValNode_get(&c->vals, fv);
+                ValTag _anf73719 = _anf73717.tag;
+                ValTag match_scrut_1 = _anf73719;
+                switch (match_scrut_1.tag) {
+                    case ValTag_VlType: {
+                        both_sorts = true;
+                        break;
+                    }
+                    default: {
+                        break;
+                    }
+                }
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        if (both_sorts) {
+            err_append_str(c, (KnStr){(const uint8_t*)"universe level too small in '", 29u});
+        } else {
+            err_append_str(c, (KnStr){(const uint8_t*)"type mismatch in '", 18u});
+        }
         err_append_sexp(c, e);
         err_append_str(c, (KnStr){(const uint8_t*)"': expected ", 12u});
         DynBuf_uint8_t te = DynBuf_uint8_t_new(64u);
@@ -8698,6 +9875,10 @@ void elab_type_mismatch(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t exp_v, u
         buf_push_buf(&c->err_buf, &tf);
         buf_push_buf(&c->err_fnd, &tf);
         free(tf.data);
+        if (both_sorts) {
+            err_append_str(c, (KnStr){(const uint8_t*)" (Prop : Type, (Type n) : (Type n+1), so no universe contains itself)", 69u});
+        } else {
+        }
     } else {
     }
 }
@@ -8730,24 +9911,532 @@ bool elab_check_arity(Comp* restrict c, uint32_t e, uint32_t expected) {
 }
 
 uint32_t elab_check_type(Comp* restrict c, Ctx ctx, uint32_t e) {
-    uint32_t vtype = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
-    uint32_t t = elab_check(c, ctx, e, vtype);
-    return t;
+    InferRes r = elab_sort(c, ctx, e);
+    uint32_t _anf74084 = r.term;
+    return _anf74084;
+}
+
+InferRes elab_sort(Comp* restrict c, Ctx ctx, uint32_t e) {
+    uint32_t mark = elab_enter(c);
+    InferRes r = elab_infer(c, ctx, e);
+    elab_leave(c, mark);
+    bool _anf74140 = c->has_err;
+    if (_anf74140) {
+        InferRes _anf74146 = (InferRes){0u, 0u};
+        (void)r;
+        return _anf74146;
+    } else {
+    }
+    uint32_t _anf74161 = r.ty;
+    uint32_t ty = core_force(c, _anf74161);
+    ValNode _anf74172 = DynBuf_ValNode_get(&c->vals, ty);
+    ValTag _anf74174 = _anf74172.tag;
+    ValTag match_scrut = _anf74174;
+    switch (match_scrut.tag) {
+        case ValTag_VlType: {
+            uint32_t _anf74181 = r.term;
+            InferRes _anf74183 = (InferRes){_anf74181, ty};
+            return _anf74183;
+        }
+        default: {
+            uint32_t vtype = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
+            elab_type_mismatch(c, ctx, e, vtype, ty);
+            InferRes _anf74215 = (InferRes){0u, 0u};
+            return _anf74215;
+        }
+    }
+}
+
+uint32_t sort_level(const Comp* restrict c, uint32_t s) {
+    ValNode nd = DynBuf_ValNode_get(&c->vals, s);
+    uint32_t _anf74254 = nd.b;
+    bool _anf74256 = (_anf74254 == 1u);
+    if (_anf74256) {
+        return 0u;
+    } else {
+    }
+    uint32_t _anf74267 = nd.a;
+    return _anf74267;
+}
+
+bool sort_is_prop(const Comp* restrict c, uint32_t s) {
+    ValNode _anf74296 = DynBuf_ValNode_get(&c->vals, s);
+    uint32_t _anf74298 = _anf74296.b;
+    bool _anf74300 = (_anf74298 == 1u);
+    return _anf74300;
+}
+
+uint32_t elab_pi_sort(Comp* restrict c, uint32_t sa, uint32_t sb) {
+    bool _anf74330 = sort_is_prop(c, sb);
+    if (_anf74330) {
+        (void)sa;
+        return sb;
+    } else {
+    }
+    uint32_t la = sort_level(c, sa);
+    uint32_t lb = sort_level(c, sb);
+    bool _anf74363 = (la > lb);
+    if (_anf74363) {
+        uint32_t _anf74375 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, la, 0u, 0u, 0u);
+        return _anf74375;
+    } else {
+    }
+    uint32_t _anf74389 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, lb, 0u, 0u, 0u);
+    return _anf74389;
+}
+
+InferRes elab_type_n(Comp* restrict c, uint32_t e) {
+    bool _anf74417 = elab_check_arity(c, e, 1u);
+    bool _anf74418 = (!(_anf74417));
+    if (_anf74418) {
+        InferRes _anf74424 = (InferRes){0u, 0u};
+        return _anf74424;
+    } else {
+    }
+    uint32_t a = sexp_list_get(c, e, 1u);
+    SexpNode nd = DynBuf_SexpNode_get(&c->sexps, a);
+    bool ok = false;
+    SexpKind _anf74461 = nd.kind;
+    SexpKind match_scrut = _anf74461;
+    switch (match_scrut.tag) {
+        case SexpKind_SkNum: {
+            uint32_t _anf74470 = nd.b;
+            bool _anf74472 = (_anf74470 == 0u);
+            uint32_t _anf74477 = nd.a;
+            bool _anf74479 = (_anf74477 < 1000u);
+            bool _anf74480 = (_anf74472 && _anf74479);
+            ok = _anf74480;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    bool _anf74489 = (!(ok));
+    if (_anf74489) {
+        err_at(c, a, (KnStr){(const uint8_t*)"expected a universe level 0 .. 999, as in (Type 1)", 50u});
+        InferRes _anf74502 = (InferRes){0u, 0u};
+        return _anf74502;
+    } else {
+    }
+    uint32_t n = nd.a;
+    uint32_t _anf74526 = mk_term(c, (TermTag){ .tag = TermTag_TmType }, n, 0u, 0u, 0u);
+    uint32_t _anf74535 = (uint32_t)(n + 1u);
+    uint32_t _anf74539 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, _anf74535, 0u, 0u, 0u);
+    InferRes _anf74540 = (InferRes){_anf74526, _anf74539};
+    return _anf74540;
+}
+
+bool core_sub(Comp* restrict c, uint32_t d, uint32_t va0, uint32_t vb0) {
+    uint32_t va = core_force(c, va0);
+    uint32_t vb = core_force(c, vb0);
+    ValNode na = DynBuf_ValNode_get(&c->vals, va);
+    ValNode nb = DynBuf_ValNode_get(&c->vals, vb);
+    uint32_t ta = 0u;
+    uint32_t tb = 0u;
+    ValTag _anf74628 = na.tag;
+    ValTag match_scrut = _anf74628;
+    switch (match_scrut.tag) {
+        case ValTag_VlType: {
+            ta = 1u;
+            break;
+        }
+        case ValTag_VlPi: {
+            ta = 2u;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    ValTag _anf74648 = nb.tag;
+    ValTag match_scrut_1 = _anf74648;
+    switch (match_scrut_1.tag) {
+        case ValTag_VlType: {
+            tb = 1u;
+            break;
+        }
+        case ValTag_VlPi: {
+            tb = 2u;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    bool _anf74669 = (ta == 1u);
+    bool _anf74673 = (tb == 1u);
+    bool _anf74674 = (_anf74669 && _anf74673);
+    if (_anf74674) {
+        uint32_t _anf74681 = na.b;
+        bool _anf74683 = (_anf74681 == 1u);
+        if (_anf74683) {
+            (void)d;
+            return true;
+        } else {
+        }
+        uint32_t _anf74695 = nb.b;
+        bool _anf74697 = (_anf74695 == 1u);
+        if (_anf74697) {
+            (void)d;
+            return false;
+        } else {
+        }
+        uint32_t _anf74709 = na.a;
+        uint32_t _anf74713 = nb.a;
+        bool _anf74714 = (_anf74709 <= _anf74713);
+        (void)d;
+        return _anf74714;
+    } else {
+    }
+    bool _anf74723 = (ta == 2u);
+    bool _anf74727 = (tb == 2u);
+    bool _anf74728 = (_anf74723 && _anf74727);
+    if (_anf74728) {
+        uint32_t _anf74735 = na.a;
+        uint32_t _anf74739 = nb.a;
+        bool _anf74740 = (_anf74735 != _anf74739);
+        if (_anf74740) {
+            (void)d;
+            return false;
+        } else {
+        }
+        uint32_t _anf74757 = na.c;
+        uint32_t _anf74761 = nb.c;
+        bool _anf74762 = core_conv(c, d, _anf74757, _anf74761);
+        bool _anf74763 = (!(_anf74762));
+        if (_anf74763) {
+            return false;
+        } else {
+        }
+        uint32_t x = vl_var(c, d);
+        uint32_t _anf74792 = na.d;
+        uint32_t r1 = core_apply_clos1(c, _anf74792, x);
+        uint32_t _anf74807 = nb.d;
+        uint32_t r2 = core_apply_clos1(c, _anf74807, x);
+        uint32_t _anf74819 = (uint32_t)(d + 1u);
+        bool _anf74822 = core_sub(c, _anf74819, r1, r2);
+        return _anf74822;
+    } else {
+    }
+    bool _anf74834 = core_conv(c, d, va, vb);
+    return _anf74834;
+}
+
+uint32_t elab_neu_type(Comp* restrict c, Ctx ctx, uint32_t v) {
+    uint32_t none = none_id();
+    ValNode nd = DynBuf_ValNode_get(&c->vals, v);
+    uint32_t ty = none;
+    uint32_t hk = nd.a;
+    bool _anf74895 = (hk == 0u);
+    if (_anf74895) {
+        uint32_t _anf74902 = nd.b;
+        uint32_t _anf74906 = ctx.depth;
+        bool _anf74907 = (_anf74902 >= _anf74906);
+        if (_anf74907) {
+            (void)ty;
+            return none;
+        } else {
+        }
+        uint32_t _anf74923 = ctx.types;
+        uint32_t _anf74927 = nd.b;
+        uint32_t _anf74928 = u32list_get_level(c, _anf74923, _anf74927);
+        ty = _anf74928;
+    } else {
+    }
+    bool _anf74936 = (hk == 1u);
+    if (_anf74936) {
+        uint32_t _anf74949 = nd.b;
+        uint32_t gi = find_gdef(c, _anf74949);
+        bool _anf74956 = (gi == none);
+        if (_anf74956) {
+            return none;
+        } else {
+        }
+        GDefNode _anf74972 = DynBuf_GDefNode_get(&c->gdefs, gi);
+        uint32_t _anf74974 = _anf74972.ty;
+        ty = _anf74974;
+    } else {
+    }
+    bool _anf74982 = (hk == 2u);
+    if (_anf74982) {
+        uint32_t _anf74995 = nd.b;
+        MetaNode _anf74996 = DynBuf_MetaNode_get(&c->metas, _anf74995);
+        uint32_t _anf74998 = _anf74996.ty;
+        ty = _anf74998;
+    } else {
+    }
+    DynBuf_uint32_t args = DynBuf_uint32_t_new(4u);
+    uint32_t _anf75022 = nd.c;
+    uint32_t _anf75026 = nd.d;
+    bool all_app = core_spine_args(c, _anf75022, _anf75026, &args);
+    bool _anf75035 = (!(all_app));
+    if (_anf75035) {
+        free(args.data);
+        return none;
+    } else {
+    }
+    uint32_t i = 0u;
+    while (true) {
+        uint32_t _anf75055 = (&args)->len;
+        bool _anf75056 = (i < _anf75055);
+        if (_anf75056) {
+        } else {
+            break;
+        }
+        uint32_t tv = core_force(c, ty);
+        ValNode tn = DynBuf_ValNode_get(&c->vals, tv);
+        bool is_pi = false;
+        ValTag _anf75089 = tn.tag;
+        ValTag match_scrut = _anf75089;
+        switch (match_scrut.tag) {
+            case ValTag_VlPi: {
+                is_pi = true;
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        bool _anf75102 = (!(is_pi));
+        if (_anf75102) {
+            ty = none;
+            break;
+        } else {
+        }
+        uint32_t _anf75121 = tn.d;
+        uint32_t _anf75125 = DynBuf_uint32_t_get(&args, i);
+        uint32_t _anf75126 = core_apply_clos1(c, _anf75121, _anf75125);
+        ty = _anf75126;
+        uint32_t _anf75133 = (uint32_t)(i + 1u);
+        i = _anf75133;
+    }
+    free(args.data);
+    return ty;
+}
+
+bool elab_type_is_prop(Comp* restrict c, Ctx ctx, uint32_t ty0) {
+    uint32_t ty = core_force(c, ty0);
+    ValNode nd = DynBuf_ValNode_get(&c->vals, ty);
+    ValTag _anf75191 = nd.tag;
+    ValTag match_scrut = _anf75191;
+    switch (match_scrut.tag) {
+        case ValTag_VlEq: {
+            (void)ctx;
+            return true;
+        }
+        case ValTag_VlPi: {
+            uint32_t _anf75203 = nd.a;
+            bool _anf75205 = (_anf75203 >= 10u);
+            if (_anf75205) {
+                (void)ctx;
+                return false;
+            } else {
+            }
+            uint32_t _anf75223 = ctx.depth;
+            uint32_t x = vl_var(c, _anf75223);
+            uint32_t us = pool_intern_str(c, (KnStr){(const uint8_t*)"_", 1u});
+            uint32_t _anf75250 = nd.c;
+            Ctx c2 = ctx_bind(c, ctx, us, _anf75250);
+            uint32_t _anf75266 = nd.d;
+            uint32_t _anf75268 = core_apply_clos1(c, _anf75266, x);
+            bool _anf75269 = elab_type_is_prop(c, c2, _anf75268);
+            return _anf75269;
+        }
+        case ValTag_VlNeu: {
+            uint32_t t = elab_neu_type(c, ctx, ty);
+            uint32_t _anf75289 = none_id();
+            bool _anf75290 = (t == _anf75289);
+            if (_anf75290) {
+                return false;
+            } else {
+            }
+            uint32_t tf = core_force(c, t);
+            ValNode tn = DynBuf_ValNode_get(&c->vals, tf);
+            ValTag _anf75324 = tn.tag;
+            ValTag match_scrut_1 = _anf75324;
+            switch (match_scrut_1.tag) {
+                case ValTag_VlType: {
+                    uint32_t _anf75331 = tn.b;
+                    bool _anf75333 = (_anf75331 == 1u);
+                    return _anf75333;
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+uint32_t elab_enter(Comp* restrict c) {
+    uint32_t n = c->elab_nest;
+    bool _anf75376 = (n == 0u);
+    if (_anf75376) {
+        uint32_t _anf75386 = (&c->metas)->len;
+        c->meta_mark = _anf75386;
+    } else {
+    }
+    uint32_t _anf75396 = (uint32_t)(n + 1u);
+    c->elab_nest = _anf75396;
+    return n;
+}
+
+void elab_leave(Comp* restrict c, uint32_t n) {
+    c->elab_nest = n;
+    bool _anf75428 = (n != 0u);
+    if (_anf75428) {
+        return;
+    } else {
+    }
+    bool _anf75438 = c->has_err;
+    if (_anf75438) {
+        return;
+    } else {
+    }
+    uint32_t _anf75450 = c->meta_mark;
+    uint32_t i = _anf75450;
+    while (true) {
+        uint32_t _anf75460 = (&c->metas)->len;
+        bool _anf75461 = (i < _anf75460);
+        if (_anf75461) {
+        } else {
+            break;
+        }
+        MetaNode mn = DynBuf_MetaNode_get(&c->metas, i);
+        bool _anf75479 = mn.solved;
+        bool _anf75480 = (!(_anf75479));
+        if (_anf75480) {
+            uint32_t e = mn.sexp;
+            bool _anf75497 = err_at_start(c, e);
+            if (_anf75497) {
+                err_append_str(c, (KnStr){(const uint8_t*)"cannot infer the implicit argument '", 36u});
+                uint32_t _anf75512 = mn.name;
+                err_append_span(c, _anf75512);
+                err_append_str(c, (KnStr){(const uint8_t*)"' of '", 6u});
+                uint32_t _anf75530 = sexp_list_get(c, e, 0u);
+                err_append_sexp(c, _anf75530);
+                err_append_str(c, (KnStr){(const uint8_t*)"'; pass every argument explicitly with (@ ", 42u});
+                uint32_t _anf75548 = sexp_list_get(c, e, 0u);
+                err_append_sexp(c, _anf75548);
+                err_append_str(c, (KnStr){(const uint8_t*)" ...)", 5u});
+            } else {
+            }
+            return;
+        } else {
+        }
+        uint32_t _anf75567 = (uint32_t)(i + 1u);
+        i = _anf75567;
+    }
+}
+
+InferRes elab_insert_imps(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ft0, uint32_t fty0) {
+    uint32_t ft = ft0;
+    uint32_t fty = fty0;
+    while (true) {
+        uint32_t _anf75619 = core_force(c, fty);
+        fty = _anf75619;
+        ValNode nd = DynBuf_ValNode_get(&c->vals, fty);
+        bool is_imp = false;
+        ValTag _anf75642 = nd.tag;
+        ValTag match_scrut = _anf75642;
+        switch (match_scrut.tag) {
+            case ValTag_VlPi: {
+                uint32_t _anf75650 = nd.a;
+                bool _anf75652 = (_anf75650 == 5u);
+                is_imp = _anf75652;
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        bool _anf75661 = (!(is_imp));
+        if (_anf75661) {
+            break;
+        } else {
+        }
+        uint32_t id = (&c->metas)->len;
+        uint32_t _anf75687 = ctx.depth;
+        uint32_t _anf75691 = ctx.env;
+        uint32_t _anf75695 = nd.c;
+        uint32_t _anf75702 = nd.b;
+        MetaNode _anf75703 = (MetaNode){_anf75687, _anf75691, _anf75695, false, 0u, e, _anf75702};
+        DynBuf_MetaNode_push(&c->metas, _anf75703);
+        uint32_t mv = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 2u, id, 0u, 0u);
+        uint32_t _anf75729 = nd.d;
+        uint32_t _anf75731 = core_apply_clos1(c, _anf75729, mv);
+        fty = _anf75731;
+        uint32_t _anf75750 = mk_term(c, (TermTag){ .tag = TermTag_TmMeta }, id, 0u, 0u, 0u);
+        uint32_t _anf75753 = mk_term(c, (TermTag){ .tag = TermTag_TmApp }, ft, _anf75750, 0u, 0u);
+        ft = _anf75753;
+    }
+    InferRes _anf75760 = (InferRes){ft, fty};
+    return _anf75760;
+}
+
+uint32_t elab_fresh_meta(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty, KnStr name) {
+    uint32_t id = (&c->metas)->len;
+    uint32_t nm = pool_intern_str(c, name);
+    uint32_t _anf75823 = ctx.depth;
+    uint32_t _anf75827 = ctx.env;
+    MetaNode _anf75833 = (MetaNode){_anf75823, _anf75827, ty, false, 0u, e, nm};
+    DynBuf_MetaNode_push(&c->metas, _anf75833);
+    uint32_t _anf75845 = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 2u, id, 0u, 0u);
+    return _anf75845;
+}
+
+bool elab_is_meta(Comp* restrict c, uint32_t v) {
+    uint32_t f = core_force(c, v);
+    ValNode nd = DynBuf_ValNode_get(&c->vals, f);
+    ValTag _anf75892 = nd.tag;
+    ValTag match_scrut = _anf75892;
+    switch (match_scrut.tag) {
+        case ValTag_VlNeu: {
+            uint32_t _anf75900 = nd.a;
+            bool _anf75902 = (_anf75900 == 2u);
+            uint32_t _anf75907 = nd.d;
+            bool _anf75909 = (_anf75907 == 0u);
+            bool _anf75910 = (_anf75902 && _anf75909);
+            return _anf75910;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+InferRes elab_infer_explicit(Comp* restrict c, Ctx ctx, uint32_t e) {
+    uint32_t _anf75948 = sexp_list_len(c, e);
+    bool _anf75950 = (_anf75948 < 2u);
+    if (_anf75950) {
+        err_at(c, e, (KnStr){(const uint8_t*)"expected (@ f args...)", 22u});
+        InferRes _anf75963 = (InferRes){0u, 0u};
+        (void)ctx;
+        return _anf75963;
+    } else {
+    }
+    uint32_t _anf75980 = sexp_list_get(c, e, 1u);
+    InferRes _anf75983 = elab_infer_app_at(c, ctx, e, _anf75980, 2u, true);
+    return _anf75983;
 }
 
 InferRes elab_fn_type(Comp* restrict c, Ctx ctx, uint32_t e) {
     InferRes bad = (InferRes){0u, 0u};
     bool aok = elab_check_arity(c, e, 2u);
-    bool _anf73926 = (!(aok));
-    if (_anf73926) {
+    bool _anf76031 = (!(aok));
+    if (_anf76031) {
         (void)ctx;
         return bad;
     } else {
     }
     uint32_t ps = sexp_list_get(c, e, 1u);
-    bool _anf73952 = sexp_is_list(c, ps);
-    bool _anf73953 = (!(_anf73952));
-    if (_anf73953) {
+    bool _anf76057 = sexp_is_list(c, ps);
+    bool _anf76058 = (!(_anf76057));
+    if (_anf76058) {
         err_at(c, ps, (KnStr){(const uint8_t*)"expected (Fn (T1 (read T2) (inout T3) ...) R)", 45u});
         (void)ctx;
         return bad;
@@ -8761,58 +10450,58 @@ InferRes elab_fn_type(Comp* restrict c, Ctx ctx, uint32_t e) {
     bool ok = true;
     uint32_t i = 0u;
     while (true) {
-        bool _anf74026 = (i < np);
-        if (_anf74026) {
+        bool _anf76131 = (i < np);
+        if (_anf76131) {
         } else {
             break;
         }
         uint32_t p = sexp_list_get(c, ps, i);
         uint32_t ts = p;
         uint32_t pm = 11u;
-        bool _anf74056 = sexp_is_list(c, p);
-        uint32_t _anf74063 = sexp_list_len(c, p);
-        bool _anf74065 = (_anf74063 == 2u);
-        bool _anf74066 = (_anf74056 && _anf74065);
-        if (_anf74066) {
-            bool _anf74075 = sexp_head_is(c, p, (KnStr){(const uint8_t*)"read", 4u});
-            if (_anf74075) {
+        bool _anf76161 = sexp_is_list(c, p);
+        uint32_t _anf76168 = sexp_list_len(c, p);
+        bool _anf76170 = (_anf76168 == 2u);
+        bool _anf76171 = (_anf76161 && _anf76170);
+        if (_anf76171) {
+            bool _anf76180 = sexp_head_is(c, p, (KnStr){(const uint8_t*)"read", 4u});
+            if (_anf76180) {
                 pm = 14u;
-                uint32_t _anf74089 = sexp_list_get(c, p, 1u);
-                ts = _anf74089;
+                uint32_t _anf76194 = sexp_list_get(c, p, 1u);
+                ts = _anf76194;
             } else {
             }
-            bool _anf74100 = sexp_head_is(c, p, (KnStr){(const uint8_t*)"inout", 5u});
-            if (_anf74100) {
+            bool _anf76205 = sexp_head_is(c, p, (KnStr){(const uint8_t*)"inout", 5u});
+            if (_anf76205) {
                 pm = 13u;
-                uint32_t _anf74114 = sexp_list_get(c, p, 1u);
-                ts = _anf74114;
+                uint32_t _anf76219 = sexp_list_get(c, p, 1u);
+                ts = _anf76219;
             } else {
             }
         } else {
         }
         uint32_t at = elab_check_type(c, cx, ts);
-        bool _anf74136 = c->has_err;
-        if (_anf74136) {
+        bool _anf76241 = c->has_err;
+        if (_anf76241) {
             ok = false;
             (void)at;
             break;
         } else {
         }
-        uint32_t _anf74157 = cx.env;
-        uint32_t av = core_eval(c, _anf74157, at);
+        uint32_t _anf76262 = cx.env;
+        uint32_t av = core_eval(c, _anf76262, at);
         Ctx c2 = ctx_bind(c, cx, us, av);
         cx = c2;
         DynBuf_uint32_t_push(&doms, at);
         DynBuf_uint32_t_push(&mults, pm);
-        uint32_t _anf74191 = (uint32_t)(i + 1u);
-        i = _anf74191;
+        uint32_t _anf76296 = (uint32_t)(i + 1u);
+        i = _anf76296;
     }
     uint32_t acc = 0u;
     if (ok) {
-        uint32_t _anf74217 = sexp_list_get(c, e, 2u);
-        uint32_t rt = elab_check_type(c, cx, _anf74217);
-        bool _anf74224 = c->has_err;
-        if (_anf74224) {
+        uint32_t _anf76322 = sexp_list_get(c, e, 2u);
+        uint32_t rt = elab_check_type(c, cx, _anf76322);
+        bool _anf76329 = c->has_err;
+        if (_anf76329) {
             ok = false;
         } else {
             acc = rt;
@@ -8822,30 +10511,30 @@ InferRes elab_fn_type(Comp* restrict c, Ctx ctx, uint32_t e) {
     if (ok) {
         uint32_t j = np;
         while (true) {
-            bool _anf74252 = (j > 0u);
-            if (_anf74252) {
+            bool _anf76357 = (j > 0u);
+            if (_anf76357) {
             } else {
                 break;
             }
-            uint32_t _anf74258 = (uint32_t)(j - 1u);
-            j = _anf74258;
-            uint32_t _anf74272 = DynBuf_uint32_t_get(&mults, j);
-            uint32_t _anf74277 = DynBuf_uint32_t_get(&doms, j);
-            uint32_t t = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, _anf74272, us, _anf74277, acc);
+            uint32_t _anf76363 = (uint32_t)(j - 1u);
+            j = _anf76363;
+            uint32_t _anf76377 = DynBuf_uint32_t_get(&mults, j);
+            uint32_t _anf76382 = DynBuf_uint32_t_get(&doms, j);
+            uint32_t t = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, _anf76377, us, _anf76382, acc);
             acc = t;
         }
     } else {
     }
     free(doms.data);
     free(mults.data);
-    bool _anf74297 = (!(ok));
-    if (_anf74297) {
+    bool _anf76402 = (!(ok));
+    if (_anf76402) {
         return bad;
     } else {
     }
     uint32_t vt = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
-    InferRes _anf74323 = (InferRes){acc, vt};
-    return _anf74323;
+    InferRes _anf76428 = (InferRes){acc, vt};
+    return _anf76428;
 }
 
 InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
@@ -8856,14 +10545,14 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
     SexpKind match_scrut = k;
     switch (match_scrut.tag) {
         case SexpKind_SkNum: {
-            bool _anf74394 = (a == 4294967295u);
-            bool _anf74398 = (b == 4294967295u);
-            bool _anf74399 = (_anf74394 && _anf74398);
-            if (_anf74399) {
+            bool _anf76499 = (a == 4294967295u);
+            bool _anf76503 = (b == 4294967295u);
+            bool _anf76504 = (_anf76499 && _anf76503);
+            if (_anf76504) {
                 err_at(c, e, (KnStr){(const uint8_t*)"Nat literal does not fit: numerals in types and proofs go up to 18446744073709551614", 84u});
-                InferRes _anf74412 = (InferRes){0u, 0u};
+                InferRes _anf76517 = (InferRes){0u, 0u};
                 (void)ctx;
-                return _anf74412;
+                return _anf76517;
             } else {
             }
             uint32_t tm = core_nat_term64(c, a, b);
@@ -8874,9 +10563,9 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
         }
         case SexpKind_SkNeg: {
             err_at(c, e, (KnStr){(const uint8_t*)"a negative literal needs a signed type: annotate it, e.g. (the I32 -5)", 70u});
-            InferRes _anf74468 = (InferRes){0u, 0u};
+            InferRes _anf76573 = (InferRes){0u, 0u};
             (void)ctx;
-            return _anf74468;
+            return _anf76573;
         }
         case SexpKind_SkStr: {
             uint32_t tm_1 = mk_term(c, (TermTag){ .tag = TermTag_TmStrLit }, a, 0u, 0u, 0u);
@@ -8899,17 +10588,29 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
             }
             uint32_t head = sexp_list_get(c, e, 0u);
             uint32_t hsp = sexp_atom_span(c, head);
-            uint32_t _anf74596 = none_id();
-            bool _anf74597 = (hsp != _anf74596);
-            if (_anf74597) {
+            uint32_t _anf76701 = none_id();
+            bool _anf76702 = (hsp != _anf76701);
+            if (_anf76702) {
                 uint32_t gi = find_generic(c, hsp);
-                uint32_t _anf74614 = none_id();
-                bool _anf74615 = (gi != _anf74614);
-                if (_anf74615) {
-                    InferRes _anf74625 = elab_gen_app(c, ctx, e, gi);
-                    return _anf74625;
+                uint32_t _anf76719 = none_id();
+                bool _anf76720 = (gi != _anf76719);
+                if (_anf76720) {
+                    InferRes _anf76730 = elab_gen_app(c, ctx, e, gi);
+                    return _anf76730;
                 } else {
                 }
+            } else {
+            }
+            bool _anf76743 = sexp_atom_is(c, head, (KnStr){(const uint8_t*)"Type", 4u});
+            if (_anf76743) {
+                InferRes _anf76751 = elab_type_n(c, e);
+                return _anf76751;
+            } else {
+            }
+            bool _anf76762 = sexp_atom_is(c, head, (KnStr){(const uint8_t*)"@", 1u});
+            if (_anf76762) {
+                InferRes _anf76771 = elab_infer_explicit(c, ctx, e);
+                return _anf76771;
             } else {
             }
             bool is_S = sexp_atom_is(c, head, (KnStr){(const uint8_t*)"S", 1u});
@@ -8994,7 +10695,8 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                     return r_11;
                 } else {
                 }
-                uint32_t at = elab_check_type(c, ctx, b2);
+                InferRes ats = elab_sort(c, ctx, b2);
+                uint32_t at = ats.term;
                 bool _a32 = c->has_err;
                 if (_a32) {
                     InferRes r_12 = (InferRes){0u, 0u};
@@ -9007,7 +10709,8 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                 uint32_t av = core_eval(c, _a33, at);
                 Ctx c2 = ctx_bind(c, ctx, x, av);
                 uint32_t a1 = sexp_list_get(c, e, 2u);
-                uint32_t bt = elab_check_type(c, c2, a1);
+                InferRes bts = elab_sort(c, c2, a1);
+                uint32_t bt = bts.term;
                 bool _a34 = c->has_err;
                 if (_a34) {
                     InferRes r_13 = (InferRes){0u, 0u};
@@ -9017,15 +10720,17 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                 }
                 uint32_t mult = pmode_mult(pm);
                 uint32_t pt = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, mult, x, at, bt);
-                uint32_t vt = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
+                uint32_t _anf77420 = ats.ty;
+                uint32_t _anf77424 = bts.ty;
+                uint32_t vt = elab_pi_sort(c, _anf77420, _anf77424);
                 InferRes r_14 = (InferRes){pt, vt};
                 return r_14;
             } else {
             }
-            bool _anf75285 = sexp_atom_is(c, head, (KnStr){(const uint8_t*)"Fn", 2u});
-            if (_anf75285) {
-                InferRes _anf75294 = elab_fn_type(c, ctx, e);
-                return _anf75294;
+            bool _anf77450 = sexp_atom_is(c, head, (KnStr){(const uint8_t*)"Fn", 2u});
+            if (_anf77450) {
+                InferRes _anf77459 = elab_fn_type(c, ctx, e);
+                return _anf77459;
             } else {
             }
             bool is_arr = sexp_atom_is(c, head, (KnStr){(const uint8_t*)"->", 2u});
@@ -9039,7 +10744,8 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                 }
                 uint32_t a0_1 = sexp_list_get(c, e, 1u);
                 uint32_t a1_1 = sexp_list_get(c, e, 2u);
-                uint32_t at_1 = elab_check_type(c, ctx, a0_1);
+                InferRes ats_1 = elab_sort(c, ctx, a0_1);
+                uint32_t at_1 = ats_1.term;
                 bool _a35 = c->has_err;
                 if (_a35) {
                     InferRes r_16 = (InferRes){0u, 0u};
@@ -9052,7 +10758,8 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                 uint32_t av_1 = core_eval(c, _a36, at_1);
                 uint32_t us = pool_intern_str(c, (KnStr){(const uint8_t*)"_", 1u});
                 Ctx c2_1 = ctx_bind(c, ctx, us, av_1);
-                uint32_t bt_1 = elab_check_type(c, c2_1, a1_1);
+                InferRes bts_1 = elab_sort(c, c2_1, a1_1);
+                uint32_t bt_1 = bts_1.term;
                 bool _a37 = c->has_err;
                 if (_a37) {
                     InferRes r_17 = (InferRes){0u, 0u};
@@ -9061,7 +10768,9 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                 } else {
                 }
                 uint32_t pt_1 = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, 2u, us, at_1, bt_1);
-                uint32_t vt_1 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
+                uint32_t _anf77710 = ats_1.ty;
+                uint32_t _anf77714 = bts_1.ty;
+                uint32_t vt_1 = elab_pi_sort(c, _anf77710, _anf77714);
                 InferRes r_18 = (InferRes){pt_1, vt_1};
                 return r_18;
             } else {
@@ -9109,7 +10818,7 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                 } else {
                 }
                 uint32_t et = mk_term(c, (TermTag){ .tag = TermTag_TmEq }, at_2, xt, yt, 0u);
-                uint32_t vt_2 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
+                uint32_t vt_2 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 1u, 0u, 0u);
                 InferRes r_23 = (InferRes){et, vt_2};
                 return r_23;
             } else {
@@ -9137,7 +10846,8 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                     return r_25;
                 } else {
                 }
-                uint32_t at_3 = elab_check_type(c, ctx, a1_3);
+                InferRes ats_2 = elab_sort(c, ctx, a1_3);
+                uint32_t at_3 = ats_2.term;
                 bool _a43 = c->has_err;
                 if (_a43) {
                     InferRes r_26 = (InferRes){0u, 0u};
@@ -9154,7 +10864,9 @@ InferRes elab_infer(Comp* restrict c, Ctx ctx, uint32_t e) {
                     uint32_t t_2 = mk_term(c, (TermTag){ .tag = TermTag_TmArray }, nt, at_3, 0u, 0u);
                     tt = t_2;
                 }
-                uint32_t vt_3 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
+                uint32_t _anf78282 = ats_2.ty;
+                uint32_t _anf78283 = sort_level(c, _anf78282);
+                uint32_t vt_3 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, _anf78283, 0u, 0u, 0u);
                 InferRes r_27 = (InferRes){tt, vt_3};
                 return r_27;
             } else {
@@ -9521,132 +11233,143 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
     bool i1 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Type", 4u});
     if (i1) {
         uint32_t t = mk_term(c, (TermTag){ .tag = TermTag_TmType }, 0u, 0u, 0u, 0u);
-        InferRes r = (InferRes){t, vtype};
+        uint32_t _anf80689 = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 1u, 0u, 0u, 0u);
+        InferRes _anf80690 = (InferRes){t, _anf80689};
         (void)ctx;
         (void)e;
-        return r;
+        (void)vtype;
+        return _anf80690;
+    } else {
+    }
+    bool _anf80703 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Prop", 4u});
+    if (_anf80703) {
+        uint32_t _anf80716 = mk_term(c, (TermTag){ .tag = TermTag_TmType }, 0u, 1u, 0u, 0u);
+        InferRes _anf80718 = (InferRes){_anf80716, vtype};
+        (void)ctx;
+        (void)e;
+        return _anf80718;
     } else {
     }
     bool i2 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Nat", 3u});
     if (i2) {
         uint32_t t_1 = mk_term(c, (TermTag){ .tag = TermTag_TmNat }, 0u, 0u, 0u, 0u);
-        InferRes r_1 = (InferRes){t_1, vtype};
+        InferRes r = (InferRes){t_1, vtype};
         (void)ctx;
         (void)e;
-        return r_1;
+        return r;
     } else {
     }
     bool i3 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U32", 3u});
     if (i3) {
         uint32_t t_2 = mk_term(c, (TermTag){ .tag = TermTag_TmU32 }, 0u, 0u, 0u, 0u);
-        InferRes r_2 = (InferRes){t_2, vtype};
+        InferRes r_1 = (InferRes){t_2, vtype};
         (void)ctx;
         (void)e;
-        return r_2;
+        return r_1;
     } else {
     }
     bool i4 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"U8", 2u});
     if (i4) {
         uint32_t t_3 = mk_term(c, (TermTag){ .tag = TermTag_TmU8 }, 0u, 0u, 0u, 0u);
-        InferRes r_3 = (InferRes){t_3, vtype};
+        InferRes r_2 = (InferRes){t_3, vtype};
         (void)ctx;
         (void)e;
-        return r_3;
+        return r_2;
     } else {
     }
     uint32_t ik = int_kind_by_name(c, sp);
-    bool _anf78643 = (ik != 0u);
-    if (_anf78643) {
+    bool _anf80875 = (ik != 0u);
+    if (_anf80875) {
         uint32_t t_4 = mk_term(c, (TermTag){ .tag = TermTag_TmInt }, ik, 0u, 0u, 0u);
-        InferRes _anf78664 = (InferRes){t_4, vtype};
+        InferRes _anf80896 = (InferRes){t_4, vtype};
         (void)ctx;
         (void)e;
-        return _anf78664;
+        return _anf80896;
     } else {
     }
     bool i5 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Bool", 4u});
     if (i5) {
         uint32_t t_5 = mk_term(c, (TermTag){ .tag = TermTag_TmBool }, 0u, 0u, 0u, 0u);
-        InferRes r_4 = (InferRes){t_5, vtype};
+        InferRes r_3 = (InferRes){t_5, vtype};
         (void)ctx;
         (void)e;
-        return r_4;
+        return r_3;
     } else {
     }
     bool i6 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Unit", 4u});
     if (i6) {
         uint32_t t_6 = mk_term(c, (TermTag){ .tag = TermTag_TmUnit }, 0u, 0u, 0u, 0u);
-        InferRes r_5 = (InferRes){t_6, vtype};
+        InferRes r_4 = (InferRes){t_6, vtype};
         (void)ctx;
         (void)e;
-        return r_5;
+        return r_4;
     } else {
     }
     bool i7 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Str", 3u});
     if (i7) {
         uint32_t t_7 = mk_term(c, (TermTag){ .tag = TermTag_TmStr }, 0u, 0u, 0u, 0u);
-        InferRes r_6 = (InferRes){t_7, vtype};
+        InferRes r_5 = (InferRes){t_7, vtype};
         (void)ctx;
         (void)e;
-        return r_6;
+        return r_5;
     } else {
     }
     bool i8 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"File", 4u});
     if (i8) {
         uint32_t t_8 = mk_term(c, (TermTag){ .tag = TermTag_TmFile }, 0u, 0u, 0u, 0u);
-        InferRes r_7 = (InferRes){t_8, vtype};
+        InferRes r_6 = (InferRes){t_8, vtype};
         (void)ctx;
         (void)e;
-        return r_7;
+        return r_6;
     } else {
     }
     bool i8s = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Socket", 6u});
     if (i8s) {
         uint32_t t_9 = mk_term(c, (TermTag){ .tag = TermTag_TmSocket }, 0u, 0u, 0u, 0u);
-        InferRes r_8 = (InferRes){t_9, vtype};
+        InferRes r_7 = (InferRes){t_9, vtype};
         (void)ctx;
         (void)e;
-        return r_8;
+        return r_7;
     } else {
     }
     bool i9 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"Z", 1u});
     if (i9) {
         uint32_t t_10 = mk_term(c, (TermTag){ .tag = TermTag_TmZero }, 0u, 0u, 0u, 0u);
         uint32_t v = mk_val(c, (ValTag){ .tag = ValTag_VlNat }, 0u, 0u, 0u, 0u);
-        InferRes r_9 = (InferRes){t_10, v};
+        InferRes r_8 = (InferRes){t_10, v};
         (void)ctx;
         (void)e;
-        return r_9;
+        return r_8;
     } else {
     }
     bool i10 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"true", 4u});
     if (i10) {
         uint32_t t_11 = mk_term(c, (TermTag){ .tag = TermTag_TmBoolLit }, 1u, 0u, 0u, 0u);
         uint32_t v_1 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        InferRes r_10 = (InferRes){t_11, v_1};
+        InferRes r_9 = (InferRes){t_11, v_1};
         (void)ctx;
         (void)e;
-        return r_10;
+        return r_9;
     } else {
     }
     bool i11 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"false", 5u});
     if (i11) {
         uint32_t t_12 = mk_term(c, (TermTag){ .tag = TermTag_TmBoolLit }, 0u, 0u, 0u, 0u);
         uint32_t v_2 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        InferRes r_11 = (InferRes){t_12, v_2};
+        InferRes r_10 = (InferRes){t_12, v_2};
         (void)ctx;
         (void)e;
-        return r_11;
+        return r_10;
     } else {
     }
     bool i12 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"unit", 4u});
     if (i12) {
         uint32_t t_13 = mk_term(c, (TermTag){ .tag = TermTag_TmTT }, 0u, 0u, 0u, 0u);
         uint32_t v_3 = mk_val(c, (ValTag){ .tag = ValTag_VlUnit }, 0u, 0u, 0u, 0u);
-        InferRes r_12 = (InferRes){t_13, v_3};
+        InferRes r_11 = (InferRes){t_13, v_3};
         (void)ctx;
         (void)e;
-        return r_12;
+        return r_11;
     } else {
     }
     bool i13 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"S", 1u});
@@ -9659,9 +11382,9 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
         uint32_t ptm = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, 2u, nsp, tnat, tnat);
         uint32_t _a89 = ctx.env;
         uint32_t pty = core_eval(c, _a89, ptm);
-        InferRes r_13 = (InferRes){lt, pty};
+        InferRes r_12 = (InferRes){lt, pty};
         (void)e;
-        return r_13;
+        return r_12;
     } else {
     }
     bool i14 = span_eq_str(c, sp, (KnStr){(const uint8_t*)"refl", 4u});
@@ -9669,8 +11392,8 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
     bool uninf = (i14 || i15);
     if (uninf) {
         err_at(c, e, (KnStr){(const uint8_t*)"cannot infer the type here; annotate with (the T ...)", 53u});
-        InferRes r_14 = (InferRes){0u, 0u};
-        return r_14;
+        InferRes r_13 = (InferRes){0u, 0u};
+        return r_13;
     } else {
     }
     uint32_t none = none_id();
@@ -9683,8 +11406,8 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
         uint32_t vt = mk_term(c, (TermTag){ .tag = TermTag_TmVar }, idx, 0u, 0u, 0u);
         uint32_t _a91 = ctx.types;
         uint32_t ty = u32list_get_level(c, _a91, lvl);
-        InferRes r_15 = (InferRes){vt, ty};
-        return r_15;
+        InferRes r_14 = (InferRes){vt, ty};
+        return r_14;
     } else {
     }
     uint32_t gi = find_gdef(c, sp);
@@ -9700,50 +11423,50 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
             bool bad = (same && pos_ar);
             if (bad) {
                 err_at(c, e, (KnStr){(const uint8_t*)"recursive def must be fully applied (termination check)", 55u});
-                InferRes r_16 = (InferRes){0u, 0u};
-                return r_16;
+                InferRes r_15 = (InferRes){0u, 0u};
+                return r_15;
             } else {
             }
         } else {
         }
         uint32_t gt = mk_term(c, (TermTag){ .tag = TermTag_TmGlobal }, sp, 0u, 0u, 0u);
         uint32_t _a95 = gd.ty;
-        InferRes r_17 = (InferRes){gt, _a95};
-        return r_17;
+        InferRes r_16 = (InferRes){gt, _a95};
+        return r_16;
     } else {
     }
     uint32_t si = find_struct(c, sp);
     bool in_st = (si != none);
     if (in_st) {
         uint32_t st = mk_term(c, (TermTag){ .tag = TermTag_TmStruct }, sp, 0u, 0u, 0u);
-        InferRes r_18 = (InferRes){st, vtype};
-        return r_18;
+        InferRes r_17 = (InferRes){st, vtype};
+        return r_17;
     } else {
     }
     uint32_t ei = find_enum(c, sp);
     bool in_en = (ei != none);
     if (in_en) {
         uint32_t et = mk_term(c, (TermTag){ .tag = TermTag_TmEnum }, sp, 0u, 0u, 0u);
-        InferRes r_19 = (InferRes){et, vtype};
-        return r_19;
+        InferRes r_18 = (InferRes){et, vtype};
+        return r_18;
     } else {
     }
     uint32_t ggi = find_generic(c, sp);
-    bool _anf79737 = (ggi != none);
-    if (_anf79737) {
+    bool _anf81969 = (ggi != none);
+    if (_anf81969) {
         bool es = err_at_start(c, e);
         if (es) {
             GenericDef g = DynBuf_GenericDef_get(&c->generics, ggi);
             err_append_str(c, (KnStr){(const uint8_t*)"generic type '", 14u});
             err_append_span(c, sp);
             err_append_str(c, (KnStr){(const uint8_t*)"' needs type arguments: ", 24u});
-            uint32_t _anf79794 = g.sexp;
-            uint32_t _anf79796 = sexp_list_get(c, _anf79794, 1u);
-            err_append_sexp(c, _anf79796);
+            uint32_t _anf82026 = g.sexp;
+            uint32_t _anf82028 = sexp_list_get(c, _anf82026, 1u);
+            err_append_sexp(c, _anf82028);
         } else {
         }
-        InferRes _anf79804 = (InferRes){0u, 0u};
-        return _anf79804;
+        InferRes _anf82036 = (InferRes){0u, 0u};
+        return _anf82036;
     } else {
     }
     uint32_t fi = find_fn(c, sp);
@@ -9759,8 +11482,8 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
             err_append_str(c, (KnStr){(const uint8_t*)"' is a runtime fn; only defs/theorems can appear in types and proofs", 68u});
         } else {
         }
-        InferRes r_20 = (InferRes){0u, 0u};
-        return r_20;
+        InferRes r_19 = (InferRes){0u, 0u};
+        return r_19;
     } else {
     }
     SexpNode nd_1 = DynBuf_SexpNode_get(&c->sexps, e);
@@ -9773,13 +11496,25 @@ InferRes elab_infer_atom(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t sp) {
         err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
     } else {
     }
-    InferRes r_21 = (InferRes){0u, 0u};
-    return r_21;
+    InferRes r_20 = (InferRes){0u, 0u};
+    return r_20;
 }
 
 InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head) {
+    InferRes _anf82261 = elab_infer_app_at(c, ctx, e, head, 1u, false);
+    return _anf82261;
+}
+
+InferRes elab_infer_app_at(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head, uint32_t first, bool explicit) {
     uint32_t len = sexp_list_len(c, e);
-    uint32_t nargs = (uint32_t)(len - 1u);
+    uint32_t nargs = (uint32_t)(len - first);
+    uint32_t nimp = 0u;
+    bool _anf82325 = (!(explicit));
+    if (_anf82325) {
+        uint32_t _anf82332 = c->cur_def_nimp;
+        nimp = _anf82332;
+    } else {
+    }
     uint32_t none = none_id();
     uint32_t hsp = sexp_atom_span(c, head);
     bool is_rec_self = false;
@@ -9794,7 +11529,8 @@ InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head) {
             bool cond = (same && not_loc);
             if (cond) {
                 is_rec_self = true;
-                uint32_t ar = c->cur_def_arity;
+                uint32_t _anf82449 = c->cur_def_arity;
+                uint32_t ar = (uint32_t)(_anf82449 - nimp);
                 bool bad_ar = (nargs != ar);
                 if (bad_ar) {
                     err_at(c, e, (KnStr){(const uint8_t*)"recursive call must be fully applied", 36u});
@@ -9810,7 +11546,7 @@ InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head) {
                         break;
                     } else {
                     }
-                    uint32_t i1 = (uint32_t)(i + 1u);
+                    uint32_t i1 = (uint32_t)(i + first);
                     uint32_t arg = sexp_list_get(c, e, i1);
                     uint32_t asp = sexp_atom_span(c, arg);
                     bool is_at = (asp != none);
@@ -9818,7 +11554,8 @@ InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head) {
                         uint32_t alvl = ctx_lookup(c, ctx, asp);
                         bool found_a = (alvl != none);
                         if (found_a) {
-                            bool hd = ctx_has_decr(c, ctx, alvl, i);
+                            uint32_t _anf82599 = (uint32_t)(i + nimp);
+                            bool hd = ctx_has_decr(c, ctx, alvl, _anf82599);
                             if (hd) {
                                 ok_decr = true;
                                 break;
@@ -9869,13 +11606,24 @@ InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head) {
     }
     uint32_t i_1 = 0u;
     while (true) {
+        bool _anf82831 = (!(explicit));
+        if (_anf82831) {
+            InferRes ir = elab_insert_imps(c, ctx, e, ft, fty);
+            uint32_t _anf82852 = ir.term;
+            ft = _anf82852;
+            uint32_t _anf82859 = ir.ty;
+            fty = _anf82859;
+        } else {
+        }
         bool done_1 = (i_1 >= nargs);
         if (done_1) {
             break;
         } else {
         }
-        uint32_t i1_1 = (uint32_t)(i_1 + 1u);
+        uint32_t i1_1 = (uint32_t)(i_1 + first);
         uint32_t arg_1 = sexp_list_get(c, e, i1_1);
+        uint32_t _anf82909 = core_force(c, fty);
+        fty = _anf82909;
         ValNode fnd = DynBuf_ValNode_get(&c->vals, fty);
         ValTag ftag = fnd.tag;
         bool is_pi = false;
@@ -9895,14 +11643,14 @@ InferRes elab_infer_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t head) {
                 break;
             }
         }
-        uint32_t _anf80644 = fnd.a;
-        bool _anf80646 = (_anf80644 >= 10u);
-        bool _anf80647 = (is_pi && _anf80646);
-        if (_anf80647) {
+        uint32_t _anf82991 = fnd.a;
+        bool _anf82993 = (_anf82991 >= 10u);
+        bool _anf82994 = (is_pi && _anf82993);
+        if (_anf82994) {
             err_at(c, e, (KnStr){(const uint8_t*)"a runtime Fn value cannot be applied in a type or proof", 55u});
-            InferRes _anf80660 = (InferRes){0u, 0u};
+            InferRes _anf83007 = (InferRes){0u, 0u};
             (void)arg_1;
-            return _anf80660;
+            return _anf83007;
         } else {
         }
         bool npi = (!(is_pi));
@@ -10056,12 +11804,12 @@ CongFnRes elab_cong_fn(Comp* restrict c, Ctx ctx, uint32_t f, uint32_t dom_a) {
     ValTag match_scrut = ftg;
     switch (match_scrut.tag) {
         case ValTag_VlPi: {
-            uint32_t _anf81585 = fnd.a;
-            bool _anf81587 = (_anf81585 >= 10u);
-            if (_anf81587) {
+            uint32_t _anf83932 = fnd.a;
+            bool _anf83934 = (_anf83932 >= 10u);
+            if (_anf83934) {
                 err_at(c, f, (KnStr){(const uint8_t*)"cong: a runtime Fn value cannot be applied in a proof", 53u});
-                CongFnRes _anf81600 = (CongFnRes){0u, 0u};
-                return _anf81600;
+                CongFnRes _anf83947 = (CongFnRes){0u, 0u};
+                return _anf83947;
             } else {
             }
             uint32_t dom = fnd.c;
@@ -10094,6 +11842,26 @@ CongFnRes elab_cong_fn(Comp* restrict c, Ctx ctx, uint32_t f, uint32_t dom_a) {
 }
 
 uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
+    uint32_t mark = elab_enter(c);
+    uint32_t t = elab_check_raw(c, ctx, e, ty);
+    elab_leave(c, mark);
+    bool _anf84183 = c->has_err;
+    if (_anf84183) {
+        (void)t;
+        return 0u;
+    } else {
+    }
+    bool _anf84197 = elab_type_is_prop(c, ctx, ty);
+    if (_anf84197) {
+        uint32_t _anf84209 = mk_term(c, (TermTag){ .tag = TermTag_TmPrf }, t, 0u, 0u, 0u);
+        return _anf84209;
+    } else {
+    }
+    return t;
+}
+
+uint32_t elab_check_raw(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty0) {
+    uint32_t ty = core_force(c, ty0);
     SexpNode snd = DynBuf_SexpNode_get(&c->sexps, e);
     SexpKind sk = snd.kind;
     uint32_t sa = snd.a;
@@ -10144,12 +11912,31 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
         ValTag match_scrut_1 = tt;
         switch (match_scrut_1.tag) {
             case ValTag_VlVec: {
+                uint32_t _anf84502 = tnd.a;
+                bool _anf84503 = elab_is_meta(c, _anf84502);
+                if (_anf84503) {
+                    uint32_t zv = mk_val(c, (ValTag){ .tag = ValTag_VlZero }, 0u, 0u, 0u, 0u);
+                    uint32_t _anf84531 = ctx.depth;
+                    uint32_t _anf84535 = tnd.a;
+                    bool ok = core_conv(c, _anf84531, _anf84535, zv);
+                    (void)ok;
+                } else {
+                }
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        ValTag match_scrut_2 = tt;
+        switch (match_scrut_2.tag) {
+            case ValTag_VlVec: {
                 uint32_t vn = tnd.a;
-                uint32_t _anf82067 = core_nat_view(c, vn);
-                ValNode nnd = DynBuf_ValNode_get(&c->vals, _anf82067);
+                uint32_t _anf84571 = core_nat_view(c, vn);
+                ValNode nnd = DynBuf_ValNode_get(&c->vals, _anf84571);
                 ValTag ntg = nnd.tag;
-                ValTag match_scrut_2 = ntg;
-                switch (match_scrut_2.tag) {
+                ValTag match_scrut_3 = ntg;
+                switch (match_scrut_3.tag) {
                     case ValTag_VlZero: {
                         uint32_t t_1 = mk_term(c, (TermTag){ .tag = TermTag_TmNil }, 0u, 0u, 0u, 0u);
                         (void)sk;
@@ -10181,20 +11968,20 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
     }
     bool sneg = match_sk_neg(sk);
     uint32_t lit_k = int_kind_of(c, ty);
-    bool _anf82194 = sexp_is_num(c, e);
-    bool is_num = (_anf82194 || sneg);
-    bool _anf82204 = (lit_k != 0u);
-    bool _anf82205 = (is_num && _anf82204);
-    if (_anf82205) {
-        bool _anf82213 = int_lit_fits(lit_k, sneg, sb, sa);
-        if (_anf82213) {
+    bool _anf84698 = sexp_is_num(c, e);
+    bool is_num = (_anf84698 || sneg);
+    bool _anf84708 = (lit_k != 0u);
+    bool _anf84709 = (is_num && _anf84708);
+    if (_anf84709) {
+        bool _anf84717 = int_lit_fits(lit_k, sneg, sb, sa);
+        if (_anf84717) {
             uint32_t negc = 0u;
             if (sneg) {
                 negc = 1u;
             } else {
             }
-            uint32_t _anf82239 = mk_term(c, (TermTag){ .tag = TermTag_TmLit }, sa, sb, negc, 0u);
-            return _anf82239;
+            uint32_t _anf84743 = mk_term(c, (TermTag){ .tag = TermTag_TmLit }, sa, sb, negc, 0u);
+            return _anf84743;
         } else {
         }
         err_lit_range(c, e, lit_k, false);
@@ -10243,8 +12030,8 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
             bool ok_pi = false;
             uint32_t dom = 0u;
             uint32_t clos = 0u;
-            ValTag match_scrut_3 = ctg;
-            switch (match_scrut_3.tag) {
+            ValTag match_scrut_4 = ctg;
+            switch (match_scrut_4.tag) {
                 case ValTag_VlPi: {
                     ok_pi = true;
                     uint32_t _a138 = cnd.c;
@@ -10257,10 +12044,10 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
                     break;
                 }
             }
-            uint32_t _anf82530 = cnd.a;
-            bool _anf82532 = (_anf82530 >= 10u);
-            bool _anf82533 = (ok_pi && _anf82532);
-            if (_anf82533) {
+            uint32_t _anf85034 = cnd.a;
+            bool _anf85036 = (_anf85034 >= 10u);
+            bool _anf85037 = (ok_pi && _anf85036);
+            if (_anf85037) {
                 err_at(c, e, (KnStr){(const uint8_t*)"a lam cannot have a runtime Fn type; pass the name of a fn instead", 66u});
                 lam_ok = false;
                 (void)xn;
@@ -10322,30 +12109,51 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
     bool len3 = (sb == 3u);
     bool c_check = (is_cons && len3);
     if (c_check) {
-        ValTag match_scrut_4 = tt;
-        switch (match_scrut_4.tag) {
+        ValTag match_scrut_5 = tt;
+        switch (match_scrut_5.tag) {
+            case ValTag_VlVec: {
+                uint32_t _anf85347 = tnd.a;
+                bool _anf85348 = elab_is_meta(c, _anf85347);
+                if (_anf85348) {
+                    uint32_t natv = mk_val(c, (ValTag){ .tag = ValTag_VlNat }, 0u, 0u, 0u, 0u);
+                    uint32_t kv = elab_fresh_meta(c, ctx, e, natv, (KnStr){(const uint8_t*)"k", 1u});
+                    uint32_t sv = mk_val(c, (ValTag){ .tag = ValTag_VlSucc }, kv, 0u, 0u, 0u);
+                    uint32_t _anf85405 = ctx.depth;
+                    uint32_t _anf85409 = tnd.a;
+                    bool ok_1 = core_conv(c, _anf85405, _anf85409, sv);
+                    (void)ok_1;
+                } else {
+                }
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        ValTag match_scrut_6 = tt;
+        switch (match_scrut_6.tag) {
             case ValTag_VlVec: {
                 uint32_t vn_1 = tnd.a;
                 uint32_t va = tnd.b;
-                uint32_t _anf82867 = core_nat_view(c, vn_1);
-                ValNode nnd_1 = DynBuf_ValNode_get(&c->vals, _anf82867);
+                uint32_t _anf85454 = core_nat_view(c, vn_1);
+                ValNode nnd_1 = DynBuf_ValNode_get(&c->vals, _anf85454);
                 ValTag ntg_1 = nnd_1.tag;
-                ValTag match_scrut_5 = ntg_1;
-                switch (match_scrut_5.tag) {
+                ValTag match_scrut_7 = ntg_1;
+                switch (match_scrut_7.tag) {
                     case ValTag_VlSucc: {
-                        uint32_t kv = nnd_1.a;
+                        uint32_t kv_1 = nnd_1.a;
                         uint32_t a1 = sexp_list_get(c, e, 1u);
                         uint32_t a2 = sexp_list_get(c, e, 2u);
                         uint32_t ht = elab_check(c, ctx, a1, va);
                         bool _a141 = c->has_err;
                         if (_a141) {
-                            (void)kv;
+                            (void)kv_1;
                             (void)a2;
                             (void)ht;
                             return 0u;
                         } else {
                         }
-                        uint32_t vka = mk_val(c, (ValTag){ .tag = ValTag_VlVec }, kv, va, 0u, 0u);
+                        uint32_t vka = mk_val(c, (ValTag){ .tag = ValTag_VlVec }, kv_1, va, 0u, 0u);
                         uint32_t tlt = elab_check(c, ctx, a2, vka);
                         bool _a142 = c->has_err;
                         if (_a142) {
@@ -10355,7 +12163,7 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
                         } else {
                         }
                         uint32_t _a143 = ctx.depth;
-                        uint32_t kt = core_quote(c, _a143, kv);
+                        uint32_t kt = core_quote(c, _a143, kv_1);
                         uint32_t ct = mk_term(c, (TermTag){ .tag = TermTag_TmCons }, kt, ht, tlt, 0u);
                         return ct;
                     }
@@ -10377,6 +12185,13 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
         return t_2;
     } else {
     }
+    uint32_t ca = elab_check_app_imp(c, ctx, e, ty);
+    uint32_t _anf85694 = none_id();
+    bool _anf85695 = (ca != _anf85694);
+    if (_anf85695) {
+        return ca;
+    } else {
+    }
     InferRes ir = elab_infer(c, ctx, e);
     bool _a144 = c->has_err;
     if (_a144) {
@@ -10386,7 +12201,7 @@ uint32_t elab_check(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
     }
     uint32_t _a145 = ctx.depth;
     uint32_t _a146 = ir.ty;
-    bool cok = core_conv(c, _a145, _a146, ty);
+    bool cok = core_sub(c, _a145, _a146, ty);
     if (cok) {
         uint32_t _a147 = ir.term;
         return _a147;
@@ -10552,6 +12367,1207 @@ Ctx add_decr_for(Comp* restrict c, Ctx base, Ctx target, uint32_t svar, uint32_t
     return out;
 }
 
+uint32_t find_ind(const Comp* restrict c, uint32_t name) {
+    uint32_t i = 0u;
+    while (true) {
+        uint32_t _anf86700 = (&c->inds)->len;
+        bool _anf86701 = (i < _anf86700);
+        if (_anf86701) {
+        } else {
+            break;
+        }
+        IndDef _anf86714 = DynBuf_IndDef_get(&c->inds, i);
+        uint32_t _anf86716 = _anf86714.name;
+        bool _anf86718 = span_eq(c, _anf86716, name);
+        if (_anf86718) {
+            return i;
+        } else {
+        }
+        uint32_t _anf86730 = (uint32_t)(i + 1u);
+        i = _anf86730;
+    }
+    uint32_t _anf86735 = none_id();
+    return _anf86735;
+}
+
+bool sexp_mentions(const Comp* restrict c, uint32_t s, uint32_t name) {
+    uint32_t sp = sexp_atom_span(c, s);
+    uint32_t _anf86774 = none_id();
+    bool _anf86775 = (sp != _anf86774);
+    if (_anf86775) {
+        bool _anf86784 = span_eq(c, sp, name);
+        return _anf86784;
+    } else {
+    }
+    bool _anf86795 = sexp_is_list(c, s);
+    bool _anf86796 = (!(_anf86795));
+    if (_anf86796) {
+        return false;
+    } else {
+    }
+    uint32_t i = 0u;
+    while (true) {
+        uint32_t _anf86816 = sexp_list_len(c, s);
+        bool _anf86817 = (i < _anf86816);
+        if (_anf86817) {
+        } else {
+            break;
+        }
+        uint32_t _anf86829 = sexp_list_get(c, s, i);
+        bool _anf86831 = sexp_mentions(c, _anf86829, name);
+        if (_anf86831) {
+            return true;
+        } else {
+        }
+        uint32_t _anf86843 = (uint32_t)(i + 1u);
+        i = _anf86843;
+    }
+    return false;
+}
+
+uint32_t ind_occurrence(const Comp* restrict c, uint32_t s, uint32_t name, const DynBuf_uint32_t* restrict pnames) {
+    uint32_t none = none_id();
+    bool _anf86892 = sexp_mentions(c, s, name);
+    bool _anf86893 = (!(_anf86892));
+    if (_anf86893) {
+        (void)pnames;
+        (void)none;
+        return 0u;
+    } else {
+    }
+    uint32_t np = (pnames)->len;
+    uint32_t _anf86915 = sexp_atom_span(c, s);
+    bool _anf86917 = (_anf86915 != none);
+    if (_anf86917) {
+        bool _anf86923 = (np == 0u);
+        if (_anf86923) {
+            return 1u;
+        } else {
+        }
+        return 3u;
+    } else {
+    }
+    uint32_t len = sexp_list_len(c, s);
+    uint32_t _anf86960 = sexp_list_get(c, s, 0u);
+    uint32_t hsp = sexp_atom_span(c, _anf86960);
+    bool _anf86967 = (hsp != none);
+    if (_anf86967) {
+        bool _anf86976 = span_eq(c, hsp, name);
+        if (_anf86976) {
+            uint32_t _anf86984 = (uint32_t)(np + 1u);
+            bool _anf86985 = (len != _anf86984);
+            if (_anf86985) {
+                return 3u;
+            } else {
+            }
+            uint32_t i = 0u;
+            while (true) {
+                bool _anf87001 = (i < np);
+                if (_anf87001) {
+                } else {
+                    break;
+                }
+                uint32_t _anf87018 = (uint32_t)(i + 1u);
+                uint32_t _anf87019 = sexp_list_get(c, s, _anf87018);
+                uint32_t asp = sexp_atom_span(c, _anf87019);
+                bool _anf87026 = (asp == none);
+                if (_anf87026) {
+                    return 3u;
+                } else {
+                }
+                uint32_t _anf87043 = DynBuf_uint32_t_get(pnames, i);
+                bool _anf87044 = span_eq(c, asp, _anf87043);
+                bool _anf87045 = (!(_anf87044));
+                if (_anf87045) {
+                    return 3u;
+                } else {
+                }
+                uint32_t _anf87057 = (uint32_t)(i + 1u);
+                i = _anf87057;
+            }
+            return 1u;
+        } else {
+        }
+    } else {
+    }
+    bool is_fun = false;
+    bool _anf87076 = (len == 3u);
+    if (_anf87076) {
+        bool _anf87087 = sexp_head_is(c, s, (KnStr){(const uint8_t*)"->", 2u});
+        bool _anf87094 = sexp_head_is(c, s, (KnStr){(const uint8_t*)"Pi", 2u});
+        bool _anf87095 = (_anf87087 || _anf87094);
+        is_fun = _anf87095;
+    } else {
+    }
+    if (is_fun) {
+        uint32_t _anf87113 = sexp_list_get(c, s, 1u);
+        bool _anf87115 = sexp_mentions(c, _anf87113, name);
+        if (_anf87115) {
+            return 3u;
+        } else {
+        }
+        uint32_t _anf87136 = sexp_list_get(c, s, 2u);
+        uint32_t r = ind_occurrence(c, _anf87136, name, pnames);
+        bool _anf87147 = (r == 3u);
+        if (_anf87147) {
+            return 3u;
+        } else {
+        }
+        return 2u;
+    } else {
+    }
+    return 3u;
+}
+
+uint32_t elab_ind_ctor(Comp* restrict c, Ctx ctx, uint32_t cs, uint32_t ii, uint32_t iname, const DynBuf_uint32_t* restrict pnames, const DynBuf_ParsedParam* restrict ps, bool is_prop, uint32_t level) {
+    bool _anf87220 = sexp_is_list(c, cs);
+    bool okf = _anf87220;
+    if (okf) {
+        uint32_t _anf87233 = sexp_list_len(c, cs);
+        bool _anf87235 = (_anf87233 >= 1u);
+        okf = _anf87235;
+    } else {
+    }
+    bool _anf87242 = (!(okf));
+    if (_anf87242) {
+        err_at(c, cs, (KnStr){(const uint8_t*)"expected a constructor (name (x T) ...)", 39u});
+        (void)ctx;
+        (void)ii;
+        (void)iname;
+        (void)pnames;
+        (void)ps;
+        (void)is_prop;
+        (void)level;
+        return 0u;
+    } else {
+    }
+    uint32_t s_cn = sexp_list_get(c, cs, 0u);
+    uint32_t cn = check_name(c, s_cn);
+    bool _anf87283 = c->has_err;
+    if (_anf87283) {
+        (void)ctx;
+        (void)ii;
+        (void)iname;
+        (void)pnames;
+        (void)ps;
+        (void)is_prop;
+        (void)level;
+        (void)cn;
+        return 0u;
+    } else {
+    }
+    bool _anf87298 = ensure_fresh(c, s_cn, cn);
+    bool _anf87299 = (!(_anf87298));
+    if (_anf87299) {
+        (void)ctx;
+        (void)ii;
+        (void)iname;
+        (void)pnames;
+        (void)ps;
+        (void)is_prop;
+        (void)level;
+        return 0u;
+    } else {
+    }
+    uint32_t np = (pnames)->len;
+    uint32_t _anf87324 = sexp_list_len(c, cs);
+    uint32_t nf = (uint32_t)(_anf87324 - 1u);
+    bool _anf87332 = (nf > 32u);
+    if (_anf87332) {
+        err_at(c, cs, (KnStr){(const uint8_t*)"expected at most 32 fields in a constructor", 43u});
+        (void)ctx;
+        (void)ii;
+        (void)iname;
+        (void)ps;
+        (void)is_prop;
+        (void)level;
+        (void)np;
+        return 0u;
+    } else {
+    }
+    Ctx cc = ctx;
+    DynBuf_uint32_t fnames = DynBuf_uint32_t_new(8u);
+    DynBuf_uint32_t ftms = DynBuf_uint32_t_new(8u);
+    uint32_t recmask = 0u;
+    bool all_prop = true;
+    bool bad = false;
+    uint32_t f = 0u;
+    while (true) {
+        bool _anf87393 = (f < nf);
+        if (_anf87393) {
+        } else {
+            break;
+        }
+        uint32_t _anf87406 = (uint32_t)(f + 1u);
+        uint32_t b = sexp_list_get(c, cs, _anf87406);
+        bool _anf87417 = sexp_is_list(c, b);
+        bool okb = _anf87417;
+        if (okb) {
+            uint32_t _anf87430 = sexp_list_len(c, b);
+            bool _anf87432 = (_anf87430 == 2u);
+            okb = _anf87432;
+        } else {
+        }
+        bool _anf87439 = (!(okb));
+        if (_anf87439) {
+            err_at(c, b, (KnStr){(const uint8_t*)"expected a field (x T)", 22u});
+            bad = true;
+            break;
+        } else {
+        }
+        uint32_t _anf87470 = sexp_list_get(c, b, 0u);
+        uint32_t x = check_name(c, _anf87470);
+        bool _anf87477 = c->has_err;
+        if (_anf87477) {
+            bad = true;
+            (void)x;
+            break;
+        } else {
+        }
+        uint32_t ts = sexp_list_get(c, b, 1u);
+        uint32_t occ = ind_occurrence(c, ts, iname, pnames);
+        bool _anf87518 = (occ == 3u);
+        if (_anf87518) {
+            bool _anf87526 = err_at_start(c, ts);
+            if (_anf87526) {
+                err_append_str(c, (KnStr){(const uint8_t*)"positivity: '", 13u});
+                err_append_span(c, iname);
+                err_append_str(c, (KnStr){(const uint8_t*)"' may appear in a field type only as itself applied to its parameters in order, or as the result of a function field (-> X that); found '", 137u});
+                err_append_sexp(c, ts);
+                err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
+            } else {
+            }
+            bad = true;
+            (void)x;
+            break;
+        } else {
+        }
+        bool _anf87572 = (occ == 1u);
+        if (_anf87572) {
+            uint32_t _anf87581 = (uint32_t)((f) < 32u ? (1u) << (f) : 0u);
+            uint32_t _anf87582 = (uint32_t)(recmask | _anf87581);
+            recmask = _anf87582;
+        } else {
+        }
+        InferRes fs = elab_sort(c, cc, ts);
+        bool _anf87602 = c->has_err;
+        if (_anf87602) {
+            bad = true;
+            (void)x;
+            (void)fs;
+            break;
+        } else {
+        }
+        uint32_t sv = fs.ty;
+        bool _anf87628 = sort_is_prop(c, sv);
+        bool _anf87629 = (!(_anf87628));
+        if (_anf87629) {
+            all_prop = false;
+            bool _anf87639 = (!(is_prop));
+            uint32_t _anf87646 = sort_level(c, sv);
+            bool _anf87648 = (_anf87646 > level);
+            bool _anf87649 = (_anf87639 && _anf87648);
+            if (_anf87649) {
+                bool _anf87657 = err_at_start(c, ts);
+                if (_anf87657) {
+                    err_append_str(c, (KnStr){(const uint8_t*)"universe: the field '", 21u});
+                    err_append_span(c, x);
+                    err_append_str(c, (KnStr){(const uint8_t*)"' has a type in ", 16u});
+                    err_append_val(c, cc, sv);
+                    err_append_str(c, (KnStr){(const uint8_t*)", above the universe of '", 25u});
+                    err_append_span(c, iname);
+                    err_append_str(c, (KnStr){(const uint8_t*)"'; declare it with (ret (Type ", 30u});
+                    uint32_t _anf87711 = sort_level(c, sv);
+                    err_append_u32(c, _anf87711);
+                    err_append_str(c, (KnStr){(const uint8_t*)"))", 2u});
+                } else {
+                }
+                bad = true;
+                break;
+            } else {
+            }
+        } else {
+        }
+        uint32_t _anf87742 = cc.env;
+        uint32_t _anf87746 = fs.term;
+        uint32_t tv = core_eval(c, _anf87742, _anf87746);
+        Ctx _anf87758 = ctx_bind(c, cc, x, tv);
+        cc = _anf87758;
+        DynBuf_uint32_t_push(&fnames, x);
+        uint32_t _anf87769 = fs.term;
+        DynBuf_uint32_t_push(&ftms, _anf87769);
+        uint32_t _anf87776 = (uint32_t)(f + 1u);
+        f = _anf87776;
+    }
+    if (bad) {
+        free(fnames.data);
+        free(ftms.data);
+        (void)ii;
+        (void)ps;
+        (void)np;
+        return 0u;
+    } else {
+    }
+    uint32_t dd = (uint32_t)(np + nf);
+    uint32_t _anf87814 = mk_term(c, (TermTag){ .tag = TermTag_TmGlobal }, iname, 0u, 0u, 0u);
+    uint32_t res = _anf87814;
+    uint32_t k = 0u;
+    while (true) {
+        bool _anf87825 = (k < np);
+        if (_anf87825) {
+        } else {
+            break;
+        }
+        uint32_t _anf87839 = (uint32_t)(dd - 1u);
+        uint32_t _anf87841 = (uint32_t)(_anf87839 - k);
+        uint32_t vt = mk_term(c, (TermTag){ .tag = TermTag_TmVar }, _anf87841, 0u, 0u, 0u);
+        uint32_t _anf87858 = mk_term(c, (TermTag){ .tag = TermTag_TmApp }, res, vt, 0u, 0u);
+        res = _anf87858;
+        uint32_t _anf87865 = (uint32_t)(k + 1u);
+        k = _anf87865;
+    }
+    uint32_t ty_tm = res;
+    uint32_t j = nf;
+    while (true) {
+        bool _anf87882 = (j > 0u);
+        if (_anf87882) {
+        } else {
+            break;
+        }
+        uint32_t _anf87888 = (uint32_t)(j - 1u);
+        j = _anf87888;
+        uint32_t _anf87901 = DynBuf_uint32_t_get(&fnames, j);
+        uint32_t _anf87905 = DynBuf_uint32_t_get(&ftms, j);
+        uint32_t _anf87907 = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, 2u, _anf87901, _anf87905, ty_tm);
+        ty_tm = _anf87907;
+    }
+    free(fnames.data);
+    free(ftms.data);
+    j = np;
+    while (true) {
+        bool _anf87924 = (j > 0u);
+        if (_anf87924) {
+        } else {
+            break;
+        }
+        uint32_t _anf87930 = (uint32_t)(j - 1u);
+        j = _anf87930;
+        ParsedParam pp = DynBuf_ParsedParam_get(ps, j);
+        uint32_t _anf87952 = pp.name;
+        uint32_t _anf87956 = pp.ty_tm;
+        uint32_t _anf87958 = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, 5u, _anf87952, _anf87956, ty_tm);
+        ty_tm = _anf87958;
+    }
+    uint32_t tyv = core_eval(c, 0u, ty_tm);
+    GDefNode _anf87984 = (GDefNode){cn, tyv, 0u, false, dd};
+    DynBuf_GDefNode_push(&c->gdefs, _anf87984);
+    IndCtor _anf87996 = (IndCtor){cn, ii, nf, recmask};
+    DynBuf_IndCtor_push(&c->ind_ctors, _anf87996);
+    if (all_prop) {
+        return 1u;
+    } else {
+    }
+    return 2u;
+}
+
+bool ind_fail(Comp* restrict c, uint32_t name) {
+    err_append_str(c, (KnStr){(const uint8_t*)"\n  in inductive '", 17u});
+    err_append_span(c, name);
+    err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
+    return false;
+}
+
+bool elab_inductive(Comp* restrict c, uint32_t d) {
+    uint32_t len = sexp_list_len(c, d);
+    bool _anf88083 = (len >= 4u);
+    bool ok_form = _anf88083;
+    if (ok_form) {
+        uint32_t _anf88100 = sexp_list_get(c, d, 3u);
+        bool _anf88102 = sexp_head_is(c, _anf88100, (KnStr){(const uint8_t*)"ret", 3u});
+        ok_form = _anf88102;
+    } else {
+    }
+    if (ok_form) {
+        uint32_t _anf88122 = sexp_list_get(c, d, 3u);
+        uint32_t _anf88123 = sexp_list_len(c, _anf88122);
+        bool _anf88125 = (_anf88123 == 2u);
+        ok_form = _anf88125;
+    } else {
+    }
+    bool _anf88132 = (!(ok_form));
+    if (_anf88132) {
+        err_at(c, d, (KnStr){(const uint8_t*)"expected (inductive Name (params (0 A Type) ...) (ret Prop) (ctor (x T) ...) ...)", 81u});
+        return false;
+    } else {
+    }
+    uint32_t s_name = sexp_list_get(c, d, 1u);
+    uint32_t name = check_name(c, s_name);
+    bool _anf88173 = c->has_err;
+    if (_anf88173) {
+        (void)name;
+        return false;
+    } else {
+    }
+    bool _anf88188 = ensure_fresh(c, s_name, name);
+    bool _anf88189 = (!(_anf88188));
+    if (_anf88189) {
+        return false;
+    } else {
+    }
+    DynBuf_ParsedParam ps = DynBuf_ParsedParam_new(8u);
+    Ctx ctx0 = ctx_empty();
+    uint32_t _anf88227 = sexp_list_get(c, d, 2u);
+    Ctx ctx = elab_params(c, ctx0, _anf88227, false, &ps);
+    bool _anf88238 = c->has_err;
+    if (_anf88238) {
+        free(ps.data);
+        bool _anf88249 = ind_fail(c, name);
+        (void)ctx;
+        return _anf88249;
+    } else {
+    }
+    uint32_t np = (&ps)->len;
+    DynBuf_uint32_t pnames = DynBuf_uint32_t_new(8u);
+    uint32_t k = 0u;
+    bool bad_mode = false;
+    while (true) {
+        bool _anf88284 = (k < np);
+        if (_anf88284) {
+        } else {
+            break;
+        }
+        ParsedParam pp = DynBuf_ParsedParam_get(&ps, k);
+        uint32_t _anf88299 = pp.name;
+        DynBuf_uint32_t_push(&pnames, _anf88299);
+        uint32_t _anf88307 = pp.mode;
+        bool _anf88309 = (_anf88307 != 0u);
+        uint32_t _anf88314 = pp.mode;
+        bool _anf88316 = (_anf88314 != 5u);
+        bool _anf88317 = (_anf88309 && _anf88316);
+        if (_anf88317) {
+            uint32_t _anf88326 = pp.sexp;
+            err_at(c, _anf88326, (KnStr){(const uint8_t*)"expected an erased parameter (0 A T): the parameters of an inductive exist only in types", 88u});
+            bad_mode = true;
+            break;
+        } else {
+        }
+        uint32_t _anf88342 = (uint32_t)(k + 1u);
+        k = _anf88342;
+    }
+    if (bad_mode) {
+        free(ps.data);
+        free(pnames.data);
+        bool _anf88360 = ind_fail(c, name);
+        (void)ctx;
+        return _anf88360;
+    } else {
+    }
+    uint32_t _anf88378 = sexp_list_get(c, d, 3u);
+    uint32_t ret_s = sexp_list_get(c, _anf88378, 1u);
+    InferRes rs = elab_sort(c, ctx, ret_s);
+    bool _anf88398 = c->has_err;
+    if (_anf88398) {
+        free(ps.data);
+        free(pnames.data);
+        bool _anf88412 = ind_fail(c, name);
+        (void)rs;
+        return _anf88412;
+    } else {
+    }
+    uint32_t _anf88431 = ctx.env;
+    uint32_t _anf88435 = rs.term;
+    uint32_t _anf88436 = core_eval(c, _anf88431, _anf88435);
+    uint32_t rv = core_force(c, _anf88436);
+    ValNode rn = DynBuf_ValNode_get(&c->vals, rv);
+    bool is_sort = false;
+    ValTag _anf88460 = rn.tag;
+    ValTag match_scrut = _anf88460;
+    switch (match_scrut.tag) {
+        case ValTag_VlType: {
+            is_sort = true;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    bool _anf88473 = (!(is_sort));
+    if (_anf88473) {
+        err_at(c, ret_s, (KnStr){(const uint8_t*)"expected (ret Prop), (ret Type) or (ret (Type n))", 49u});
+        free(ps.data);
+        free(pnames.data);
+        bool _anf88494 = ind_fail(c, name);
+        return _anf88494;
+    } else {
+    }
+    uint32_t _anf88506 = rn.b;
+    bool is_prop = (_anf88506 == 1u);
+    uint32_t level = rn.a;
+    uint32_t _anf88525 = rs.term;
+    uint32_t ty_tm = _anf88525;
+    uint32_t j = np;
+    while (true) {
+        bool _anf88536 = (j > 0u);
+        if (_anf88536) {
+        } else {
+            break;
+        }
+        uint32_t _anf88542 = (uint32_t)(j - 1u);
+        j = _anf88542;
+        ParsedParam pp_1 = DynBuf_ParsedParam_get(&ps, j);
+        uint32_t _anf88564 = pp_1.name;
+        uint32_t _anf88568 = pp_1.ty_tm;
+        uint32_t _anf88570 = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, 0u, _anf88564, _anf88568, ty_tm);
+        ty_tm = _anf88570;
+    }
+    uint32_t gidx = (&c->gdefs)->len;
+    uint32_t tyv = core_eval(c, 0u, ty_tm);
+    GDefNode _anf88607 = (GDefNode){name, tyv, 0u, false, np};
+    DynBuf_GDefNode_push(&c->gdefs, _anf88607);
+    uint32_t ii = (&c->inds)->len;
+    uint32_t cstart = (&c->ind_ctors)->len;
+    IndDef _anf88644 = (IndDef){name, np, is_prop, level, cstart, 0u, false};
+    DynBuf_IndDef_push(&c->inds, _anf88644);
+    bool all_prop = true;
+    uint32_t nctors = 0u;
+    bool failed = false;
+    uint32_t i = 4u;
+    while (true) {
+        bool _anf88670 = (i < len);
+        if (_anf88670) {
+        } else {
+            break;
+        }
+        uint32_t _anf88686 = sexp_list_get(c, d, i);
+        uint32_t r = elab_ind_ctor(c, ctx, _anf88686, ii, name, &pnames, &ps, is_prop, level);
+        bool _anf88703 = (r == 0u);
+        if (_anf88703) {
+            failed = true;
+            break;
+        } else {
+        }
+        bool _anf88717 = (r == 2u);
+        if (_anf88717) {
+            all_prop = false;
+        } else {
+        }
+        uint32_t _anf88730 = (uint32_t)(nctors + 1u);
+        nctors = _anf88730;
+        uint32_t _anf88737 = (uint32_t)(i + 1u);
+        i = _anf88737;
+    }
+    free(ps.data);
+    free(pnames.data);
+    if (failed) {
+        DynBuf_GDefNode_trunc(&c->gdefs, gidx);
+        DynBuf_IndDef_trunc(&c->inds, ii);
+        DynBuf_IndCtor_trunc(&c->ind_ctors, cstart);
+        bool _anf88776 = ind_fail(c, name);
+        return _anf88776;
+    } else {
+    }
+    bool _anf88787 = (!(is_prop));
+    bool _anf88792 = (nctors <= 1u);
+    bool _anf88794 = (_anf88792 && all_prop);
+    bool large = (_anf88787 || _anf88794);
+    IndDef _anf88811 = (IndDef){name, np, is_prop, level, cstart, nctors, large};
+    DynBuf_IndDef_set(&c->inds, ii, _anf88811);
+    return true;
+}
+
+uint32_t elab_match_ind(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t st, uint32_t sty, uint32_t svar, uint32_t goal, uint32_t ii) {
+    uint32_t none = none_id();
+    IndDef idf = DynBuf_IndDef_get(&c->inds, ii);
+    uint32_t np = idf.nparams;
+    uint32_t nc = idf.clen;
+    bool _anf88900 = idf.is_prop;
+    bool _anf88905 = idf.large;
+    bool _anf88906 = (!(_anf88905));
+    bool _anf88907 = (_anf88900 && _anf88906);
+    if (_anf88907) {
+        bool _anf88917 = elab_type_is_prop(c, ctx, goal);
+        bool _anf88918 = (!(_anf88917));
+        if (_anf88918) {
+            bool _anf88926 = err_at_start(c, e);
+            if (_anf88926) {
+                err_append_str(c, (KnStr){(const uint8_t*)"cannot eliminate a proof of '", 29u});
+                uint32_t _anf88941 = idf.name;
+                err_append_span(c, _anf88941);
+                err_append_str(c, (KnStr){(const uint8_t*)"' into ", 7u});
+                err_append_val(c, ctx, goal);
+                err_append_str(c, (KnStr){(const uint8_t*)", which is not a proposition: matching on such a proof can only build another proof", 83u});
+            } else {
+            }
+            (void)st;
+            (void)sty;
+            (void)svar;
+            (void)none;
+            (void)np;
+            (void)nc;
+            return 0u;
+        } else {
+        }
+    } else {
+    }
+    ValNode snd = DynBuf_ValNode_get(&c->vals, sty);
+    DynBuf_uint32_t pargs = DynBuf_uint32_t_new(8u);
+    uint32_t _anf89003 = snd.c;
+    uint32_t _anf89007 = snd.d;
+    bool okp = core_spine_args(c, _anf89003, _anf89007, &pargs);
+    DynBuf_uint32_t cls = DynBuf_uint32_t_new(8u);
+    uint32_t k = 0u;
+    while (true) {
+        bool _anf89031 = (k < nc);
+        if (_anf89031) {
+        } else {
+            break;
+        }
+        DynBuf_uint32_t_push(&cls, none);
+        uint32_t _anf89041 = (uint32_t)(k + 1u);
+        k = _anf89041;
+    }
+    uint32_t wild = none;
+    bool _anf89054 = (!(okp));
+    bool bad = _anf89054;
+    if (bad) {
+        err_at(c, e, (KnStr){(const uint8_t*)"cannot match on a value of this type", 36u});
+    } else {
+    }
+    uint32_t len = sexp_list_len(c, e);
+    uint32_t i = 2u;
+    while (true) {
+        bool _anf89088 = (!(bad));
+        bool _anf89092 = (i < len);
+        bool _anf89093 = (_anf89088 && _anf89092);
+        if (_anf89093) {
+        } else {
+            break;
+        }
+        uint32_t cl = sexp_list_get(c, e, i);
+        bool _anf89114 = sexp_is_list(c, cl);
+        bool ok2 = _anf89114;
+        if (ok2) {
+            uint32_t _anf89127 = sexp_list_len(c, cl);
+            bool _anf89129 = (_anf89127 == 2u);
+            ok2 = _anf89129;
+        } else {
+        }
+        bool _anf89136 = (!(ok2));
+        if (_anf89136) {
+            err_at(c, cl, (KnStr){(const uint8_t*)"expected clause (pattern body)", 30u});
+            bad = true;
+            break;
+        } else {
+        }
+        uint32_t pat = sexp_list_get(c, cl, 0u);
+        uint32_t _anf89173 = sexp_atom_span(c, pat);
+        uint32_t csp = _anf89173;
+        bool _anf89179 = (csp == none);
+        if (_anf89179) {
+            bool _anf89187 = sexp_is_list(c, pat);
+            if (_anf89187) {
+                uint32_t _anf89196 = sexp_list_len(c, pat);
+                bool _anf89198 = (_anf89196 > 0u);
+                if (_anf89198) {
+                    uint32_t _anf89212 = sexp_list_get(c, pat, 0u);
+                    uint32_t _anf89213 = sexp_atom_span(c, _anf89212);
+                    csp = _anf89213;
+                } else {
+                }
+            } else {
+            }
+        } else {
+        }
+        bool _anf89225 = (csp == none);
+        if (_anf89225) {
+            err_at(c, pat, (KnStr){(const uint8_t*)"bad pattern: expected ctor, (ctor x ...) or _", 45u});
+            bad = true;
+            break;
+        } else {
+        }
+        bool _anf89249 = span_eq_str(c, csp, (KnStr){(const uint8_t*)"_", 1u});
+        if (_anf89249) {
+            bool _anf89255 = (wild != none);
+            if (_anf89255) {
+                err_at(c, cl, (KnStr){(const uint8_t*)"duplicate wildcard clause", 25u});
+                bad = true;
+                break;
+            } else {
+            }
+            uint32_t _anf89280 = sexp_list_get(c, cl, 1u);
+            wild = _anf89280;
+            uint32_t _anf89287 = (uint32_t)(i + 1u);
+            i = _anf89287;
+            continue;
+        } else {
+        }
+        uint32_t ci = ind_ctor_index(c, ii, csp);
+        bool _anf89309 = (ci == none);
+        if (_anf89309) {
+            bool _anf89317 = err_at_start(c, pat);
+            if (_anf89317) {
+                err_append_str(c, (KnStr){(const uint8_t*)"inductive '", 11u});
+                uint32_t _anf89332 = idf.name;
+                err_append_span(c, _anf89332);
+                err_append_str(c, (KnStr){(const uint8_t*)"' has no such variant '", 23u});
+                err_append_span(c, csp);
+                err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
+            } else {
+            }
+            bad = true;
+            break;
+        } else {
+        }
+        uint32_t _anf89367 = DynBuf_uint32_t_get(&cls, ci);
+        bool _anf89369 = (_anf89367 != none);
+        if (_anf89369) {
+            bool _anf89377 = err_at_start(c, cl);
+            if (_anf89377) {
+                err_append_str(c, (KnStr){(const uint8_t*)"duplicate clause for '", 22u});
+                err_append_span(c, csp);
+                err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
+            } else {
+            }
+            bad = true;
+            break;
+        } else {
+        }
+        DynBuf_uint32_t_set(&cls, ci, cl);
+        uint32_t _anf89417 = (uint32_t)(i + 1u);
+        i = _anf89417;
+    }
+    uint32_t first = none;
+    uint32_t j = nc;
+    while (true) {
+        bool _anf89434 = (!(bad));
+        bool _anf89438 = (j > 0u);
+        bool _anf89439 = (_anf89434 && _anf89438);
+        if (_anf89439) {
+        } else {
+            break;
+        }
+        uint32_t _anf89445 = (uint32_t)(j - 1u);
+        j = _anf89445;
+        uint32_t cl_1 = DynBuf_uint32_t_get(&cls, j);
+        uint32_t _anf89469 = idf.cstart;
+        uint32_t _anf89471 = (uint32_t)(_anf89469 + j);
+        IndCtor ct = DynBuf_IndCtor_get(&c->ind_ctors, _anf89471);
+        uint32_t nf = ct.nfields;
+        uint32_t pat_1 = none;
+        uint32_t body = wild;
+        bool _anf89497 = (cl_1 == none);
+        if (_anf89497) {
+            bool _anf89503 = (wild == none);
+            if (_anf89503) {
+                bool _anf89511 = err_at_start(c, e);
+                if (_anf89511) {
+                    err_append_str(c, (KnStr){(const uint8_t*)"non-exhaustive match: missing clause for '", 42u});
+                    uint32_t _anf89526 = ct.name;
+                    err_append_span(c, _anf89526);
+                    err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
+                } else {
+                }
+                bad = true;
+                (void)nf;
+                (void)pat_1;
+                (void)body;
+                break;
+            } else {
+            }
+        } else {
+            uint32_t _anf89554 = sexp_list_get(c, cl_1, 0u);
+            pat_1 = _anf89554;
+            uint32_t _anf89564 = sexp_list_get(c, cl_1, 1u);
+            body = _anf89564;
+        }
+        bool pat_list = false;
+        bool _anf89577 = (pat_1 != none);
+        if (_anf89577) {
+            bool _anf89586 = sexp_is_list(c, pat_1);
+            pat_list = _anf89586;
+            uint32_t nv = 0u;
+            if (pat_list) {
+                uint32_t _anf89604 = sexp_list_len(c, pat_1);
+                uint32_t _anf89606 = (uint32_t)(_anf89604 - 1u);
+                nv = _anf89606;
+            } else {
+            }
+            bool _anf89614 = (nv != nf);
+            if (_anf89614) {
+                bool _anf89622 = err_at_start(c, pat_1);
+                if (_anf89622) {
+                    err_append_str(c, (KnStr){(const uint8_t*)"expected the pattern of '", 25u});
+                    uint32_t _anf89637 = ct.name;
+                    err_append_span(c, _anf89637);
+                    err_append_str(c, (KnStr){(const uint8_t*)"' to bind its ", 14u});
+                    err_append_u32(c, nf);
+                    err_append_str(c, (KnStr){(const uint8_t*)" field(s): (", 12u});
+                    uint32_t _anf89664 = ct.name;
+                    err_append_span(c, _anf89664);
+                    err_append_str(c, (KnStr){(const uint8_t*)" x ...), or just the name when it has none", 42u});
+                } else {
+                }
+                bad = true;
+                break;
+            } else {
+            }
+        } else {
+        }
+        uint32_t _anf89695 = ct.name;
+        uint32_t gi = find_gdef(c, _anf89695);
+        GDefNode _anf89708 = DynBuf_GDefNode_get(&c->gdefs, gi);
+        uint32_t _anf89710 = _anf89708.ty;
+        uint32_t fty = _anf89710;
+        uint32_t p = 0u;
+        while (true) {
+            uint32_t _anf89722 = (&pargs)->len;
+            bool _anf89723 = (p < _anf89722);
+            if (_anf89723) {
+            } else {
+                break;
+            }
+            uint32_t _anf89738 = core_force(c, fty);
+            ValNode pn = DynBuf_ValNode_get(&c->vals, _anf89738);
+            uint32_t _anf89750 = pn.d;
+            uint32_t _anf89754 = DynBuf_uint32_t_get(&pargs, p);
+            uint32_t _anf89755 = core_apply_clos1(c, _anf89750, _anf89754);
+            fty = _anf89755;
+            uint32_t _anf89762 = (uint32_t)(p + 1u);
+            p = _anf89762;
+        }
+        Ctx cc = ctx;
+        uint32_t _anf89782 = ct.name;
+        uint32_t _anf89785 = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 1u, _anf89782, 0u, 0u);
+        uint32_t cv = _anf89785;
+        p = 0u;
+        while (true) {
+            uint32_t _anf89796 = (&pargs)->len;
+            bool _anf89797 = (p < _anf89796);
+            if (_anf89797) {
+            } else {
+                break;
+            }
+            uint32_t _anf89808 = DynBuf_uint32_t_get(&pargs, p);
+            uint32_t _anf89809 = core_app(c, cv, _anf89808);
+            cv = _anf89809;
+            uint32_t _anf89816 = (uint32_t)(p + 1u);
+            p = _anf89816;
+        }
+        uint32_t f = 0u;
+        while (true) {
+            bool _anf89828 = (f < nf);
+            if (_anf89828) {
+            } else {
+                break;
+            }
+            uint32_t _anf89843 = core_force(c, fty);
+            ValNode pn_1 = DynBuf_ValNode_get(&c->vals, _anf89843);
+            uint32_t x = 0u;
+            if (pat_list) {
+                uint32_t _anf89868 = (uint32_t)(f + 1u);
+                uint32_t _anf89869 = sexp_list_get(c, pat_1, _anf89868);
+                uint32_t _anf89870 = check_name(c, _anf89869);
+                x = _anf89870;
+                bool _anf89876 = c->has_err;
+                if (_anf89876) {
+                    (void)pn_1;
+                    break;
+                } else {
+                }
+            } else {
+                uint32_t _anf89891 = pool_intern_str(c, (KnStr){(const uint8_t*)"_", 1u});
+                x = _anf89891;
+            }
+            uint32_t lvl = cc.depth;
+            uint32_t _anf89916 = pn_1.c;
+            Ctx _anf89917 = ctx_bind(c, cc, x, _anf89916);
+            Ctx c2 = _anf89917;
+            uint32_t _anf89926 = ct.recmask;
+            uint32_t _anf89928 = (uint32_t)((f) < 32u ? (_anf89926) >> (f) : 0u);
+            uint32_t _anf89930 = (uint32_t)(_anf89928 & 1u);
+            bool _anf89932 = (_anf89930 != 0u);
+            if (_anf89932) {
+                Ctx _anf89944 = add_decr_for(c, ctx, c2, svar, lvl);
+                c2 = _anf89944;
+            } else {
+            }
+            cc = c2;
+            uint32_t xv = vl_var(c, lvl);
+            uint32_t _anf89971 = core_app(c, cv, xv);
+            cv = _anf89971;
+            uint32_t _anf89982 = pn_1.d;
+            uint32_t _anf89984 = core_apply_clos1(c, _anf89982, xv);
+            fty = _anf89984;
+            uint32_t _anf89991 = (uint32_t)(f + 1u);
+            f = _anf89991;
+        }
+        bool _anf89998 = c->has_err;
+        if (_anf89998) {
+            bad = true;
+            break;
+        } else {
+        }
+        RefineRes rr = elab_refine(c, cc, svar, cv, none, 0u, goal);
+        Ctx _anf90035 = rr.ctx;
+        uint32_t _anf90040 = rr.goal;
+        uint32_t bt = elab_check(c, _anf90035, body, _anf90040);
+        bool _anf90047 = c->has_err;
+        if (_anf90047) {
+            bad = true;
+            (void)bt;
+            break;
+        } else {
+        }
+        uint32_t _anf90068 = mk_term(c, (TermTag){ .tag = TermTag_TmIndClause }, j, nf, bt, first);
+        first = _anf90068;
+    }
+    free(pargs.data);
+    free(cls.data);
+    if (bad) {
+        (void)st;
+        (void)np;
+        return 0u;
+    } else {
+    }
+    uint32_t _anf90095 = mk_term(c, (TermTag){ .tag = TermTag_TmIndCase }, st, ii, first, 0u);
+    (void)np;
+    return _anf90095;
+}
+
+uint32_t elab_check_app_imp(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t ty) {
+    uint32_t none = none_id();
+    uint32_t head = e;
+    uint32_t nargs = 0u;
+    bool _anf90146 = sexp_is_list(c, e);
+    if (_anf90146) {
+        uint32_t _anf90155 = sexp_list_len(c, e);
+        bool _anf90157 = (_anf90155 < 2u);
+        if (_anf90157) {
+            (void)ctx;
+            (void)ty;
+            (void)head;
+            (void)nargs;
+            return none;
+        } else {
+        }
+        uint32_t _anf90172 = sexp_list_get(c, e, 0u);
+        head = _anf90172;
+        uint32_t _anf90182 = sexp_list_len(c, e);
+        uint32_t _anf90184 = (uint32_t)(_anf90182 - 1u);
+        nargs = _anf90184;
+    } else {
+    }
+    uint32_t hsp = sexp_atom_span(c, head);
+    bool _anf90203 = (hsp == none);
+    if (_anf90203) {
+        (void)ctx;
+        (void)ty;
+        return none;
+    } else {
+    }
+    uint32_t _anf90218 = ctx_lookup(c, ctx, hsp);
+    bool _anf90220 = (_anf90218 != none);
+    if (_anf90220) {
+        (void)ty;
+        return none;
+    } else {
+    }
+    bool _anf90231 = c->has_cur_def;
+    if (_anf90231) {
+        uint32_t _anf90242 = c->cur_def_name;
+        bool _anf90243 = span_eq(c, hsp, _anf90242);
+        if (_anf90243) {
+            (void)ty;
+            return none;
+        } else {
+        }
+    } else {
+    }
+    uint32_t gi = find_gdef(c, hsp);
+    bool _anf90267 = (gi == none);
+    if (_anf90267) {
+        (void)ty;
+        return none;
+    } else {
+    }
+    GDefNode _anf90289 = DynBuf_GDefNode_get(&c->gdefs, gi);
+    uint32_t _anf90291 = _anf90289.ty;
+    uint32_t gty = core_force(c, _anf90291);
+    ValNode gn = DynBuf_ValNode_get(&c->vals, gty);
+    bool has_imp = false;
+    ValTag _anf90315 = gn.tag;
+    ValTag match_scrut = _anf90315;
+    switch (match_scrut.tag) {
+        case ValTag_VlPi: {
+            uint32_t _anf90323 = gn.a;
+            bool _anf90325 = (_anf90323 == 5u);
+            has_imp = _anf90325;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    bool _anf90334 = (!(has_imp));
+    if (_anf90334) {
+        (void)ty;
+        return none;
+    } else {
+    }
+    uint32_t mstart = (&c->metas)->len;
+    DynBuf_uint32_t kinds = DynBuf_uint32_t_new(8u);
+    DynBuf_uint32_t ids = DynBuf_uint32_t_new(8u);
+    uint32_t fty = gty;
+    uint32_t used = 0u;
+    bool ok = true;
+    while (true) {
+        uint32_t _anf90394 = core_force(c, fty);
+        fty = _anf90394;
+        ValNode fnd = DynBuf_ValNode_get(&c->vals, fty);
+        bool is_pi = false;
+        ValTag _anf90417 = fnd.tag;
+        ValTag match_scrut_1 = _anf90417;
+        switch (match_scrut_1.tag) {
+            case ValTag_VlPi: {
+                is_pi = true;
+                break;
+            }
+            default: {
+                break;
+            }
+        }
+        bool _anf90430 = (!(is_pi));
+        if (_anf90430) {
+            bool _anf90436 = (used < nargs);
+            if (_anf90436) {
+                ok = false;
+            } else {
+            }
+            break;
+        } else {
+        }
+        uint32_t mult = fnd.a;
+        bool _anf90461 = (mult >= 10u);
+        if (_anf90461) {
+            ok = false;
+            break;
+        } else {
+        }
+        bool _anf90476 = (mult != 5u);
+        bool _anf90480 = (used >= nargs);
+        bool _anf90481 = (_anf90476 && _anf90480);
+        if (_anf90481) {
+            break;
+        } else {
+        }
+        uint32_t id = (&c->metas)->len;
+        uint32_t _anf90507 = ctx.depth;
+        uint32_t _anf90511 = ctx.env;
+        uint32_t _anf90515 = fnd.c;
+        uint32_t _anf90522 = fnd.b;
+        MetaNode _anf90523 = (MetaNode){_anf90507, _anf90511, _anf90515, false, 0u, e, _anf90522};
+        DynBuf_MetaNode_push(&c->metas, _anf90523);
+        bool _anf90529 = (mult == 5u);
+        if (_anf90529) {
+            DynBuf_uint32_t_push(&kinds, 0u);
+        } else {
+            DynBuf_uint32_t_push(&kinds, 1u);
+            uint32_t _anf90546 = (uint32_t)(used + 1u);
+            used = _anf90546;
+        }
+        DynBuf_uint32_t_push(&ids, id);
+        uint32_t mv = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 2u, id, 0u, 0u);
+        uint32_t _anf90578 = fnd.d;
+        uint32_t _anf90580 = core_apply_clos1(c, _anf90578, mv);
+        fty = _anf90580;
+    }
+    bool _anf90586 = (!(ok));
+    if (_anf90586) {
+        DynBuf_MetaNode_trunc(&c->metas, mstart);
+        free(kinds.data);
+        free(ids.data);
+        (void)ty;
+        return none;
+    } else {
+    }
+    uint32_t _anf90617 = ctx.depth;
+    bool pre = core_sub(c, _anf90617, fty, ty);
+    uint32_t _anf90634 = mk_term(c, (TermTag){ .tag = TermTag_TmGlobal }, hsp, 0u, 0u, 0u);
+    uint32_t t = _anf90634;
+    uint32_t ai = 1u;
+    uint32_t k = 0u;
+    while (true) {
+        uint32_t _anf90651 = (&kinds)->len;
+        bool _anf90652 = (k < _anf90651);
+        if (_anf90652) {
+        } else {
+            break;
+        }
+        uint32_t id_1 = DynBuf_uint32_t_get(&ids, k);
+        uint32_t _anf90667 = DynBuf_uint32_t_get(&kinds, k);
+        bool _anf90669 = (_anf90667 == 0u);
+        if (_anf90669) {
+            uint32_t _anf90688 = mk_term(c, (TermTag){ .tag = TermTag_TmMeta }, id_1, 0u, 0u, 0u);
+            uint32_t _anf90691 = mk_term(c, (TermTag){ .tag = TermTag_TmApp }, t, _anf90688, 0u, 0u);
+            t = _anf90691;
+        } else {
+            uint32_t arg = sexp_list_get(c, e, ai);
+            uint32_t _anf90712 = (uint32_t)(ai + 1u);
+            ai = _anf90712;
+            MetaNode _anf90731 = DynBuf_MetaNode_get(&c->metas, id_1);
+            uint32_t _anf90733 = _anf90731.ty;
+            uint32_t at = elab_check(c, ctx, arg, _anf90733);
+            bool _anf90740 = c->has_err;
+            if (_anf90740) {
+                (void)at;
+                break;
+            } else {
+            }
+            uint32_t _anf90757 = ctx.env;
+            uint32_t av = core_eval(c, _anf90757, at);
+            uint32_t mv_1 = mk_val(c, (ValTag){ .tag = ValTag_VlNeu }, 2u, id_1, 0u, 0u);
+            uint32_t _anf90785 = ctx.depth;
+            bool _anf90788 = core_conv(c, _anf90785, mv_1, av);
+            bool _anf90789 = (!(_anf90788));
+            if (_anf90789) {
+                bool _anf90797 = err_at_start(c, arg);
+                if (_anf90797) {
+                    err_append_str(c, (KnStr){(const uint8_t*)"type mismatch in '", 18u});
+                    err_append_sexp(c, arg);
+                    err_append_str(c, (KnStr){(const uint8_t*)"': the expected type requires this argument to be ", 50u});
+                    err_append_val(c, ctx, mv_1);
+                } else {
+                }
+                break;
+            } else {
+            }
+            uint32_t _anf90841 = mk_term(c, (TermTag){ .tag = TermTag_TmApp }, t, at, 0u, 0u);
+            t = _anf90841;
+        }
+        uint32_t _anf90850 = (uint32_t)(k + 1u);
+        k = _anf90850;
+    }
+    free(kinds.data);
+    free(ids.data);
+    bool _anf90863 = c->has_err;
+    if (_anf90863) {
+        (void)pre;
+        return 0u;
+    } else {
+    }
+    uint32_t _anf90879 = ctx.depth;
+    bool _anf90882 = core_sub(c, _anf90879, fty, ty);
+    bool _anf90883 = (!(_anf90882));
+    if (_anf90883) {
+        elab_type_mismatch(c, ctx, e, ty, fty);
+        (void)pre;
+        return 0u;
+    } else {
+    }
+    (void)pre;
+    return t;
+}
+
 uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) {
     uint32_t len = sexp_list_len(c, e);
     bool lt2 = (len < 2u);
@@ -10609,9 +13625,32 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
     } else {
     }
     uint32_t st = sir.term;
-    uint32_t sty = sir.ty;
+    uint32_t _anf91227 = sir.ty;
+    uint32_t sty = core_force(c, _anf91227);
     ValNode sty_nd = DynBuf_ValNode_get(&c->vals, sty);
     ValTag sty_tg = sty_nd.tag;
+    ValTag match_scrut_1 = sty_tg;
+    switch (match_scrut_1.tag) {
+        case ValTag_VlNeu: {
+            uint32_t _anf91259 = sty_nd.a;
+            bool _anf91261 = (_anf91259 == 1u);
+            if (_anf91261) {
+                uint32_t _anf91274 = sty_nd.b;
+                uint32_t ii = find_ind(c, _anf91274);
+                bool _anf91281 = (ii != none);
+                if (_anf91281) {
+                    uint32_t _anf91295 = elab_match_ind(c, ctx, e, st, sty, svar, goal, ii);
+                    return _anf91295;
+                } else {
+                }
+            } else {
+            }
+            break;
+        }
+        default: {
+            break;
+        }
+    }
     bool has_c1 = false;
     uint32_t c1_body = 0u;
     uint32_t c1_nvars = 0u;
@@ -10622,8 +13661,8 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
     uint32_t v1 = 0u;
     uint32_t v2 = 0u;
     bool is_nat = false;
-    ValTag match_scrut_1 = sty_tg;
-    switch (match_scrut_1.tag) {
+    ValTag match_scrut_2 = sty_tg;
+    switch (match_scrut_2.tag) {
         case ValTag_VlNat: {
             is_nat = true;
             break;
@@ -10633,8 +13672,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
         }
         default: {
             err_at(c, scrut, (KnStr){(const uint8_t*)"cannot match on a value of this type", 36u});
-            (void)goal;
-            (void)st;
             (void)has_c1;
             (void)c1_body;
             (void)c1_nvars;
@@ -10666,8 +13703,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
         bool nok2 = (!(ok2));
         if (nok2) {
             err_at(c, cl, (KnStr){(const uint8_t*)"expected clause (pattern body)", 30u});
-            (void)goal;
-            (void)st;
             (void)has_c1;
             (void)c1_body;
             (void)c1_nvars;
@@ -10696,8 +13731,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
             bool npl = (!(is_pl));
             if (npl) {
                 err_at(c, pat, (KnStr){(const uint8_t*)"bad pattern", 11u});
-                (void)goal;
-                (void)st;
                 (void)has_c1;
                 (void)c1_body;
                 (void)c1_nvars;
@@ -10719,8 +13752,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
             bool pz = (plen == 0u);
             if (pz) {
                 err_at(c, pat, (KnStr){(const uint8_t*)"bad pattern", 11u});
-                (void)goal;
-                (void)st;
                 (void)has_c1;
                 (void)c1_body;
                 (void)c1_nvars;
@@ -10755,8 +13786,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
                 uint32_t vn = check_name(c, ps);
                 bool _a163 = c->has_err;
                 if (_a163) {
-                    (void)goal;
-                    (void)st;
                     (void)has_c1;
                     (void)c1_body;
                     (void)c1_nvars;
@@ -10799,8 +13828,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
             if (iz) {
                 if (has_c1) {
                     err_at(c, cl, (KnStr){(const uint8_t*)"duplicate clause for 'Z'", 24u});
-                    (void)goal;
-                    (void)st;
                     (void)c1_body;
                     (void)c1_nvars;
                     (void)has_c2;
@@ -10821,8 +13848,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
                 if (is_s) {
                     if (has_c2) {
                         err_at(c, cl, (KnStr){(const uint8_t*)"duplicate clause for 'S'", 24u});
-                        (void)goal;
-                        (void)st;
                         (void)c2_body;
                         (void)c2_nvars;
                         (void)v0;
@@ -10837,8 +13862,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
                     v0 = pv0;
                 } else {
                     err_at(c, e, (KnStr){(const uint8_t*)"unknown Nat constructor (expected Z or S)", 41u});
-                    (void)goal;
-                    (void)st;
                     (void)v1;
                     (void)v2;
                     return 0u;
@@ -10850,8 +13873,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
             if (inil) {
                 if (has_c1) {
                     err_at(c, cl, (KnStr){(const uint8_t*)"duplicate clause for 'nil'", 26u});
-                    (void)goal;
-                    (void)st;
                     (void)v1;
                     (void)v2;
                     (void)icns;
@@ -10865,8 +13886,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
                 if (icns) {
                     if (has_c2) {
                         err_at(c, cl, (KnStr){(const uint8_t*)"duplicate clause for 'cons'", 27u});
-                        (void)goal;
-                        (void)st;
                         (void)v1;
                         (void)v2;
                         return 0u;
@@ -10880,8 +13899,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
                     v2 = pv2;
                 } else {
                     err_at(c, e, (KnStr){(const uint8_t*)"unknown Vec constructor (expected nil or cons)", 46u});
-                    (void)goal;
-                    (void)st;
                     return 0u;
                 }
             }
@@ -10893,16 +13910,12 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
         bool nz = (!(has_c1));
         if (nz) {
             err_at(c, e, (KnStr){(const uint8_t*)"non-exhaustive match: missing clause Z", 38u});
-            (void)goal;
-            (void)st;
             return 0u;
         } else {
         }
         bool ns = (!(has_c2));
         if (ns) {
             err_at(c, e, (KnStr){(const uint8_t*)"non-exhaustive match: missing clause (S k)", 42u});
-            (void)goal;
-            (void)st;
             return 0u;
         } else {
         }
@@ -10911,8 +13924,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
         bool bp = (b1 || b2);
         if (bp) {
             err_at(c, e, (KnStr){(const uint8_t*)"patterns are Z and (S k)", 24u});
-            (void)goal;
-            (void)st;
             return 0u;
         } else {
         }
@@ -10923,7 +13934,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
         uint32_t zt = elab_check(c, _a164, c1_body, _a165);
         bool _a166 = c->has_err;
         if (_a166) {
-            (void)st;
             (void)zt;
             return 0u;
         } else {
@@ -10940,7 +13950,6 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
         uint32_t s_t = elab_check(c, _a167, c2_body, _a168);
         bool _a169 = c->has_err;
         if (_a169) {
-            (void)st;
             (void)zt;
             (void)s_t;
             return 0u;
@@ -10951,15 +13960,15 @@ uint32_t elab_check_match(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t goal) 
     } else {
         uint32_t vn_1 = sty_nd.a;
         uint32_t va = sty_nd.b;
-        uint32_t _anf85550 = core_nat_view(c, vn_1);
-        ValNode nnd = DynBuf_ValNode_get(&c->vals, _anf85550);
+        uint32_t _anf92454 = core_nat_view(c, vn_1);
+        ValNode nnd = DynBuf_ValNode_get(&c->vals, _anf92454);
         ValTag ntg = nnd.tag;
         uint32_t nvar = none;
         bool n_is_zero = false;
         bool n_is_succ = false;
         uint32_t n_pred = 0u;
-        ValTag match_scrut_2 = ntg;
-        switch (match_scrut_2.tag) {
+        ValTag match_scrut_3 = ntg;
+        switch (match_scrut_3.tag) {
             case ValTag_VlZero: {
                 n_is_zero = true;
                 break;
@@ -11112,6 +14121,7 @@ Ctx elab_params(Comp* restrict c, Ctx ctx_in, uint32_t ps, bool allow_borrow, Dy
     Ctx ctx = ctx_in;
     uint32_t len = sexp_list_len(c, ps);
     uint32_t i = 1u;
+    bool seen_explicit = false;
     while (true) {
         bool done = (i >= len);
         if (done) {
@@ -11132,6 +14142,7 @@ Ctx elab_params(Comp* restrict c, Ctx ctx_in, uint32_t ps, bool allow_borrow, Dy
             err_at(c, p, (KnStr){(const uint8_t*)"expected parameter (q x T) with q in 0, 1, w, inout, read", 57u});
             (void)allow_borrow;
             (void)out;
+            (void)seen_explicit;
             return ctx;
         } else {
         }
@@ -11143,6 +14154,7 @@ Ctx elab_params(Comp* restrict c, Ctx ctx_in, uint32_t ps, bool allow_borrow, Dy
         if (_a180) {
             (void)allow_borrow;
             (void)out;
+            (void)seen_explicit;
             (void)p1;
             (void)p2;
             (void)m;
@@ -11157,10 +14169,33 @@ Ctx elab_params(Comp* restrict c, Ctx ctx_in, uint32_t ps, bool allow_borrow, Dy
         if (bad_br) {
             err_at(c, p0, (KnStr){(const uint8_t*)"inout/read parameters are only allowed in fn (runtime code)", 59u});
             (void)out;
+            (void)seen_explicit;
             (void)p1;
             (void)p2;
             return ctx;
         } else {
+        }
+        bool _anf93548 = (m == 5u);
+        if (_anf93548) {
+            if (allow_borrow) {
+                err_at(c, p0, (KnStr){(const uint8_t*)"expected 0, 1, w, inout or read: implicit (imp) parameters are only allowed in def, theorem, Pi and inductive (logic), not in fn", 128u});
+                (void)out;
+                (void)seen_explicit;
+                (void)p1;
+                (void)p2;
+                return ctx;
+            } else {
+            }
+            if (seen_explicit) {
+                err_at(c, p0, (KnStr){(const uint8_t*)"expected every (imp x T) parameter before the explicit ones", 59u});
+                (void)out;
+                (void)p1;
+                (void)p2;
+                return ctx;
+            } else {
+            }
+        } else {
+            seen_explicit = true;
         }
         uint32_t x = check_name(c, p1);
         bool _a181 = c->has_err;
@@ -11284,10 +14319,29 @@ bool elab_def(Comp* restrict c, uint32_t d) {
     c->has_cur_def = true;
     c->cur_def_name = name;
     c->cur_def_arity = nps;
+    uint32_t nimp = 0u;
+    while (true) {
+        bool _anf94238 = (nimp < nps);
+        if (_anf94238) {
+        } else {
+            break;
+        }
+        ParsedParam _anf94245 = DynBuf_ParsedParam_get(&ps, nimp);
+        uint32_t _anf94247 = _anf94245.mode;
+        bool _anf94249 = (_anf94247 != 5u);
+        if (_anf94249) {
+            break;
+        } else {
+        }
+        uint32_t _anf94260 = (uint32_t)(nimp + 1u);
+        nimp = _anf94260;
+    }
+    c->cur_def_nimp = nimp;
     uint32_t _a190 = ctx.env;
     uint32_t rv = core_eval(c, _a190, rt);
     uint32_t body0 = elab_check(c, ctx, s_body, rv);
     c->has_cur_def = false;
+    c->cur_def_nimp = 0u;
     bool _a191 = c->has_err;
     if (_a191) {
         free(ps.data);
@@ -11436,8 +14490,8 @@ uint32_t rt_ctype(Comp* restrict c, uint32_t val_id) {
             return sp_3;
         }
         case ValTag_VlInt: {
-            KnStr _anf56742 = int_kind_ctype(a);
-            uint32_t sp_4 = pool_intern_str(c, _anf56742);
+            KnStr _anf56793 = int_kind_ctype(a);
+            uint32_t sp_4 = pool_intern_str(c, _anf56793);
             (void)none;
             return sp_4;
         }
@@ -11508,8 +14562,8 @@ uint32_t rt_ctype(Comp* restrict c, uint32_t val_id) {
             }
         }
         case ValTag_VlPi: {
-            uint32_t _anf57044 = rt_fn_ctype(c, val_id);
-            return _anf57044;
+            uint32_t _anf57095 = rt_fn_ctype(c, val_id);
+            return _anf57095;
         }
         default: {
             return none;
@@ -11523,9 +14577,9 @@ bool rt_is_fn_ty(const Comp* restrict c, uint32_t val_id) {
     ValTag match_scrut = tg;
     switch (match_scrut.tag) {
         case ValTag_VlPi: {
-            uint32_t _anf57100 = nd.a;
-            bool _anf57102 = (_anf57100 >= 10u);
-            return _anf57102;
+            uint32_t _anf57151 = nd.a;
+            bool _anf57153 = (_anf57151 >= 10u);
+            return _anf57153;
         }
         default: {
             return false;
@@ -11543,17 +14597,17 @@ uint32_t rt_fn_ctype(Comp* restrict c, uint32_t val_id) {
     bool ok = true;
     while (true) {
         ValNode nd = DynBuf_ValNode_get(&c->vals, cur);
-        bool _anf57196 = rt_is_fn_ty(c, cur);
-        bool _anf57197 = (!(_anf57196));
-        if (_anf57197) {
+        bool _anf57247 = rt_is_fn_ty(c, cur);
+        bool _anf57248 = (!(_anf57247));
+        if (_anf57248) {
             (void)nd;
             break;
         } else {
         }
         uint32_t m = nd.a;
         uint32_t dom = nd.c;
-        bool _anf57227 = rt_is_unit_or_array(c, dom);
-        if (_anf57227) {
+        bool _anf57278 = rt_is_unit_or_array(c, dom);
+        if (_anf57278) {
             ok = false;
             (void)m;
             break;
@@ -11561,24 +14615,24 @@ uint32_t rt_fn_ctype(Comp* restrict c, uint32_t val_id) {
         }
         rt_register_ty(c, dom);
         uint32_t ct = rt_ctype(c, dom);
-        bool _anf57258 = (ct == none);
-        if (_anf57258) {
+        bool _anf57309 = (ct == none);
+        if (_anf57309) {
             ok = false;
             (void)m;
             break;
         } else {
         }
-        bool _anf57272 = (k > 0u);
-        if (_anf57272) {
+        bool _anf57323 = (k > 0u);
+        if (_anf57323) {
             buf_push_str(&ps, (KnStr){(const uint8_t*)", ", 2u});
         } else {
         }
         DynBuf_uint8_t_push(&nm, (uint8_t)95u);
-        bool _anf57294 = (m == 14u);
-        bool _anf57300 = rt_is_by_ref_read(c, dom);
-        bool rd_ref = (_anf57294 && _anf57300);
-        bool _anf57307 = (m == 13u);
-        if (_anf57307) {
+        bool _anf57345 = (m == 14u);
+        bool _anf57351 = rt_is_by_ref_read(c, dom);
+        bool rd_ref = (_anf57345 && _anf57351);
+        bool _anf57358 = (m == 13u);
+        if (_anf57358) {
             DynBuf_uint8_t_push(&nm, (uint8_t)109u);
             span_push_to(c, &ps, ct);
             DynBuf_uint8_t_push(&ps, (uint8_t)42u);
@@ -11589,8 +14643,8 @@ uint32_t rt_fn_ctype(Comp* restrict c, uint32_t val_id) {
                 span_push_to(c, &ps, ct);
                 DynBuf_uint8_t_push(&ps, (uint8_t)42u);
             } else {
-                bool _anf57360 = (m == 14u);
-                if (_anf57360) {
+                bool _anf57411 = (m == 14u);
+                if (_anf57411) {
                     DynBuf_uint8_t_push(&nm, (uint8_t)114u);
                 } else {
                     DynBuf_uint8_t_push(&nm, (uint8_t)118u);
@@ -11600,11 +14654,11 @@ uint32_t rt_fn_ctype(Comp* restrict c, uint32_t val_id) {
         }
         rt_fn_mangle(c, &nm, ct);
         uint32_t x = vl_var(c, k);
-        uint32_t _anf57416 = nd.d;
-        uint32_t _anf57418 = core_apply_clos1(c, _anf57416, x);
-        cur = _anf57418;
-        uint32_t _anf57425 = (uint32_t)(k + 1u);
-        k = _anf57425;
+        uint32_t _anf57467 = nd.d;
+        uint32_t _anf57469 = core_apply_clos1(c, _anf57467, x);
+        cur = _anf57469;
+        uint32_t _anf57476 = (uint32_t)(k + 1u);
+        k = _anf57476;
     }
     uint32_t rct = none;
     if (ok) {
@@ -11625,18 +14679,18 @@ uint32_t rt_fn_ctype(Comp* restrict c, uint32_t val_id) {
             ok = false;
         } else {
             rt_register_ty(c, cur);
-            uint32_t _anf57495 = rt_ctype(c, cur);
-            rct = _anf57495;
-            bool _anf57501 = (rct == none);
-            if (_anf57501) {
+            uint32_t _anf57546 = rt_ctype(c, cur);
+            rct = _anf57546;
+            bool _anf57552 = (rct == none);
+            if (_anf57552) {
                 ok = false;
             } else {
             }
         }
     } else {
     }
-    bool _anf57516 = (!(ok));
-    if (_anf57516) {
+    bool _anf57567 = (!(ok));
+    if (_anf57567) {
         free(nm.data);
         free(ps.data);
         return none;
@@ -11646,16 +14700,16 @@ uint32_t rt_fn_ctype(Comp* restrict c, uint32_t val_id) {
     rt_fn_mangle(c, &nm, rct);
     uint32_t name_sp = pool_intern_buf(c, &nm);
     free(nm.data);
-    bool _anf57567 = dbuf_helper_claim(c, name_sp, (KnStr){(const uint8_t*)"", 0u});
-    if (_anf57567) {
+    bool _anf57618 = dbuf_helper_claim(c, name_sp, (KnStr){(const uint8_t*)"", 0u});
+    if (_anf57618) {
         DynBuf_uint8_t tmp = DynBuf_uint8_t_new(96u);
         buf_push_str(&tmp, (KnStr){(const uint8_t*)"typedef ", 8u});
         span_push_to(c, &tmp, rct);
         buf_push_str(&tmp, (KnStr){(const uint8_t*)" (*", 3u});
         span_push_to(c, &tmp, name_sp);
         buf_push_str(&tmp, (KnStr){(const uint8_t*)")(", 2u});
-        bool _anf57618 = (k == 0u);
-        if (_anf57618) {
+        bool _anf57669 = (k == 0u);
+        if (_anf57669) {
             buf_push_str(&tmp, (KnStr){(const uint8_t*)"void", 4u});
         } else {
             buf_push_buf(&tmp, &ps);
@@ -11674,25 +14728,25 @@ void rt_fn_mangle(const Comp* restrict c, DynBuf_uint8_t* restrict nm, uint32_t 
     span_push_to(c, nm, ct);
     uint32_t i = from;
     while (true) {
-        uint32_t _anf57717 = (nm)->len;
-        bool _anf57718 = (i < _anf57717);
-        if (_anf57718) {
+        uint32_t _anf57768 = (nm)->len;
+        bool _anf57769 = (i < _anf57768);
+        if (_anf57769) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(nm, i);
-        bool _anf57732 = (ch == (uint8_t)42u);
-        if (_anf57732) {
+        bool _anf57783 = (ch == (uint8_t)42u);
+        if (_anf57783) {
             DynBuf_uint8_t_set(nm, i, (uint8_t)80u);
         } else {
         }
-        bool _anf57745 = (ch == (uint8_t)32u);
-        if (_anf57745) {
+        bool _anf57796 = (ch == (uint8_t)32u);
+        if (_anf57796) {
             DynBuf_uint8_t_set(nm, i, (uint8_t)95u);
         } else {
         }
-        uint32_t _anf57759 = (uint32_t)(i + 1u);
-        i = _anf57759;
+        uint32_t _anf57810 = (uint32_t)(i + 1u);
+        i = _anf57810;
     }
 }
 
@@ -11703,8 +14757,8 @@ AtomRes rt_fn_ref(Comp* restrict c, uint32_t s, uint32_t fi) {
     uint32_t fname = sig.name;
     uint32_t pstart = sig.pstart;
     uint32_t plen = sig.plen;
-    bool _anf57847 = span_eq_str(c, fname, (KnStr){(const uint8_t*)"main", 4u});
-    if (_anf57847) {
+    bool _anf57898 = span_eq_str(c, fname, (KnStr){(const uint8_t*)"main", 4u});
+    if (_anf57898) {
         err_at(c, s, (KnStr){(const uint8_t*)"fn main cannot be used as a value", 33u});
         (void)none;
         (void)pstart;
@@ -11712,55 +14766,55 @@ AtomRes rt_fn_ref(Comp* restrict c, uint32_t s, uint32_t fi) {
         return bad;
     } else {
     }
-    uint32_t _anf57867 = sig.ret_tm;
-    uint32_t acc = _anf57867;
+    uint32_t _anf57918 = sig.ret_tm;
+    uint32_t acc = _anf57918;
     bool erased = false;
     uint32_t pm = 11u;
     uint32_t i = plen;
     while (true) {
-        bool _anf57888 = (i > 0u);
-        if (_anf57888) {
+        bool _anf57939 = (i > 0u);
+        if (_anf57939) {
         } else {
             break;
         }
-        uint32_t _anf57894 = (uint32_t)(i - 1u);
-        i = _anf57894;
-        uint32_t _anf57908 = (uint32_t)(pstart + i);
-        ParamDef pd = DynBuf_ParamDef_get(&c->fn_params, _anf57908);
+        uint32_t _anf57945 = (uint32_t)(i - 1u);
+        i = _anf57945;
+        uint32_t _anf57959 = (uint32_t)(pstart + i);
+        ParamDef pd = DynBuf_ParamDef_get(&c->fn_params, _anf57959);
         uint32_t m = pd.mode;
-        bool _anf57924 = (m == 0u);
-        if (_anf57924) {
+        bool _anf57975 = (m == 0u);
+        if (_anf57975) {
             erased = true;
             break;
         } else {
         }
-        bool _anf57938 = (m >= 3u);
-        if (_anf57938) {
-            uint32_t _anf57945 = (uint32_t)(m + 10u);
-            pm = _anf57945;
+        bool _anf57989 = (m >= 3u);
+        if (_anf57989) {
+            uint32_t _anf57996 = (uint32_t)(m + 10u);
+            pm = _anf57996;
         } else {
             pm = 11u;
         }
-        uint32_t _anf57968 = pd.name;
-        uint32_t _anf57972 = pd.ty_tm;
-        uint32_t t = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, pm, _anf57968, _anf57972, acc);
+        uint32_t _anf58019 = pd.name;
+        uint32_t _anf58023 = pd.ty_tm;
+        uint32_t t = mk_term(c, (TermTag){ .tag = TermTag_TmPi }, pm, _anf58019, _anf58023, acc);
         acc = t;
     }
     uint32_t ty = 0u;
     uint32_t ct = none;
-    bool _anf57994 = (!(erased));
-    if (_anf57994) {
-        uint32_t _anf58004 = core_eval(c, 0u, acc);
-        ty = _anf58004;
-        uint32_t _anf58013 = rt_ctype(c, ty);
-        ct = _anf58013;
+    bool _anf58045 = (!(erased));
+    if (_anf58045) {
+        uint32_t _anf58055 = core_eval(c, 0u, acc);
+        ty = _anf58055;
+        uint32_t _anf58064 = rt_ctype(c, ty);
+        ct = _anf58064;
     } else {
     }
-    bool _anf58023 = (ct == none);
-    bool _anf58024 = (erased || _anf58023);
-    if (_anf58024) {
-        bool _anf58032 = err_at_start(c, s);
-        if (_anf58032) {
+    bool _anf58074 = (ct == none);
+    bool _anf58075 = (erased || _anf58074);
+    if (_anf58075) {
+        bool _anf58083 = err_at_start(c, s);
+        if (_anf58083) {
             err_append_str(c, (KnStr){(const uint8_t*)"fn '", 4u});
             err_append_span(c, fname);
             err_append_str(c, (KnStr){(const uint8_t*)"' cannot be used as a value: a Fn has no erased (0), Array or Unit parameters and no Array result; wrap it in a fn that has none", 128u});
@@ -11771,39 +14825,39 @@ AtomRes rt_fn_ref(Comp* restrict c, uint32_t s, uint32_t fi) {
     }
     uint32_t csp = c_ident_span(c, fname);
     uint32_t tm = mk_term(c, (TermTag){ .tag = TermTag_TmTT }, 0u, 0u, 0u, 0u);
-    AtomRes _anf58090 = (AtomRes){tm, ty, csp};
-    return _anf58090;
+    AtomRes _anf58141 = (AtomRes){tm, ty, csp};
+    return _anf58141;
 }
 
 ExprRes rt_call_indirect(Comp* restrict c, uint32_t e, uint32_t fty, uint32_t arg_off, uint32_t nargs) {
     ExprRes bad = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-    uint32_t _anf58147 = (uint32_t)(arg_off - 1u);
-    uint32_t head = sexp_list_get(c, e, _anf58147);
+    uint32_t _anf58198 = (uint32_t)(arg_off - 1u);
+    uint32_t head = sexp_list_get(c, e, _anf58198);
     uint32_t hsp = sexp_atom_span(c, head);
     uint32_t pstart = (&c->fn_params)->len;
     uint32_t cur = fty;
     uint32_t np = 0u;
     while (true) {
-        bool _anf58188 = rt_is_fn_ty(c, cur);
-        if (_anf58188) {
+        bool _anf58239 = rt_is_fn_ty(c, cur);
+        if (_anf58239) {
         } else {
             break;
         }
         ValNode nd = DynBuf_ValNode_get(&c->vals, cur);
-        uint32_t _anf58210 = nd.a;
-        uint32_t _anf58212 = (uint32_t)(_anf58210 - 10u);
-        uint32_t _anf58216 = nd.b;
-        ParamDef pd = (ParamDef){_anf58212, _anf58216, 0u};
+        uint32_t _anf58261 = nd.a;
+        uint32_t _anf58263 = (uint32_t)(_anf58261 - 10u);
+        uint32_t _anf58267 = nd.b;
+        ParamDef pd = (ParamDef){_anf58263, _anf58267, 0u};
         DynBuf_ParamDef_push(&c->fn_params, pd);
         uint32_t x = vl_var(c, np);
-        uint32_t _anf58247 = nd.d;
-        uint32_t _anf58249 = core_apply_clos1(c, _anf58247, x);
-        cur = _anf58249;
-        uint32_t _anf58256 = (uint32_t)(np + 1u);
-        np = _anf58256;
+        uint32_t _anf58298 = nd.d;
+        uint32_t _anf58300 = core_apply_clos1(c, _anf58298, x);
+        cur = _anf58300;
+        uint32_t _anf58307 = (uint32_t)(np + 1u);
+        np = _anf58307;
     }
-    bool _anf58263 = (nargs != np);
-    if (_anf58263) {
+    bool _anf58314 = (nargs != np);
+    if (_anf58314) {
         DynBuf_ParamDef_trunc(&c->fn_params, pstart);
         err_arity(c, e, hsp, nargs, np);
         return bad;
@@ -11811,8 +14865,8 @@ ExprRes rt_call_indirect(Comp* restrict c, uint32_t e, uint32_t fty, uint32_t ar
     }
     bool ex_ok = rt_check_exclusivity(c, e, arg_off, pstart, np);
     DynBuf_ParamDef_trunc(&c->fn_params, pstart);
-    bool _anf58310 = (!(ex_ok));
-    if (_anf58310) {
+    bool _anf58361 = (!(ex_ok));
+    if (_anf58361) {
         return bad;
     } else {
     }
@@ -11821,99 +14875,99 @@ ExprRes rt_call_indirect(Comp* restrict c, uint32_t e, uint32_t fty, uint32_t ar
     cur = fty;
     uint32_t i = 0u;
     while (true) {
-        bool _anf58344 = (i < np);
-        if (_anf58344) {
+        bool _anf58395 = (i < np);
+        if (_anf58395) {
         } else {
             break;
         }
         ValNode nd2 = DynBuf_ValNode_get(&c->vals, cur);
-        uint32_t _anf58365 = nd2.a;
-        uint32_t m2 = (uint32_t)(_anf58365 - 10u);
+        uint32_t _anf58416 = nd2.a;
+        uint32_t m2 = (uint32_t)(_anf58416 - 10u);
         uint32_t dom = nd2.c;
-        uint32_t _anf58390 = (uint32_t)(arg_off + i);
-        uint32_t arg = sexp_list_get(c, e, _anf58390);
+        uint32_t _anf58441 = (uint32_t)(arg_off + i);
+        uint32_t arg = sexp_list_get(c, e, _anf58441);
         uint32_t argv = 0u;
-        bool _anf58402 = (m2 == 1u);
-        if (_anf58402) {
+        bool _anf58453 = (m2 == 1u);
+        if (_anf58453) {
             uint32_t uu = 1u;
-            bool _anf58415 = rt_is_linear_ty(c, dom);
-            if (_anf58415) {
+            bool _anf58466 = rt_is_linear_ty(c, dom);
+            if (_anf58466) {
                 uu = 0u;
             } else {
             }
             AtomRes ar = rt_typed_atom(c, arg, dom, uu);
-            bool _anf58440 = c->has_err;
-            if (_anf58440) {
+            bool _anf58491 = c->has_err;
+            if (_anf58491) {
                 ok = false;
                 (void)argv;
                 (void)ar;
                 break;
             } else {
             }
-            uint32_t _anf58459 = ar.term;
-            uint32_t _anf58460 = rt_eval(c, _anf58459);
-            argv = _anf58460;
-            uint32_t _anf58467 = ar.c_span;
-            DynBuf_uint32_t_push(&cargs, _anf58467);
+            uint32_t _anf58510 = ar.term;
+            uint32_t _anf58511 = rt_eval(c, _anf58510);
+            argv = _anf58511;
+            uint32_t _anf58518 = ar.c_span;
+            DynBuf_uint32_t_push(&cargs, _anf58518);
         } else {
             bool is3 = (m2 == 3u);
             PlaceRes pl = rt_borrowed(c, arg, is3);
-            bool _anf58496 = c->has_err;
-            if (_anf58496) {
+            bool _anf58547 = c->has_err;
+            if (_anf58547) {
                 ok = false;
                 (void)pl;
                 break;
             } else {
             }
-            uint32_t _anf58517 = pl.ty;
-            bool _anf58518 = rt_expect(c, arg, dom, _anf58517);
-            bool _anf58519 = (!(_anf58518));
-            if (_anf58519) {
+            uint32_t _anf58568 = pl.ty;
+            bool _anf58569 = rt_expect(c, arg, dom, _anf58568);
+            bool _anf58570 = (!(_anf58569));
+            if (_anf58570) {
                 ok = false;
                 break;
             } else {
             }
-            bool _anf58533 = pl.has_fields;
-            if (_anf58533) {
-                uint32_t _anf58546 = (&c->rt_env)->len;
-                uint32_t _anf58547 = vl_var(c, _anf58546);
-                argv = _anf58547;
+            bool _anf58584 = pl.has_fields;
+            if (_anf58584) {
+                uint32_t _anf58597 = (&c->rt_env)->len;
+                uint32_t _anf58598 = vl_var(c, _anf58597);
+                argv = _anf58598;
             } else {
-                uint32_t _anf58563 = pl.root_idx;
-                LocalNode rl = DynBuf_LocalNode_get(&c->locals, _anf58563);
-                uint32_t _anf58576 = rl.level;
-                uint32_t _anf58577 = DynBuf_uint32_t_get(&c->rt_env, _anf58576);
-                argv = _anf58577;
+                uint32_t _anf58614 = pl.root_idx;
+                LocalNode rl = DynBuf_LocalNode_get(&c->locals, _anf58614);
+                uint32_t _anf58627 = rl.level;
+                uint32_t _anf58628 = DynBuf_uint32_t_get(&c->rt_env, _anf58627);
+                argv = _anf58628;
             }
-            bool _anf58585 = (!(is3));
-            uint32_t _anf58594 = pl.ty;
-            bool _anf58595 = rt_is_by_ref_read(c, _anf58594);
-            bool _anf58596 = (!(_anf58595));
-            bool _anf58597 = (_anf58585 && _anf58596);
-            if (_anf58597) {
-                uint32_t _anf58604 = pl.c_val;
-                DynBuf_uint32_t_push(&cargs, _anf58604);
+            bool _anf58636 = (!(is3));
+            uint32_t _anf58645 = pl.ty;
+            bool _anf58646 = rt_is_by_ref_read(c, _anf58645);
+            bool _anf58647 = (!(_anf58646));
+            bool _anf58648 = (_anf58636 && _anf58647);
+            if (_anf58648) {
+                uint32_t _anf58655 = pl.c_val;
+                DynBuf_uint32_t_push(&cargs, _anf58655);
             } else {
-                uint32_t _anf58613 = pl.c_addr;
-                DynBuf_uint32_t_push(&cargs, _anf58613);
+                uint32_t _anf58664 = pl.c_addr;
+                DynBuf_uint32_t_push(&cargs, _anf58664);
             }
         }
-        uint32_t _anf58628 = nd2.d;
-        uint32_t _anf58630 = core_apply_clos1(c, _anf58628, argv);
-        cur = _anf58630;
-        uint32_t _anf58637 = (uint32_t)(i + 1u);
-        i = _anf58637;
+        uint32_t _anf58679 = nd2.d;
+        uint32_t _anf58681 = core_apply_clos1(c, _anf58679, argv);
+        cur = _anf58681;
+        uint32_t _anf58688 = (uint32_t)(i + 1u);
+        i = _anf58688;
     }
-    bool _anf58643 = (!(ok));
-    if (_anf58643) {
+    bool _anf58694 = (!(ok));
+    if (_anf58694) {
         free(cargs.data);
         return bad;
     } else {
     }
     rt_register_ty(c, cur);
     uint32_t hi = rt_use_var(c, head, hsp, 1u);
-    bool _anf58676 = c->has_err;
-    if (_anf58676) {
+    bool _anf58727 = c->has_err;
+    if (_anf58727) {
         free(cargs.data);
         (void)hi;
         return bad;
@@ -11925,27 +14979,27 @@ ExprRes rt_call_indirect(Comp* restrict c, uint32_t e, uint32_t fty, uint32_t ar
     DynBuf_uint8_t_push(&tmp, (uint8_t)40u);
     uint32_t j = 0u;
     while (true) {
-        bool _anf58728 = (j < np);
-        if (_anf58728) {
+        bool _anf58779 = (j < np);
+        if (_anf58779) {
         } else {
             break;
         }
-        bool _anf58733 = (j > 0u);
-        if (_anf58733) {
+        bool _anf58784 = (j > 0u);
+        if (_anf58784) {
             buf_push_str(&tmp, (KnStr){(const uint8_t*)", ", 2u});
         } else {
         }
-        uint32_t _anf58753 = DynBuf_uint32_t_get(&cargs, j);
-        span_push_to(c, &tmp, _anf58753);
-        uint32_t _anf58760 = (uint32_t)(j + 1u);
-        j = _anf58760;
+        uint32_t _anf58804 = DynBuf_uint32_t_get(&cargs, j);
+        span_push_to(c, &tmp, _anf58804);
+        uint32_t _anf58811 = (uint32_t)(j + 1u);
+        j = _anf58811;
     }
     DynBuf_uint8_t_push(&tmp, (uint8_t)41u);
     uint32_t csp = pool_intern_buf(c, &tmp);
     free(tmp.data);
     free(cargs.data);
-    ExprRes _anf58794 = (ExprRes){false, 0u, cur, csp, false, 0u};
-    return _anf58794;
+    ExprRes _anf58845 = (ExprRes){false, 0u, cur, csp, false, 0u};
+    return _anf58845;
 }
 
 void rt_register_ty(Comp* restrict c, uint32_t val_id) {
@@ -12868,20 +15922,20 @@ AtomRes rt_num_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, 
     uint32_t hi = nd.b;
     uint32_t k = 0u;
     if (has_exp) {
-        uint32_t _anf64106 = int_kind_of(c, exp_v);
-        k = _anf64106;
+        uint32_t _anf64157 = int_kind_of(c, exp_v);
+        k = _anf64157;
         ValNode end_nd = DynBuf_ValNode_get(&c->vals, exp_v);
         ValTag etg = end_nd.tag;
         ValTag match_scrut = etg;
         switch (match_scrut.tag) {
             case ValTag_VlNat: {
-                bool _anf64138 = (hi != 0u);
-                bool _anf64139 = (neg || _anf64138);
-                if (_anf64139) {
+                bool _anf64189 = (hi != 0u);
+                bool _anf64190 = (neg || _anf64189);
+                if (_anf64190) {
                     err_at(c, s, (KnStr){(const uint8_t*)"Nat literal must be between 0 and 4294967295", 44u});
-                    AtomRes _anf64153 = (AtomRes){0u, 0u, 0u};
+                    AtomRes _anf64204 = (AtomRes){0u, 0u, 0u};
                     (void)lo;
-                    return _anf64153;
+                    return _anf64204;
                 } else {
                 }
                 uint32_t tm = core_nat_term(c, lo);
@@ -12890,9 +15944,9 @@ AtomRes rt_num_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, 
                 DynBuf_uint8_t_push(&tmp, (uint8_t)117u);
                 uint32_t csp = pool_intern_buf(c, &tmp);
                 free(tmp.data);
-                uint32_t _anf64215 = mk_val(c, (ValTag){ .tag = ValTag_VlNat }, 0u, 0u, 0u, 0u);
-                AtomRes _anf64217 = (AtomRes){tm, _anf64215, csp};
-                return _anf64217;
+                uint32_t _anf64266 = mk_val(c, (ValTag){ .tag = ValTag_VlNat }, 0u, 0u, 0u, 0u);
+                AtomRes _anf64268 = (AtomRes){tm, _anf64266, csp};
+                return _anf64268;
             }
             default: {
                 break;
@@ -12901,18 +15955,18 @@ AtomRes rt_num_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, 
     } else {
     }
     bool typed = (k != 0u);
-    bool _anf64237 = (!(typed));
-    if (_anf64237) {
+    bool _anf64288 = (!(typed));
+    if (_anf64288) {
         k = 32u;
     } else {
     }
-    bool _anf64252 = int_lit_fits(k, neg, hi, lo);
-    bool _anf64253 = (!(_anf64252));
-    if (_anf64253) {
-        bool _anf64263 = (!(typed));
-        err_lit_range(c, s, k, _anf64263);
-        AtomRes _anf64270 = (AtomRes){0u, 0u, 0u};
-        return _anf64270;
+    bool _anf64303 = int_lit_fits(k, neg, hi, lo);
+    bool _anf64304 = (!(_anf64303));
+    if (_anf64304) {
+        bool _anf64314 = (!(typed));
+        err_lit_range(c, s, k, _anf64314);
+        AtomRes _anf64321 = (AtomRes){0u, 0u, 0u};
+        return _anf64321;
     } else {
     }
     uint32_t negc = 0u;
@@ -12925,9 +15979,9 @@ AtomRes rt_num_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, 
     int_lit_c(&tmp_1, k, neg, hi, lo);
     uint32_t csp_1 = pool_intern_buf(c, &tmp_1);
     free(tmp_1.data);
-    uint32_t _anf64345 = int_kind_val(c, k);
-    AtomRes _anf64347 = (AtomRes){tm_1, _anf64345, csp_1};
-    return _anf64347;
+    uint32_t _anf64396 = int_kind_val(c, k);
+    AtomRes _anf64398 = (AtomRes){tm_1, _anf64396, csp_1};
+    return _anf64398;
 }
 
 AtomRes rt_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, uint32_t u) {
@@ -13010,11 +16064,11 @@ AtomRes rt_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, uint
             uint32_t vi = rt_resolve_variant(c, s, a, 1u, 0u, has_exp, exp_v);
             bool vhe = c->has_err;
             if (vhe) {
-                AtomRes _anf64903 = (AtomRes){0u, 0u, 0u};
+                AtomRes _anf64954 = (AtomRes){0u, 0u, 0u};
                 (void)u;
                 (void)none;
                 (void)vi;
-                return _anf64903;
+                return _anf64954;
             } else {
             }
             bool is_var_ctor = (vi != none);
@@ -13052,15 +16106,15 @@ AtomRes rt_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, uint
                 return r_8;
             } else {
             }
-            uint32_t _anf65165 = rt_find_local(c, a);
-            bool _anf65167 = (_anf65165 == none);
-            if (_anf65167) {
+            uint32_t _anf65216 = rt_find_local(c, a);
+            bool _anf65218 = (_anf65216 == none);
+            if (_anf65218) {
                 uint32_t fri = find_fn(c, a);
-                bool _anf65184 = (fri != none);
-                if (_anf65184) {
-                    AtomRes _anf65193 = rt_fn_ref(c, s, fri);
+                bool _anf65235 = (fri != none);
+                if (_anf65235) {
+                    AtomRes _anf65244 = rt_fn_ref(c, s, fri);
                     (void)u;
-                    return _anf65193;
+                    return _anf65244;
                 } else {
                 }
             } else {
@@ -13482,16 +16536,16 @@ uint32_t rt_register_fn(Comp* restrict c, uint32_t d, bool is_extern) {
         return 0u;
     } else {
     }
-    IntOp _anf67611 = int_op_parse(c, name);
-    uint32_t _anf67613 = _anf67611.op;
-    bool _anf67615 = (_anf67613 != 0u);
-    bool _anf67623 = span_eq_str(c, name, (KnStr){(const uint8_t*)"cast", 4u});
-    bool _anf67630 = span_eq_str(c, name, (KnStr){(const uint8_t*)"fits", 4u});
-    bool _anf67631 = (_anf67623 || _anf67630);
-    bool _anf67632 = (_anf67615 || _anf67631);
-    if (_anf67632) {
-        bool _anf67640 = err_at_start(c, s_name);
-        if (_anf67640) {
+    IntOp _anf67662 = int_op_parse(c, name);
+    uint32_t _anf67664 = _anf67662.op;
+    bool _anf67666 = (_anf67664 != 0u);
+    bool _anf67674 = span_eq_str(c, name, (KnStr){(const uint8_t*)"cast", 4u});
+    bool _anf67681 = span_eq_str(c, name, (KnStr){(const uint8_t*)"fits", 4u});
+    bool _anf67682 = (_anf67674 || _anf67681);
+    bool _anf67683 = (_anf67666 || _anf67682);
+    if (_anf67683) {
+        bool _anf67691 = err_at_start(c, s_name);
+        if (_anf67691) {
             err_append_str(c, (KnStr){(const uint8_t*)"'", 1u});
             err_append_span(c, name);
             err_append_str(c, (KnStr){(const uint8_t*)"' is already defined as a builtin integer primitive; rename the fn", 66u});
@@ -14100,78 +17154,78 @@ KnStr int_op_names(void) {
 }
 
 KnStr int_op_c(uint32_t op) {
-    bool _anf11936 = (op == 1u);
-    if (_anf11936) {
+    bool _anf11969 = (op == 1u);
+    if (_anf11969) {
         return (KnStr){(const uint8_t*)"+", 1u};
     } else {
     }
-    bool _anf11947 = (op == 2u);
-    if (_anf11947) {
+    bool _anf11980 = (op == 2u);
+    if (_anf11980) {
         return (KnStr){(const uint8_t*)"-", 1u};
     } else {
     }
-    bool _anf11958 = (op == 3u);
-    if (_anf11958) {
+    bool _anf11991 = (op == 3u);
+    if (_anf11991) {
         return (KnStr){(const uint8_t*)"*", 1u};
     } else {
     }
-    bool _anf11969 = (op == 4u);
-    if (_anf11969) {
+    bool _anf12002 = (op == 4u);
+    if (_anf12002) {
         return (KnStr){(const uint8_t*)"/", 1u};
     } else {
     }
-    bool _anf11980 = (op == 5u);
-    if (_anf11980) {
+    bool _anf12013 = (op == 5u);
+    if (_anf12013) {
         return (KnStr){(const uint8_t*)"%", 1u};
     } else {
     }
-    bool _anf11991 = (op == 6u);
-    if (_anf11991) {
+    bool _anf12024 = (op == 6u);
+    if (_anf12024) {
         return (KnStr){(const uint8_t*)"&", 1u};
     } else {
     }
-    bool _anf12002 = (op == 7u);
-    if (_anf12002) {
+    bool _anf12035 = (op == 7u);
+    if (_anf12035) {
         return (KnStr){(const uint8_t*)"|", 1u};
     } else {
     }
-    bool _anf12013 = (op == 8u);
-    if (_anf12013) {
+    bool _anf12046 = (op == 8u);
+    if (_anf12046) {
         return (KnStr){(const uint8_t*)"^", 1u};
     } else {
     }
-    bool _anf12024 = (op == 9u);
-    if (_anf12024) {
+    bool _anf12057 = (op == 9u);
+    if (_anf12057) {
         return (KnStr){(const uint8_t*)"<<", 2u};
     } else {
     }
-    bool _anf12035 = (op == 10u);
-    if (_anf12035) {
+    bool _anf12068 = (op == 10u);
+    if (_anf12068) {
         return (KnStr){(const uint8_t*)">>", 2u};
     } else {
     }
-    bool _anf12046 = (op == 11u);
-    if (_anf12046) {
+    bool _anf12079 = (op == 11u);
+    if (_anf12079) {
         return (KnStr){(const uint8_t*)"<", 1u};
     } else {
     }
-    bool _anf12057 = (op == 12u);
-    if (_anf12057) {
+    bool _anf12090 = (op == 12u);
+    if (_anf12090) {
         return (KnStr){(const uint8_t*)"<=", 2u};
     } else {
     }
-    bool _anf12068 = (op == 13u);
-    if (_anf12068) {
+    bool _anf12101 = (op == 13u);
+    if (_anf12101) {
         return (KnStr){(const uint8_t*)">", 1u};
     } else {
     }
-    bool _anf12079 = (op == 14u);
-    if (_anf12079) {
+    bool _anf12112 = (op == 14u);
+    if (_anf12112) {
         return (KnStr){(const uint8_t*)">=", 2u};
     } else {
     }
-    bool _anf12090 = (op == 15u);
-    if (_anf12090) {
+    bool _anf12123 = (op == 15u);
+    if (_anf12123) {
         return (KnStr){(const uint8_t*)"==", 2u};
     } else {
     }
@@ -14179,63 +17233,63 @@ KnStr int_op_c(uint32_t op) {
 }
 
 KnStr int_op_helper(uint32_t op) {
-    bool _anf12118 = (op == 1u);
-    if (_anf12118) {
+    bool _anf12151 = (op == 1u);
+    if (_anf12151) {
         return (KnStr){(const uint8_t*)"add", 3u};
     } else {
     }
-    bool _anf12129 = (op == 2u);
-    if (_anf12129) {
+    bool _anf12162 = (op == 2u);
+    if (_anf12162) {
         return (KnStr){(const uint8_t*)"sub", 3u};
     } else {
     }
-    bool _anf12140 = (op == 3u);
-    if (_anf12140) {
+    bool _anf12173 = (op == 3u);
+    if (_anf12173) {
         return (KnStr){(const uint8_t*)"mul", 3u};
     } else {
     }
-    bool _anf12151 = (op == 4u);
-    if (_anf12151) {
+    bool _anf12184 = (op == 4u);
+    if (_anf12184) {
         return (KnStr){(const uint8_t*)"div", 3u};
     } else {
     }
-    bool _anf12162 = (op == 5u);
-    if (_anf12162) {
+    bool _anf12195 = (op == 5u);
+    if (_anf12195) {
         return (KnStr){(const uint8_t*)"mod", 3u};
     } else {
     }
-    bool _anf12173 = (op == 6u);
-    if (_anf12173) {
+    bool _anf12206 = (op == 6u);
+    if (_anf12206) {
         return (KnStr){(const uint8_t*)"and", 3u};
     } else {
     }
-    bool _anf12184 = (op == 7u);
-    if (_anf12184) {
+    bool _anf12217 = (op == 7u);
+    if (_anf12217) {
         return (KnStr){(const uint8_t*)"or", 2u};
     } else {
     }
-    bool _anf12195 = (op == 8u);
-    if (_anf12195) {
+    bool _anf12228 = (op == 8u);
+    if (_anf12228) {
         return (KnStr){(const uint8_t*)"xor", 3u};
     } else {
     }
-    bool _anf12206 = (op == 9u);
-    if (_anf12206) {
+    bool _anf12239 = (op == 9u);
+    if (_anf12239) {
         return (KnStr){(const uint8_t*)"shl", 3u};
     } else {
     }
-    bool _anf12217 = (op == 10u);
-    if (_anf12217) {
+    bool _anf12250 = (op == 10u);
+    if (_anf12250) {
         return (KnStr){(const uint8_t*)"shr", 3u};
     } else {
     }
-    bool _anf12228 = (op == 17u);
-    if (_anf12228) {
+    bool _anf12261 = (op == 17u);
+    if (_anf12261) {
         return (KnStr){(const uint8_t*)"ovf_add", 7u};
     } else {
     }
-    bool _anf12239 = (op == 18u);
-    if (_anf12239) {
+    bool _anf12272 = (op == 18u);
+    if (_anf12272) {
         return (KnStr){(const uint8_t*)"ovf_sub", 7u};
     } else {
     }
@@ -14243,8 +17297,8 @@ KnStr int_op_helper(uint32_t op) {
 }
 
 uint32_t int_suffix_kind(const Comp* restrict c, uint32_t off, uint32_t len) {
-    bool _anf12275 = (len > 3u);
-    if (_anf12275) {
+    bool _anf12308 = (len > 3u);
+    if (_anf12308) {
         (void)c;
         (void)off;
         return 0u;
@@ -14253,45 +17307,45 @@ uint32_t int_suffix_kind(const Comp* restrict c, uint32_t off, uint32_t len) {
     DynBuf_uint8_t t = DynBuf_uint8_t_new(4u);
     uint32_t k = 0u;
     while (true) {
-        bool _anf12300 = (k < len);
-        if (_anf12300) {
+        bool _anf12333 = (k < len);
+        if (_anf12333) {
         } else {
             break;
         }
-        uint32_t _anf12311 = (uint32_t)(off + k);
-        uint8_t _anf12312 = DynBuf_uint8_t_get(&c->pool, _anf12311);
-        DynBuf_uint8_t_push(&t, _anf12312);
-        uint32_t _anf12319 = (uint32_t)(k + 1u);
-        k = _anf12319;
+        uint32_t _anf12344 = (uint32_t)(off + k);
+        uint8_t _anf12345 = DynBuf_uint8_t_get(&c->pool, _anf12344);
+        DynBuf_uint8_t_push(&t, _anf12345);
+        uint32_t _anf12352 = (uint32_t)(k + 1u);
+        k = _anf12352;
     }
     uint32_t r = 0u;
-    bool _anf12333 = buf_eq_str(&t, (KnStr){(const uint8_t*)"8", 1u});
-    if (_anf12333) {
+    bool _anf12366 = buf_eq_str(&t, (KnStr){(const uint8_t*)"8", 1u});
+    if (_anf12366) {
         r = 8u;
     } else {
     }
-    bool _anf12347 = buf_eq_str(&t, (KnStr){(const uint8_t*)"16", 2u});
-    if (_anf12347) {
+    bool _anf12380 = buf_eq_str(&t, (KnStr){(const uint8_t*)"16", 2u});
+    if (_anf12380) {
         r = 16u;
     } else {
     }
-    bool _anf12361 = buf_eq_str(&t, (KnStr){(const uint8_t*)"32", 2u});
-    if (_anf12361) {
+    bool _anf12394 = buf_eq_str(&t, (KnStr){(const uint8_t*)"32", 2u});
+    if (_anf12394) {
         r = 32u;
     } else {
     }
-    bool _anf12375 = buf_eq_str(&t, (KnStr){(const uint8_t*)"64", 2u});
-    if (_anf12375) {
+    bool _anf12408 = buf_eq_str(&t, (KnStr){(const uint8_t*)"64", 2u});
+    if (_anf12408) {
         r = 64u;
     } else {
     }
-    bool _anf12389 = buf_eq_str(&t, (KnStr){(const uint8_t*)"i32", 3u});
-    if (_anf12389) {
+    bool _anf12422 = buf_eq_str(&t, (KnStr){(const uint8_t*)"i32", 3u});
+    if (_anf12422) {
         r = 160u;
     } else {
     }
-    bool _anf12403 = buf_eq_str(&t, (KnStr){(const uint8_t*)"i64", 3u});
-    if (_anf12403) {
+    bool _anf12436 = buf_eq_str(&t, (KnStr){(const uint8_t*)"i64", 3u});
+    if (_anf12436) {
         r = 192u;
     } else {
     }
@@ -14304,8 +17358,8 @@ IntOp int_op_parse(const Comp* restrict c, uint32_t sp) {
     Span s = DynBuf_Span_get(&c->spans, sp);
     uint32_t off = s.off;
     uint32_t len = s.len;
-    bool _anf12478 = (len < 3u);
-    if (_anf12478) {
+    bool _anf12511 = (len < 3u);
+    if (_anf12511) {
         (void)off;
         return no;
     } else {
@@ -14315,101 +17369,101 @@ IntOp int_op_parse(const Comp* restrict c, uint32_t sp) {
     uint32_t i = 0u;
     uint32_t opi = 1u;
     while (true) {
-        bool _anf12514 = (i < n);
-        if (_anf12514) {
+        bool _anf12547 = (i < n);
+        if (_anf12547) {
         } else {
             break;
         }
         uint32_t j = i;
         while (true) {
-            bool _anf12525 = (j < n);
-            uint8_t _anf12530 = (uint8_t)((j) < (words).len ? (words).data[j] : 0u);
-            bool _anf12532 = (_anf12530 != (uint8_t)32u);
-            bool _anf12533 = (_anf12525 && _anf12532);
-            if (_anf12533) {
+            bool _anf12558 = (j < n);
+            uint8_t _anf12563 = (uint8_t)((j) < (words).len ? (words).data[j] : 0u);
+            bool _anf12565 = (_anf12563 != (uint8_t)32u);
+            bool _anf12566 = (_anf12558 && _anf12565);
+            if (_anf12566) {
             } else {
                 break;
             }
-            uint32_t _anf12539 = (uint32_t)(j + 1u);
-            j = _anf12539;
+            uint32_t _anf12572 = (uint32_t)(j + 1u);
+            j = _anf12572;
         }
         uint32_t wl = (uint32_t)(j - i);
-        bool _anf12555 = (wl < len);
-        if (_anf12555) {
+        bool _anf12588 = (wl < len);
+        if (_anf12588) {
             uint32_t k = 0u;
             bool same = true;
             while (true) {
-                bool _anf12571 = (k < wl);
-                if (_anf12571) {
+                bool _anf12604 = (k < wl);
+                if (_anf12604) {
                 } else {
                     break;
                 }
-                uint32_t _anf12581 = (uint32_t)(i + k);
-                uint8_t wc = (uint8_t)((_anf12581) < (words).len ? (words).data[_anf12581] : 0u);
-                uint32_t _anf12596 = (uint32_t)(off + k);
-                uint8_t pc = DynBuf_uint8_t_get(&c->pool, _anf12596);
-                bool _anf12603 = (wc != pc);
-                if (_anf12603) {
+                uint32_t _anf12614 = (uint32_t)(i + k);
+                uint8_t wc = (uint8_t)((_anf12614) < (words).len ? (words).data[_anf12614] : 0u);
+                uint32_t _anf12629 = (uint32_t)(off + k);
+                uint8_t pc = DynBuf_uint8_t_get(&c->pool, _anf12629);
+                bool _anf12636 = (wc != pc);
+                if (_anf12636) {
                     same = false;
                     break;
                 } else {
                 }
-                uint32_t _anf12618 = (uint32_t)(k + 1u);
-                k = _anf12618;
+                uint32_t _anf12651 = (uint32_t)(k + 1u);
+                k = _anf12651;
             }
             if (same) {
-                uint32_t _anf12635 = (uint32_t)(off + wl);
-                uint32_t _anf12639 = (uint32_t)(len - wl);
-                uint32_t kind = int_suffix_kind(c, _anf12635, _anf12639);
-                bool _anf12646 = (kind == 0u);
-                if (_anf12646) {
+                uint32_t _anf12668 = (uint32_t)(off + wl);
+                uint32_t _anf12672 = (uint32_t)(len - wl);
+                uint32_t kind = int_suffix_kind(c, _anf12668, _anf12672);
+                bool _anf12679 = (kind == 0u);
+                if (_anf12679) {
                     (void)opi;
                     return no;
                 } else {
                 }
-                IntOp _anf12657 = (IntOp){opi, kind};
-                return _anf12657;
+                IntOp _anf12690 = (IntOp){opi, kind};
+                return _anf12690;
             } else {
             }
         } else {
         }
-        uint32_t _anf12668 = (uint32_t)(j + 1u);
-        i = _anf12668;
-        uint32_t _anf12675 = (uint32_t)(opi + 1u);
-        opi = _anf12675;
+        uint32_t _anf12701 = (uint32_t)(j + 1u);
+        i = _anf12701;
+        uint32_t _anf12708 = (uint32_t)(opi + 1u);
+        opi = _anf12708;
     }
     return no;
 }
 
 uint32_t int_helper_idx(uint32_t op) {
-    bool _anf12699 = (op <= 5u);
-    if (_anf12699) {
-        uint32_t _anf12705 = (uint32_t)(op - 1u);
-        return _anf12705;
+    bool _anf12732 = (op <= 5u);
+    if (_anf12732) {
+        uint32_t _anf12738 = (uint32_t)(op - 1u);
+        return _anf12738;
     } else {
     }
-    bool _anf12713 = (op == 9u);
-    if (_anf12713) {
+    bool _anf12746 = (op == 9u);
+    if (_anf12746) {
         return 5u;
     } else {
     }
-    bool _anf12724 = (op == 10u);
-    if (_anf12724) {
+    bool _anf12757 = (op == 10u);
+    if (_anf12757) {
         return 6u;
     } else {
     }
-    bool _anf12735 = (op >= 17u);
-    if (_anf12735) {
-        uint32_t _anf12741 = (uint32_t)(op - 10u);
-        return _anf12741;
+    bool _anf12768 = (op >= 17u);
+    if (_anf12768) {
+        uint32_t _anf12774 = (uint32_t)(op - 10u);
+        return _anf12774;
     } else {
     }
     return 10u;
 }
 
 void int_mark_signed(Comp* restrict c, uint32_t k, uint32_t op) {
-    uint32_t _anf12777 = int_kind_width(k);
-    bool w64 = (_anf12777 == 64u);
+    uint32_t _anf12810 = int_kind_width(k);
+    bool w64 = (_anf12810 == 64u);
     uint32_t off = 0u;
     if (w64) {
         off = 10u;
@@ -14417,58 +17471,58 @@ void int_mark_signed(Comp* restrict c, uint32_t k, uint32_t op) {
     }
     uint32_t bits = 0u;
     uint32_t idx = int_helper_idx(op);
-    bool _anf12813 = (op != 0u);
-    bool _anf12817 = (idx < 10u);
-    bool _anf12818 = (_anf12813 && _anf12817);
-    if (_anf12818) {
-        uint32_t _anf12827 = (uint32_t)(idx + off);
-        uint32_t _anf12828 = (uint32_t)((_anf12827) < 32u ? (1u) << (_anf12827) : 0u);
-        bits = _anf12828;
+    bool _anf12846 = (op != 0u);
+    bool _anf12850 = (idx < 10u);
+    bool _anf12851 = (_anf12846 && _anf12850);
+    if (_anf12851) {
+        uint32_t _anf12860 = (uint32_t)(idx + off);
+        uint32_t _anf12861 = (uint32_t)((_anf12860) < 32u ? (1u) << (_anf12860) : 0u);
+        bits = _anf12861;
     } else {
     }
-    bool _anf12837 = (op == 0u);
-    bool _anf12842 = (op <= 4u);
-    bool _anf12846 = (op == 9u);
-    bool _anf12847 = (_anf12842 || _anf12846);
-    bool _anf12848 = (_anf12837 || _anf12847);
-    if (_anf12848) {
+    bool _anf12870 = (op == 0u);
+    bool _anf12875 = (op <= 4u);
+    bool _anf12879 = (op == 9u);
+    bool _anf12880 = (_anf12875 || _anf12879);
+    bool _anf12881 = (_anf12870 || _anf12880);
+    if (_anf12881) {
         if (w64) {
-            uint32_t _anf12858 = (uint32_t)(bits | 2097152u);
-            bits = _anf12858;
+            uint32_t _anf12891 = (uint32_t)(bits | 2097152u);
+            bits = _anf12891;
         } else {
-            uint32_t _anf12867 = (uint32_t)(bits | 1048576u);
-            bits = _anf12867;
+            uint32_t _anf12900 = (uint32_t)(bits | 1048576u);
+            bits = _anf12900;
         }
     } else {
     }
-    uint32_t _anf12880 = c->int_used;
-    uint32_t _anf12882 = (uint32_t)(_anf12880 | bits);
-    c->int_used = _anf12882;
+    uint32_t _anf12913 = c->int_used;
+    uint32_t _anf12915 = (uint32_t)(_anf12913 | bits);
+    c->int_used = _anf12915;
 }
 
 KnStr int_max_str(uint32_t k) {
-    bool _anf12902 = (k == 8u);
-    if (_anf12902) {
+    bool _anf12935 = (k == 8u);
+    if (_anf12935) {
         return (KnStr){(const uint8_t*)"255", 3u};
     } else {
     }
-    bool _anf12913 = (k == 16u);
-    if (_anf12913) {
+    bool _anf12946 = (k == 16u);
+    if (_anf12946) {
         return (KnStr){(const uint8_t*)"65535", 5u};
     } else {
     }
-    bool _anf12924 = (k == 32u);
-    if (_anf12924) {
+    bool _anf12957 = (k == 32u);
+    if (_anf12957) {
         return (KnStr){(const uint8_t*)"4294967295", 10u};
     } else {
     }
-    bool _anf12935 = (k == 64u);
-    if (_anf12935) {
+    bool _anf12968 = (k == 64u);
+    if (_anf12968) {
         return (KnStr){(const uint8_t*)"18446744073709551615", 20u};
     } else {
     }
-    bool _anf12946 = (k == 160u);
-    if (_anf12946) {
+    bool _anf12979 = (k == 160u);
+    if (_anf12979) {
         return (KnStr){(const uint8_t*)"2147483647", 10u};
     } else {
     }
@@ -14476,8 +17530,8 @@ KnStr int_max_str(uint32_t k) {
 }
 
 KnStr int_min_str(uint32_t k) {
-    bool _anf12974 = (k == 160u);
-    if (_anf12974) {
+    bool _anf13007 = (k == 160u);
+    if (_anf13007) {
         return (KnStr){(const uint8_t*)"-2147483647 - 1", 15u};
     } else {
     }
@@ -14485,43 +17539,43 @@ KnStr int_min_str(uint32_t k) {
 }
 
 ExprRes int_res_fail(void) {
-    ExprRes _anf13002 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-    return _anf13002;
+    ExprRes _anf13035 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+    return _anf13035;
 }
 
 ExprRes rt_int_binop(Comp* restrict c, uint32_t e, uint32_t op, uint32_t k, uint32_t arg_off, uint32_t nargs) {
-    bool _anf13047 = rt_check_arity(c, e, nargs, 2u);
-    bool _anf13048 = (!(_anf13047));
-    if (_anf13048) {
-        ExprRes _anf13052 = int_res_fail();
+    bool _anf13080 = rt_check_arity(c, e, nargs, 2u);
+    bool _anf13081 = (!(_anf13080));
+    if (_anf13081) {
+        ExprRes _anf13085 = int_res_fail();
         (void)op;
         (void)k;
         (void)arg_off;
-        return _anf13052;
+        return _anf13085;
     } else {
     }
     uint32_t tv = int_kind_val(c, k);
     uint32_t a0 = sexp_list_get(c, e, arg_off);
-    uint32_t _anf13091 = (uint32_t)(arg_off + 1u);
-    uint32_t a1 = sexp_list_get(c, e, _anf13091);
+    uint32_t _anf13124 = (uint32_t)(arg_off + 1u);
+    uint32_t a1 = sexp_list_get(c, e, _anf13124);
     AtomRes r0 = rt_typed_atom(c, a0, tv, 1u);
-    bool _anf13111 = c->has_err;
-    if (_anf13111) {
-        ExprRes _anf13115 = int_res_fail();
+    bool _anf13144 = c->has_err;
+    if (_anf13144) {
+        ExprRes _anf13148 = int_res_fail();
         (void)op;
         (void)a1;
         (void)r0;
-        return _anf13115;
+        return _anf13148;
     } else {
     }
     AtomRes r1 = rt_typed_atom(c, a1, tv, 1u);
-    bool _anf13136 = c->has_err;
-    if (_anf13136) {
-        ExprRes _anf13140 = int_res_fail();
+    bool _anf13169 = c->has_err;
+    if (_anf13169) {
+        ExprRes _anf13173 = int_res_fail();
         (void)op;
         (void)r0;
         (void)r1;
-        return _anf13140;
+        return _anf13173;
     } else {
     }
     uint32_t sa = r0.c_span;
@@ -14532,27 +17586,27 @@ ExprRes rt_int_binop(Comp* restrict c, uint32_t e, uint32_t op, uint32_t k, uint
     KnStr ut = int_kind_utype(k);
     DynBuf_uint8_t t = DynBuf_uint8_t_new(96u);
     uint32_t rty = tv;
-    bool _anf13217 = (op >= 11u);
-    bool _anf13221 = (op <= 16u);
-    bool is_cmp = (_anf13217 && _anf13221);
+    bool _anf13250 = (op >= 11u);
+    bool _anf13254 = (op <= 16u);
+    bool is_cmp = (_anf13250 && _anf13254);
     bool is_ovf = (op >= 17u);
-    bool _anf13237 = (is_cmp || is_ovf);
-    if (_anf13237) {
-        uint32_t _anf13250 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        rty = _anf13250;
+    bool _anf13270 = (is_cmp || is_ovf);
+    if (_anf13270) {
+        uint32_t _anf13283 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+        rty = _anf13283;
     } else {
     }
-    bool _anf13264 = (op >= 6u);
-    bool _anf13268 = (op <= 8u);
-    bool _anf13269 = (_anf13264 && _anf13268);
-    bool sg_bit = (sg && _anf13269);
-    bool _anf13276 = (is_cmp || sg_bit);
-    if (_anf13276) {
+    bool _anf13297 = (op >= 6u);
+    bool _anf13301 = (op <= 8u);
+    bool _anf13302 = (_anf13297 && _anf13301);
+    bool sg_bit = (sg && _anf13302);
+    bool _anf13309 = (is_cmp || sg_bit);
+    if (_anf13309) {
         DynBuf_uint8_t_push(&t, (uint8_t)40u);
         span_push_to(c, &t, sa);
         DynBuf_uint8_t_push(&t, (uint8_t)32u);
-        KnStr _anf13301 = int_op_c(op);
-        buf_push_str(&t, _anf13301);
+        KnStr _anf13334 = int_op_c(op);
+        buf_push_str(&t, _anf13334);
         DynBuf_uint8_t_push(&t, (uint8_t)32u);
         span_push_to(c, &t, sb);
         DynBuf_uint8_t_push(&t, (uint8_t)41u);
@@ -14560,10 +17614,10 @@ ExprRes rt_int_binop(Comp* restrict c, uint32_t e, uint32_t op, uint32_t k, uint
         if (sg) {
             int_mark_signed(c, k, op);
             buf_push_str(&t, (KnStr){(const uint8_t*)"kn_", 3u});
-            KnStr _anf13344 = int_op_helper(op);
-            buf_push_str(&t, _anf13344);
-            bool _anf13350 = (wd == 32u);
-            if (_anf13350) {
+            KnStr _anf13377 = int_op_helper(op);
+            buf_push_str(&t, _anf13377);
+            bool _anf13383 = (wd == 32u);
+            if (_anf13383) {
                 buf_push_str(&t, (KnStr){(const uint8_t*)"_i32(", 5u});
             } else {
                 buf_push_str(&t, (KnStr){(const uint8_t*)"_i64(", 5u});
@@ -14582,49 +17636,49 @@ ExprRes rt_int_binop(Comp* restrict c, uint32_t e, uint32_t op, uint32_t k, uint
     }
     uint32_t csp = pool_intern_buf(c, &t);
     free(t.data);
-    ExprRes _anf13458 = (ExprRes){false, 0u, rty, csp, false, 0u};
+    ExprRes _anf13491 = (ExprRes){false, 0u, rty, csp, false, 0u};
     (void)small;
     (void)ut;
-    return _anf13458;
+    return _anf13491;
 }
 
 void int_arith_unsigned(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32_t op, uint32_t k, uint32_t sa, uint32_t sb, uint32_t rhs) {
     uint32_t wd = int_kind_width(k);
     bool small = (wd < 32u);
-    bool _anf13525 = (op == 4u);
-    bool _anf13529 = (op == 5u);
-    bool is_dm = (_anf13525 || _anf13529);
-    bool _anf13540 = (op == 9u);
-    bool _anf13544 = (op == 10u);
-    bool is_sh = (_anf13540 || _anf13544);
-    bool _anf13553 = (is_dm || is_sh);
-    bool guard = _anf13553;
-    bool _anf13561 = sexp_is_num(c, rhs);
-    if (_anf13561) {
+    bool _anf13558 = (op == 4u);
+    bool _anf13562 = (op == 5u);
+    bool is_dm = (_anf13558 || _anf13562);
+    bool _anf13573 = (op == 9u);
+    bool _anf13577 = (op == 10u);
+    bool is_sh = (_anf13573 || _anf13577);
+    bool _anf13586 = (is_dm || is_sh);
+    bool guard = _anf13586;
+    bool _anf13594 = sexp_is_num(c, rhs);
+    if (_anf13594) {
         SexpNode nd = DynBuf_SexpNode_get(&c->sexps, rhs);
         uint32_t lo = nd.a;
         uint32_t hi = nd.b;
-        bool _anf13601 = (lo != 0u);
-        bool _anf13605 = (hi != 0u);
-        bool nz = (_anf13601 || _anf13605);
-        bool _anf13612 = (is_dm && nz);
-        if (_anf13612) {
+        bool _anf13634 = (lo != 0u);
+        bool _anf13638 = (hi != 0u);
+        bool nz = (_anf13634 || _anf13638);
+        bool _anf13645 = (is_dm && nz);
+        if (_anf13645) {
             guard = false;
         } else {
         }
-        bool _anf13627 = (hi == 0u);
-        bool _anf13631 = (lo < wd);
-        bool _anf13632 = (_anf13627 && _anf13631);
-        bool _anf13633 = (is_sh && _anf13632);
-        if (_anf13633) {
+        bool _anf13660 = (hi == 0u);
+        bool _anf13664 = (lo < wd);
+        bool _anf13665 = (_anf13660 && _anf13664);
+        bool _anf13666 = (is_sh && _anf13665);
+        if (_anf13666) {
             guard = false;
         } else {
         }
     } else {
     }
     buf_push_str(t, (KnStr){(const uint8_t*)"(", 1u});
-    KnStr _anf13655 = int_kind_ctype(k);
-    buf_push_str(t, _anf13655);
+    KnStr _anf13688 = int_kind_ctype(k);
+    buf_push_str(t, _anf13688);
     buf_push_str(t, (KnStr){(const uint8_t*)")(", 2u});
     if (guard) {
         int_operand(c, t, small, sb, true);
@@ -14639,14 +17693,14 @@ void int_arith_unsigned(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint
     }
     int_operand(c, t, small, sa, guard);
     DynBuf_uint8_t_push(t, (uint8_t)32u);
-    KnStr _anf13731 = int_op_c(op);
-    buf_push_str(t, _anf13731);
+    KnStr _anf13764 = int_op_c(op);
+    buf_push_str(t, _anf13764);
     DynBuf_uint8_t_push(t, (uint8_t)32u);
     int_operand(c, t, small, sb, guard);
     if (guard) {
         buf_push_str(t, (KnStr){(const uint8_t*)" : ", 3u});
-        bool _anf13761 = (op == 5u);
-        if (_anf13761) {
+        bool _anf13794 = (op == 5u);
+        if (_anf13794) {
             int_operand(c, t, small, sa, true);
         } else {
             buf_push_str(t, (KnStr){(const uint8_t*)"0u", 2u});
@@ -14661,14 +17715,14 @@ void int_operand(const Comp* restrict c, DynBuf_uint8_t* restrict t, bool small,
         buf_push_str(t, (KnStr){(const uint8_t*)"(uint32_t)", 10u});
     } else {
     }
-    bool _anf13837 = (paren || small);
-    if (_anf13837) {
+    bool _anf13870 = (paren || small);
+    if (_anf13870) {
         DynBuf_uint8_t_push(t, (uint8_t)40u);
     } else {
     }
     span_push_to(c, t, sp);
-    bool _anf13858 = (paren || small);
-    if (_anf13858) {
+    bool _anf13891 = (paren || small);
+    if (_anf13891) {
         DynBuf_uint8_t_push(t, (uint8_t)41u);
     } else {
     }
@@ -14676,8 +17730,8 @@ void int_operand(const Comp* restrict c, DynBuf_uint8_t* restrict t, bool small,
 
 void int_ovf_unsigned(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32_t op, uint32_t k, uint32_t sa, uint32_t sb) {
     uint32_t wd = int_kind_width(k);
-    bool _anf13914 = (op == 18u);
-    if (_anf13914) {
+    bool _anf13947 = (op == 18u);
+    if (_anf13947) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((", 2u});
         span_push_to(c, t, sa);
         buf_push_str(t, (KnStr){(const uint8_t*)") < (", 5u});
@@ -14687,29 +17741,29 @@ void int_ovf_unsigned(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32
         return;
     } else {
     }
-    bool _anf13960 = (wd < 32u);
-    if (_anf13960) {
+    bool _anf13993 = (wd < 32u);
+    if (_anf13993) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((uint32_t)(", 12u});
         span_push_to(c, t, sa);
-        bool _anf13981 = (op == 17u);
-        if (_anf13981) {
+        bool _anf14014 = (op == 17u);
+        if (_anf14014) {
             buf_push_str(t, (KnStr){(const uint8_t*)") + (uint32_t)(", 15u});
         } else {
             buf_push_str(t, (KnStr){(const uint8_t*)") * (uint32_t)(", 15u});
         }
         span_push_to(c, t, sb);
         buf_push_str(t, (KnStr){(const uint8_t*)") > ", 4u});
-        KnStr _anf14020 = int_max_str(k);
-        buf_push_str(t, _anf14020);
+        KnStr _anf14053 = int_max_str(k);
+        buf_push_str(t, _anf14053);
         buf_push_str(t, (KnStr){(const uint8_t*)"u)", 2u});
         return;
     } else {
     }
-    bool _anf14036 = (op == 17u);
-    if (_anf14036) {
+    bool _anf14069 = (op == 17u);
+    if (_anf14069) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((", 2u});
-        KnStr _anf14050 = int_kind_ctype(k);
-        buf_push_str(t, _anf14050);
+        KnStr _anf14083 = int_kind_ctype(k);
+        buf_push_str(t, _anf14083);
         buf_push_str(t, (KnStr){(const uint8_t*)")((", 3u});
         span_push_to(c, t, sa);
         buf_push_str(t, (KnStr){(const uint8_t*)") + (", 5u});
@@ -14720,8 +17774,8 @@ void int_ovf_unsigned(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32
         return;
     } else {
     }
-    bool _anf14111 = (wd == 32u);
-    if (_anf14111) {
+    bool _anf14144 = (wd == 32u);
+    if (_anf14144) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((uint64_t)(", 12u});
         span_push_to(c, t, sa);
         buf_push_str(t, (KnStr){(const uint8_t*)") * (uint64_t)(", 15u});
@@ -14744,72 +17798,72 @@ bool int_always_fits(uint32_t sk, uint32_t tk) {
     uint32_t tw = int_kind_width(tk);
     bool ss = int_kind_signed(sk);
     bool ts = int_kind_signed(tk);
-    bool _anf14259 = (!(ts));
-    bool _anf14260 = (ss && _anf14259);
-    if (_anf14260) {
+    bool _anf14292 = (!(ts));
+    bool _anf14293 = (ss && _anf14292);
+    if (_anf14293) {
         (void)sw;
         (void)tw;
         return false;
     } else {
     }
-    bool _anf14272 = (!(ss));
-    bool _anf14273 = (ts && _anf14272);
-    if (_anf14273) {
-        bool _anf14279 = (sw < tw);
-        return _anf14279;
+    bool _anf14305 = (!(ss));
+    bool _anf14306 = (ts && _anf14305);
+    if (_anf14306) {
+        bool _anf14312 = (sw < tw);
+        return _anf14312;
     } else {
     }
-    bool _anf14287 = (sw <= tw);
-    return _anf14287;
+    bool _anf14320 = (sw <= tw);
+    return _anf14320;
 }
 
 ExprRes rt_int_cast(Comp* restrict c, uint32_t e, uint32_t arg_off, uint32_t nargs, bool is_cast) {
-    bool _anf14328 = rt_check_arity(c, e, nargs, 2u);
-    bool _anf14329 = (!(_anf14328));
-    if (_anf14329) {
-        ExprRes _anf14333 = int_res_fail();
+    bool _anf14361 = rt_check_arity(c, e, nargs, 2u);
+    bool _anf14362 = (!(_anf14361));
+    if (_anf14362) {
+        ExprRes _anf14366 = int_res_fail();
         (void)arg_off;
         (void)is_cast;
-        return _anf14333;
+        return _anf14366;
     } else {
     }
     uint32_t t_s = sexp_list_get(c, e, arg_off);
-    uint32_t _anf14361 = (uint32_t)(arg_off + 1u);
-    uint32_t x_s = sexp_list_get(c, e, _anf14361);
+    uint32_t _anf14394 = (uint32_t)(arg_off + 1u);
+    uint32_t x_s = sexp_list_get(c, e, _anf14394);
     Ctx ctx = rt_ctx_snapshot(c);
     uint32_t tt = elab_check_type(c, ctx, t_s);
-    bool _anf14390 = c->has_err;
-    if (_anf14390) {
-        ExprRes _anf14394 = int_res_fail();
+    bool _anf14423 = c->has_err;
+    if (_anf14423) {
+        ExprRes _anf14427 = int_res_fail();
         (void)is_cast;
         (void)x_s;
         (void)tt;
-        return _anf14394;
+        return _anf14427;
     } else {
     }
     uint32_t tv = rt_eval(c, tt);
     uint32_t tk = int_kind_of(c, tv);
-    bool _anf14424 = (tk == 0u);
-    if (_anf14424) {
+    bool _anf14457 = (tk == 0u);
+    if (_anf14457) {
         err_at(c, t_s, (KnStr){(const uint8_t*)"cast/fits target must be an integer type: U8, U16, U32, U64, I32 or I64", 71u});
-        ExprRes _anf14435 = int_res_fail();
+        ExprRes _anf14468 = int_res_fail();
         (void)is_cast;
         (void)x_s;
-        return _anf14435;
+        return _anf14468;
     } else {
     }
     AtomRes ar = rt_atom(c, x_s, false, 0u, 1u);
-    bool _anf14457 = c->has_err;
-    if (_anf14457) {
-        ExprRes _anf14461 = int_res_fail();
+    bool _anf14490 = c->has_err;
+    if (_anf14490) {
+        ExprRes _anf14494 = int_res_fail();
         (void)is_cast;
         (void)ar;
-        return _anf14461;
+        return _anf14494;
     } else {
     }
     uint32_t xty = ar.ty;
-    uint32_t _anf14482 = int_kind_of(c, xty);
-    uint32_t sk = _anf14482;
+    uint32_t _anf14515 = int_kind_of(c, xty);
+    uint32_t sk = _anf14515;
     ValNode xnd = DynBuf_ValNode_get(&c->vals, xty);
     ValTag xtg = xnd.tag;
     ValTag match_scrut = xtg;
@@ -14826,12 +17880,12 @@ ExprRes rt_int_cast(Comp* restrict c, uint32_t e, uint32_t arg_off, uint32_t nar
             break;
         }
     }
-    bool _anf14526 = (sk == 0u);
-    if (_anf14526) {
+    bool _anf14559 = (sk == 0u);
+    if (_anf14559) {
         err_at(c, x_s, (KnStr){(const uint8_t*)"cast/fits takes an integer (U8 ... I64), Nat or Fin", 51u});
-        ExprRes _anf14537 = int_res_fail();
+        ExprRes _anf14570 = int_res_fail();
         (void)is_cast;
-        return _anf14537;
+        return _anf14570;
     } else {
     }
     uint32_t xs = ar.c_span;
@@ -14839,25 +17893,25 @@ ExprRes rt_int_cast(Comp* restrict c, uint32_t e, uint32_t arg_off, uint32_t nar
     bool always = int_always_fits(sk, tk);
     uint32_t rty = tv;
     if (is_cast) {
-        bool _anf14580 = (sk == tk);
-        if (_anf14580) {
+        bool _anf14613 = (sk == tk);
+        if (_anf14613) {
             span_push_to(c, &t, xs);
         } else {
-            bool _anf14599 = int_kind_signed(tk);
-            bool _anf14600 = (!(_anf14599));
-            bool _anf14601 = (always || _anf14600);
-            if (_anf14601) {
+            bool _anf14632 = int_kind_signed(tk);
+            bool _anf14633 = (!(_anf14632));
+            bool _anf14634 = (always || _anf14633);
+            if (_anf14634) {
                 DynBuf_uint8_t_push(&t, (uint8_t)40u);
-                KnStr _anf14613 = int_kind_ctype(tk);
-                buf_push_str(&t, _anf14613);
+                KnStr _anf14646 = int_kind_ctype(tk);
+                buf_push_str(&t, _anf14646);
                 buf_push_str(&t, (KnStr){(const uint8_t*)")(", 2u});
                 span_push_to(c, &t, xs);
                 DynBuf_uint8_t_push(&t, (uint8_t)41u);
             } else {
                 int_mark_signed(c, tk, 0u);
-                uint32_t _anf14647 = int_kind_width(tk);
-                bool _anf14649 = (_anf14647 == 32u);
-                if (_anf14649) {
+                uint32_t _anf14680 = int_kind_width(tk);
+                bool _anf14682 = (_anf14680 == 32u);
+                if (_anf14682) {
                     buf_push_str(&t, (KnStr){(const uint8_t*)"kn_i32((uint32_t)(", 18u});
                 } else {
                     buf_push_str(&t, (KnStr){(const uint8_t*)"kn_i64((uint64_t)(", 18u});
@@ -14867,19 +17921,19 @@ ExprRes rt_int_cast(Comp* restrict c, uint32_t e, uint32_t arg_off, uint32_t nar
             }
         }
     } else {
-        uint32_t _anf14699 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        rty = _anf14699;
+        uint32_t _anf14732 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+        rty = _anf14732;
         int_fits_c(c, &t, sk, tk, xs);
     }
     uint32_t csp = pool_intern_buf(c, &t);
     free(t.data);
-    ExprRes _anf14738 = (ExprRes){false, 0u, rty, csp, false, 0u};
-    return _anf14738;
+    ExprRes _anf14771 = (ExprRes){false, 0u, rty, csp, false, 0u};
+    return _anf14771;
 }
 
 void int_fits_c(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32_t sk, uint32_t tk, uint32_t xs) {
-    bool _anf14776 = int_always_fits(sk, tk);
-    if (_anf14776) {
+    bool _anf14809 = int_always_fits(sk, tk);
+    if (_anf14809) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((void)(", 8u});
         span_push_to(c, t, xs);
         buf_push_str(t, (KnStr){(const uint8_t*)"), true)", 8u});
@@ -14888,32 +17942,32 @@ void int_fits_c(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32_t sk,
     }
     bool ss = int_kind_signed(sk);
     bool ts = int_kind_signed(tk);
-    bool _anf14822 = (!(ss));
-    if (_anf14822) {
+    bool _anf14855 = (!(ss));
+    if (_anf14855) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((uint64_t)(", 12u});
         span_push_to(c, t, xs);
         buf_push_str(t, (KnStr){(const uint8_t*)") <= UINT64_C(", 14u});
-        KnStr _anf14851 = int_max_str(tk);
-        buf_push_str(t, _anf14851);
+        KnStr _anf14884 = int_max_str(tk);
+        buf_push_str(t, _anf14884);
         buf_push_str(t, (KnStr){(const uint8_t*)"))", 2u});
         (void)ts;
         return;
     } else {
     }
-    bool _anf14866 = (!(ts));
-    if (_anf14866) {
+    bool _anf14899 = (!(ts));
+    if (_anf14899) {
         buf_push_str(t, (KnStr){(const uint8_t*)"((", 2u});
         span_push_to(c, t, xs);
         buf_push_str(t, (KnStr){(const uint8_t*)") >= 0", 6u});
-        uint32_t _anf14893 = int_kind_width(tk);
-        uint32_t _anf14896 = int_kind_width(sk);
-        bool _anf14897 = (_anf14893 < _anf14896);
-        if (_anf14897) {
+        uint32_t _anf14926 = int_kind_width(tk);
+        uint32_t _anf14929 = int_kind_width(sk);
+        bool _anf14930 = (_anf14926 < _anf14929);
+        if (_anf14930) {
             buf_push_str(t, (KnStr){(const uint8_t*)" && (int64_t)(", 14u});
             span_push_to(c, t, xs);
             buf_push_str(t, (KnStr){(const uint8_t*)") <= INT64_C(", 13u});
-            KnStr _anf14926 = int_max_str(tk);
-            buf_push_str(t, _anf14926);
+            KnStr _anf14959 = int_max_str(tk);
+            buf_push_str(t, _anf14959);
             DynBuf_uint8_t_push(t, (uint8_t)41u);
         } else {
         }
@@ -14924,13 +17978,13 @@ void int_fits_c(const Comp* restrict c, DynBuf_uint8_t* restrict t, uint32_t sk,
     buf_push_str(t, (KnStr){(const uint8_t*)"((", 2u});
     span_push_to(c, t, xs);
     buf_push_str(t, (KnStr){(const uint8_t*)") >= (", 6u});
-    KnStr _anf14969 = int_min_str(tk);
-    buf_push_str(t, _anf14969);
+    KnStr _anf15002 = int_min_str(tk);
+    buf_push_str(t, _anf15002);
     buf_push_str(t, (KnStr){(const uint8_t*)") && (", 6u});
     span_push_to(c, t, xs);
     buf_push_str(t, (KnStr){(const uint8_t*)") <= ", 5u});
-    KnStr _anf14998 = int_max_str(tk);
-    buf_push_str(t, _anf14998);
+    KnStr _anf15031 = int_max_str(tk);
+    buf_push_str(t, _anf15031);
     DynBuf_uint8_t_push(t, (uint8_t)41u);
 }
 
@@ -15000,35 +18054,35 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
     }
     uint32_t nargs = (uint32_t)(elen - arg_off);
     uint32_t hloc = rt_find_local(c, hsp);
-    bool _anf15412 = (hloc != none);
-    if (_anf15412) {
+    bool _anf15445 = (hloc != none);
+    if (_anf15445) {
         LocalNode hl = DynBuf_LocalNode_get(&c->locals, hloc);
-        uint32_t _anf15438 = hl.level;
-        uint32_t hty = DynBuf_uint32_t_get(&c->rt_types, _anf15438);
-        bool _anf15447 = rt_is_fn_ty(c, hty);
-        if (_anf15447) {
-            ExprRes _anf15458 = rt_call_indirect(c, e, hty, arg_off, nargs);
-            return _anf15458;
+        uint32_t _anf15471 = hl.level;
+        uint32_t hty = DynBuf_uint32_t_get(&c->rt_types, _anf15471);
+        bool _anf15480 = rt_is_fn_ty(c, hty);
+        if (_anf15480) {
+            ExprRes _anf15491 = rt_call_indirect(c, e, hty, arg_off, nargs);
+            return _anf15491;
         } else {
         }
     } else {
     }
     IntOp iop = int_op_parse(c, hsp);
-    uint32_t _anf15480 = iop.op;
-    bool _anf15482 = (_anf15480 != 0u);
-    if (_anf15482) {
-        uint32_t _anf15493 = iop.op;
-        uint32_t _anf15497 = iop.kind;
-        ExprRes _anf15500 = rt_int_binop(c, e, _anf15493, _anf15497, arg_off, nargs);
-        return _anf15500;
+    uint32_t _anf15513 = iop.op;
+    bool _anf15515 = (_anf15513 != 0u);
+    if (_anf15515) {
+        uint32_t _anf15526 = iop.op;
+        uint32_t _anf15530 = iop.kind;
+        ExprRes _anf15533 = rt_int_binop(c, e, _anf15526, _anf15530, arg_off, nargs);
+        return _anf15533;
     } else {
     }
     bool is_cast = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"cast", 4u});
-    bool _anf15525 = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"fits", 4u});
-    bool _anf15526 = (is_cast || _anf15525);
-    if (_anf15526) {
-        ExprRes _anf15537 = rt_int_cast(c, e, arg_off, nargs, is_cast);
-        return _anf15537;
+    bool _anf15558 = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"fits", 4u});
+    bool _anf15559 = (is_cast || _anf15558);
+    if (_anf15559) {
+        ExprRes _anf15570 = rt_int_cast(c, e, arg_off, nargs, is_cast);
+        return _anf15570;
     } else {
     }
     KnStr opb = binop_bool_op(c, hsp);
@@ -15144,9 +18198,9 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         uint32_t _a34 = r0_2.term;
         uint32_t _a35 = r1_1.term;
         uint32_t at = rt_add_term(c, _a34, _a35);
-        uint32_t _anf16297 = c->int_used;
-        uint32_t _anf16299 = (uint32_t)(_anf16297 | 4194304u);
-        c->int_used = _anf16299;
+        uint32_t _anf16330 = c->int_used;
+        uint32_t _anf16332 = (uint32_t)(_anf16330 | 4194304u);
+        c->int_used = _anf16332;
         DynBuf_uint8_t tmp_2 = DynBuf_uint8_t_new(48u);
         buf_push_str(&tmp_2, (KnStr){(const uint8_t*)"kn_nat_add(", 11u});
         uint32_t _a36 = r0_2.c_span;
@@ -15434,9 +18488,9 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         uint32_t sum_t_1 = rt_add_term(c, _a60, mt_1);
         uint32_t sum_v_1 = rt_eval(c, sum_t_1);
         uint32_t rty_2 = mk_val(c, (ValTag){ .tag = ValTag_VlFin }, sum_v_1, 0u, 0u, 0u);
-        uint32_t _anf17809 = c->int_used;
-        uint32_t _anf17811 = (uint32_t)(_anf17809 | 4194304u);
-        c->int_used = _anf17811;
+        uint32_t _anf17842 = c->int_used;
+        uint32_t _anf17844 = (uint32_t)(_anf17842 | 4194304u);
+        c->int_used = _anf17844;
         DynBuf_uint8_t tmp_5 = DynBuf_uint8_t_new(48u);
         buf_push_str(&tmp_5, (KnStr){(const uint8_t*)"kn_nat_add(", 11u});
         uint32_t _a61 = nr.c_span;
@@ -17670,9 +20724,9 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
     uint32_t sname = rt_resolve_struct(c, e, hsp, arg_off, nargs, has_exp, exp_v);
     bool she = c->has_err;
     if (she) {
-        ExprRes _anf32398 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+        ExprRes _anf32431 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
         (void)sname;
-        return _anf32398;
+        return _anf32431;
     } else {
     }
     bool _a181 = (sname != none);
@@ -17749,9 +20803,9 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
     uint32_t vi = rt_resolve_variant(c, e, hsp, arg_off, nargs, has_exp, exp_v);
     bool vhe = c->has_err;
     if (vhe) {
-        ExprRes _anf32855 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+        ExprRes _anf32888 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
         (void)vi;
-        return _anf32855;
+        return _anf32888;
     } else {
     }
     bool _a190 = (vi != none);
@@ -18191,13 +21245,13 @@ bool anf_is_call(const Comp* restrict c, uint32_t e) {
     } else {
     }
     uint32_t hloc = rt_find_local(c, hsp);
-    bool _anf35408 = (hloc != none);
-    if (_anf35408) {
+    bool _anf35441 = (hloc != none);
+    if (_anf35441) {
         LocalNode hl = DynBuf_LocalNode_get(&c->locals, hloc);
-        uint32_t _anf35435 = hl.level;
-        uint32_t _anf35436 = DynBuf_uint32_t_get(&c->rt_types, _anf35435);
-        bool _anf35437 = rt_is_fn_ty(c, _anf35436);
-        if (_anf35437) {
+        uint32_t _anf35468 = hl.level;
+        uint32_t _anf35469 = DynBuf_uint32_t_get(&c->rt_types, _anf35468);
+        bool _anf35470 = rt_is_fn_ty(c, _anf35469);
+        if (_anf35470) {
             return true;
         } else {
         }
@@ -18231,14 +21285,14 @@ bool anf_is_call(const Comp* restrict c, uint32_t e) {
     } else {
     }
     uint32_t gi = find_generic(c, hsp);
-    bool _anf35607 = (gi != none);
-    if (_anf35607) {
+    bool _anf35640 = (gi != none);
+    if (_anf35640) {
         return true;
     } else {
     }
     uint32_t gv = find_gvariant(c, hsp);
-    bool _anf35629 = (gv != none);
-    return _anf35629;
+    bool _anf35662 = (gv != none);
+    return _anf35662;
 }
 
 bool anf_is_unknown_call(const Comp* restrict c, uint32_t e) {
@@ -18291,10 +21345,10 @@ bool anf_is_unknown_call(const Comp* restrict c, uint32_t e) {
 }
 
 bool anf_arg_erased(const Comp* restrict c, uint32_t hsp, uint32_t argi) {
-    bool _anf35918 = (argi == 1u);
-    bool _anf35925 = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"dbuf_new", 8u});
-    bool _anf35926 = (_anf35918 && _anf35925);
-    if (_anf35926) {
+    bool _anf35951 = (argi == 1u);
+    bool _anf35958 = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"dbuf_new", 8u});
+    bool _anf35959 = (_anf35951 && _anf35958);
+    if (_anf35959) {
         return true;
     } else {
     }
@@ -18394,8 +21448,8 @@ uint32_t anf_ret_exp(Comp* restrict c) {
     ValTag match_scrut = tg;
     switch (match_scrut.tag) {
         case ValTag_VlUnit: {
-            uint32_t _anf36568 = none_id();
-            return _anf36568;
+            uint32_t _anf36601 = none_id();
+            return _anf36601;
         }
         default: {
             return rv;
@@ -18406,28 +21460,28 @@ uint32_t anf_ret_exp(Comp* restrict c) {
 uint32_t anf_arg_exp(Comp* restrict c, uint32_t hsp, uint32_t argi) {
     uint32_t none = none_id();
     uint32_t fi = find_fn(c, hsp);
-    bool _anf36621 = (fi == none);
-    if (_anf36621) {
+    bool _anf36654 = (fi == none);
+    if (_anf36654) {
         (void)argi;
         return none;
     } else {
     }
-    bool _anf36632 = (argi == 0u);
-    if (_anf36632) {
+    bool _anf36665 = (argi == 0u);
+    if (_anf36665) {
         return none;
     } else {
     }
     FnSigNode sig = DynBuf_FnSigNode_get(&c->fns, fi);
     uint32_t plen = sig.plen;
     uint32_t pix = (uint32_t)(argi - 1u);
-    bool _anf36673 = (pix >= plen);
-    if (_anf36673) {
+    bool _anf36706 = (pix >= plen);
+    if (_anf36706) {
         return none;
     } else {
     }
     uint32_t ps = sig.pstart;
-    uint32_t _anf36701 = (uint32_t)(ps + pix);
-    ParamDef pd = DynBuf_ParamDef_get(&c->fn_params, _anf36701);
+    uint32_t _anf36734 = (uint32_t)(ps + pix);
+    ParamDef pd = DynBuf_ParamDef_get(&c->fn_params, _anf36734);
     uint32_t tt = pd.ty_tm;
     TermNode tn = DynBuf_TermNode_get(&c->terms, tt);
     TermTag tg = tn.tag;
@@ -18435,12 +21489,12 @@ uint32_t anf_arg_exp(Comp* restrict c, uint32_t hsp, uint32_t argi) {
     TermTag match_scrut = tg;
     switch (match_scrut.tag) {
         case TermTag_TmStruct: {
-            uint32_t _anf36756 = mk_val(c, (ValTag){ .tag = ValTag_VlStruct }, a, 0u, 0u, 0u);
-            return _anf36756;
+            uint32_t _anf36789 = mk_val(c, (ValTag){ .tag = ValTag_VlStruct }, a, 0u, 0u, 0u);
+            return _anf36789;
         }
         case TermTag_TmEnum: {
-            uint32_t _anf36770 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, a, 0u, 0u, 0u);
-            return _anf36770;
+            uint32_t _anf36803 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, a, 0u, 0u, 0u);
+            return _anf36803;
         }
         default: {
             return none;
@@ -18524,8 +21578,8 @@ uint32_t anf_flatten_args(Comp* restrict c, uint32_t e, uint32_t start) {
         bool keep = (!(erased));
         bool hoist = (is_call && keep);
         if (hoist) {
-            uint32_t _anf37339 = anf_arg_exp(c, hsp, i);
-            uint32_t t = anf_hoist(c, k, _anf37339);
+            uint32_t _anf37372 = anf_arg_exp(c, hsp, i);
+            uint32_t t = anf_hoist(c, k, _anf37372);
             bool he = c->has_err;
             if (he) {
                 (void)t;
@@ -18551,9 +21605,9 @@ uint32_t anf_flatten_kid(Comp* restrict c, uint32_t s, uint32_t idx, uint32_t ex
     } else {
     }
     uint32_t k = sexp_list_get(c, s, idx);
-    bool _anf37477 = anf_is_call(c, k);
-    bool _anf37483 = anf_is_unknown_call(c, k);
-    bool is_call = (_anf37477 || _anf37483);
+    bool _anf37510 = anf_is_call(c, k);
+    bool _anf37516 = anf_is_unknown_call(c, k);
+    bool is_call = (_anf37510 || _anf37516);
     if (is_call) {
     } else {
         (void)exp;
@@ -18732,15 +21786,15 @@ uint32_t anf_flatten_stmt(Comp* restrict c, uint32_t s) {
     }
     bool is_ret = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"return", 6u});
     if (is_ret) {
-        uint32_t _anf38608 = anf_ret_exp(c);
-        uint32_t r1 = anf_flatten_kid(c, s, 1u, _anf38608);
+        uint32_t _anf38641 = anf_ret_exp(c);
+        uint32_t r1 = anf_flatten_kid(c, s, 1u, _anf38641);
         return r1;
     } else {
     }
     bool is_if = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"if", 2u});
     if (is_if) {
-        uint32_t _anf38644 = none_id();
-        uint32_t r2 = anf_flatten_kid(c, s, 1u, _anf38644);
+        uint32_t _anf38677 = none_id();
+        uint32_t r2 = anf_flatten_kid(c, s, 1u, _anf38677);
         uint32_t r2b = anf_add_else(c, r2);
         return r2b;
     } else {
@@ -18753,29 +21807,29 @@ uint32_t anf_flatten_stmt(Comp* restrict c, uint32_t s) {
     }
     bool is_mt = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"match", 5u});
     if (is_mt) {
-        uint32_t _anf38724 = none_id();
-        uint32_t r8 = anf_flatten_kid(c, s, 1u, _anf38724);
+        uint32_t _anf38757 = none_id();
+        uint32_t r8 = anf_flatten_kid(c, s, 1u, _anf38757);
         return r8;
     } else {
     }
     bool is_asg = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"assign", 6u});
     if (is_asg) {
-        uint32_t _anf38760 = none_id();
-        uint32_t r3 = anf_flatten_kid(c, s, 2u, _anf38760);
+        uint32_t _anf38793 = none_id();
+        uint32_t r3 = anf_flatten_kid(c, s, 2u, _anf38793);
         return r3;
     } else {
     }
     bool is_var = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"var", 3u});
     if (is_var) {
-        uint32_t _anf38796 = none_id();
-        uint32_t r6 = anf_flatten_kid(c, s, 3u, _anf38796);
+        uint32_t _anf38829 = none_id();
+        uint32_t r6 = anf_flatten_kid(c, s, 3u, _anf38829);
         return r6;
     } else {
     }
     bool is_set = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"set!", 4u});
     if (is_set) {
-        uint32_t _anf38832 = none_id();
-        uint32_t r4 = anf_flatten_kid(c, s, 3u, _anf38832);
+        uint32_t _anf38865 = none_id();
+        uint32_t r4 = anf_flatten_kid(c, s, 3u, _anf38865);
         return r4;
     } else {
     }
@@ -18878,8 +21932,8 @@ bool rt_try(Comp* restrict c, uint32_t parent, uint32_t i, uint32_t s) {
             (void)scrut;
             return false;
         }
-        uint32_t _anf39358 = none_id();
-        uint32_t t = anf_hoist(c, e, _anf39358);
+        uint32_t _anf39391 = none_id();
+        uint32_t t = anf_hoist(c, e, _anf39391);
         bool he = c->has_err;
         if (he) {
             (void)parent;
@@ -18989,8 +22043,8 @@ bool rt_try(Comp* restrict c, uint32_t parent, uint32_t i, uint32_t s) {
     DynBuf_uint32_t k = DynBuf_uint32_t_new(16u);
     DynBuf_uint32_t_push(&k, ok_pat);
     uint32_t j = i;
-    uint32_t _anf40004 = (uint32_t)(j + 1u);
-    j = _anf40004;
+    uint32_t _anf40037 = (uint32_t)(j + 1u);
+    j = _anf40037;
     while (true) {
         bool done = (j >= plen);
         if (done) {
@@ -19925,6 +22979,14 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
             return false;
         } else {
         }
+        bool _anf45184 = (m == 5u);
+        if (_anf45184) {
+            err_at(c, b0, (KnStr){(const uint8_t*)"expected 0, 1, w or ~: imp is a parameter mode of def/theorem/Pi, not a let binder", 82u});
+            (void)rhs;
+            (void)b1;
+            return false;
+        } else {
+        }
         uint32_t x = check_name(c, b1);
         bool _a410 = c->has_err;
         if (_a410) {
@@ -19938,8 +23000,8 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         uint32_t none_x = none_id();
         uint32_t aexp = c->anf_exp;
         c->anf_exp = none_x;
-        bool _anf45212 = (aexp != none_x);
-        if (_anf45212) {
+        bool _anf45263 = (aexp != none_x);
+        if (_anf45263) {
             has_ann = true;
             ann_v = aexp;
         } else {
@@ -20498,8 +23560,8 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
                 break;
             }
             case ValTag_VlPi: {
-                bool _anf48135 = rt_is_fn_ty(c, ty_3);
-                ok_var = _anf48135;
+                bool _anf48186 = rt_is_fn_ty(c, ty_3);
+                ok_var = _anf48186;
                 break;
             }
             case ValTag_VlStruct: {
@@ -21936,53 +24998,53 @@ bool fmt_is_ws(uint8_t b) {
     bool s = (b == (uint8_t)32u);
     bool t = (b == (uint8_t)9u);
     bool r = (b == (uint8_t)13u);
-    bool _anf115718 = (s || t);
-    bool _anf115720 = (_anf115718 || r);
-    return _anf115720;
+    bool _anf125798 = (s || t);
+    bool _anf125800 = (_anf125798 || r);
+    return _anf125800;
 }
 
 void fmt_copy(const DynBuf_uint8_t* restrict src, uint32_t a, uint32_t e, DynBuf_uint8_t* restrict out) {
     uint32_t j = a;
     while (true) {
-        bool _anf115761 = (j < e);
-        if (_anf115761) {
+        bool _anf125841 = (j < e);
+        if (_anf125841) {
         } else {
             break;
         }
-        uint8_t _anf115767 = DynBuf_uint8_t_get(src, j);
-        DynBuf_uint8_t_push(out, _anf115767);
-        uint32_t _anf115774 = (uint32_t)(j + 1u);
-        j = _anf115774;
+        uint8_t _anf125847 = DynBuf_uint8_t_get(src, j);
+        DynBuf_uint8_t_push(out, _anf125847);
+        uint32_t _anf125854 = (uint32_t)(j + 1u);
+        j = _anf125854;
     }
 }
 
 uint32_t fmt_copy_str(const DynBuf_uint8_t* restrict src, uint32_t j0, uint32_t e, DynBuf_uint8_t* restrict out) {
     DynBuf_uint8_t_push(out, (uint8_t)34u);
-    uint32_t _anf115817 = (uint32_t)(j0 + 1u);
-    uint32_t j = _anf115817;
+    uint32_t _anf125897 = (uint32_t)(j0 + 1u);
+    uint32_t j = _anf125897;
     while (true) {
-        bool _anf115823 = (j < e);
-        if (_anf115823) {
+        bool _anf125903 = (j < e);
+        if (_anf125903) {
         } else {
             break;
         }
         uint8_t b = DynBuf_uint8_t_get(src, j);
         DynBuf_uint8_t_push(out, b);
-        uint32_t _anf115842 = (uint32_t)(j + 1u);
-        j = _anf115842;
-        bool _anf115848 = (b == (uint8_t)34u);
-        if (_anf115848) {
+        uint32_t _anf125922 = (uint32_t)(j + 1u);
+        j = _anf125922;
+        bool _anf125928 = (b == (uint8_t)34u);
+        if (_anf125928) {
             return j;
         } else {
         }
-        bool _anf115860 = (b == (uint8_t)92u);
-        bool _anf115864 = (j < e);
-        bool _anf115865 = (_anf115860 && _anf115864);
-        if (_anf115865) {
-            uint8_t _anf115872 = DynBuf_uint8_t_get(src, j);
-            DynBuf_uint8_t_push(out, _anf115872);
-            uint32_t _anf115879 = (uint32_t)(j + 1u);
-            j = _anf115879;
+        bool _anf125940 = (b == (uint8_t)92u);
+        bool _anf125944 = (j < e);
+        bool _anf125945 = (_anf125940 && _anf125944);
+        if (_anf125945) {
+            uint8_t _anf125952 = DynBuf_uint8_t_get(src, j);
+            DynBuf_uint8_t_push(out, _anf125952);
+            uint32_t _anf125959 = (uint32_t)(j + 1u);
+            j = _anf125959;
         } else {
         }
     }
@@ -21992,11 +25054,11 @@ uint32_t fmt_copy_str(const DynBuf_uint8_t* restrict src, uint32_t j0, uint32_t 
 uint32_t fmt_copy_char(const DynBuf_uint8_t* restrict src, uint32_t j0, uint32_t e, DynBuf_uint8_t* restrict out) {
     uint32_t want = 3u;
     uint32_t j1 = (uint32_t)(j0 + 1u);
-    bool _anf115935 = (j1 < e);
-    if (_anf115935) {
-        uint8_t _anf115942 = DynBuf_uint8_t_get(src, j1);
-        bool _anf115944 = (_anf115942 == (uint8_t)92u);
-        if (_anf115944) {
+    bool _anf126015 = (j1 < e);
+    if (_anf126015) {
+        uint8_t _anf126022 = DynBuf_uint8_t_get(src, j1);
+        bool _anf126024 = (_anf126022 == (uint8_t)92u);
+        if (_anf126024) {
             want = 4u;
         } else {
         }
@@ -22005,19 +25067,19 @@ uint32_t fmt_copy_char(const DynBuf_uint8_t* restrict src, uint32_t j0, uint32_t
     uint32_t j = j0;
     uint32_t k = 0u;
     while (true) {
-        bool _anf115969 = (k < want);
-        bool _anf115973 = (j < e);
-        bool _anf115974 = (_anf115969 && _anf115973);
-        if (_anf115974) {
+        bool _anf126049 = (k < want);
+        bool _anf126053 = (j < e);
+        bool _anf126054 = (_anf126049 && _anf126053);
+        if (_anf126054) {
         } else {
             break;
         }
-        uint8_t _anf115980 = DynBuf_uint8_t_get(src, j);
-        DynBuf_uint8_t_push(out, _anf115980);
-        uint32_t _anf115987 = (uint32_t)(j + 1u);
-        j = _anf115987;
-        uint32_t _anf115994 = (uint32_t)(k + 1u);
-        k = _anf115994;
+        uint8_t _anf126060 = DynBuf_uint8_t_get(src, j);
+        DynBuf_uint8_t_push(out, _anf126060);
+        uint32_t _anf126067 = (uint32_t)(j + 1u);
+        j = _anf126067;
+        uint32_t _anf126074 = (uint32_t)(k + 1u);
+        k = _anf126074;
     }
     return j;
 }
@@ -22029,66 +25091,66 @@ void fmt_source(const DynBuf_uint8_t* restrict src, DynBuf_uint8_t* restrict out
     bool any_line = false;
     bool blank = false;
     while (true) {
-        bool _anf116054 = (i < n);
-        if (_anf116054) {
+        bool _anf126134 = (i < n);
+        if (_anf126134) {
         } else {
             break;
         }
         uint32_t le = i;
         while (true) {
-            bool _anf116064 = (le < n);
-            if (_anf116064) {
+            bool _anf126144 = (le < n);
+            if (_anf126144) {
             } else {
                 break;
             }
-            uint8_t _anf116070 = DynBuf_uint8_t_get(src, le);
-            bool _anf116072 = (_anf116070 == (uint8_t)10u);
-            if (_anf116072) {
+            uint8_t _anf126150 = DynBuf_uint8_t_get(src, le);
+            bool _anf126152 = (_anf126150 == (uint8_t)10u);
+            if (_anf126152) {
                 break;
             } else {
             }
-            uint32_t _anf116083 = (uint32_t)(le + 1u);
-            le = _anf116083;
+            uint32_t _anf126163 = (uint32_t)(le + 1u);
+            le = _anf126163;
         }
         uint32_t s = i;
         while (true) {
-            bool _anf116095 = (s < le);
-            if (_anf116095) {
+            bool _anf126175 = (s < le);
+            if (_anf126175) {
             } else {
                 break;
             }
-            uint8_t _anf116102 = DynBuf_uint8_t_get(src, s);
-            bool _anf116103 = fmt_is_ws(_anf116102);
-            bool _anf116104 = (!(_anf116103));
-            if (_anf116104) {
+            uint8_t _anf126182 = DynBuf_uint8_t_get(src, s);
+            bool _anf126183 = fmt_is_ws(_anf126182);
+            bool _anf126184 = (!(_anf126183));
+            if (_anf126184) {
                 break;
             } else {
             }
-            uint32_t _anf116115 = (uint32_t)(s + 1u);
-            s = _anf116115;
+            uint32_t _anf126195 = (uint32_t)(s + 1u);
+            s = _anf126195;
         }
         uint32_t e = le;
         while (true) {
-            bool _anf116127 = (e > s);
-            if (_anf116127) {
+            bool _anf126207 = (e > s);
+            if (_anf126207) {
             } else {
                 break;
             }
-            uint32_t _anf116136 = (uint32_t)(e - 1u);
-            uint8_t _anf116137 = DynBuf_uint8_t_get(src, _anf116136);
-            bool _anf116138 = fmt_is_ws(_anf116137);
-            bool _anf116139 = (!(_anf116138));
-            if (_anf116139) {
+            uint32_t _anf126216 = (uint32_t)(e - 1u);
+            uint8_t _anf126217 = DynBuf_uint8_t_get(src, _anf126216);
+            bool _anf126218 = fmt_is_ws(_anf126217);
+            bool _anf126219 = (!(_anf126218));
+            if (_anf126219) {
                 break;
             } else {
             }
-            uint32_t _anf116150 = (uint32_t)(e - 1u);
-            e = _anf116150;
+            uint32_t _anf126230 = (uint32_t)(e - 1u);
+            e = _anf126230;
         }
-        uint32_t _anf116158 = (uint32_t)(le + 1u);
-        i = _anf116158;
-        bool _anf116164 = (s == e);
-        if (_anf116164) {
+        uint32_t _anf126238 = (uint32_t)(le + 1u);
+        i = _anf126238;
+        bool _anf126244 = (s == e);
+        if (_anf126244) {
             if (any_line) {
                 blank = true;
             } else {
@@ -22104,68 +25166,68 @@ void fmt_source(const DynBuf_uint8_t* restrict src, DynBuf_uint8_t* restrict out
         any_line = true;
         uint32_t lead = 0u;
         while (true) {
-            uint32_t _anf116206 = (uint32_t)(s + lead);
-            bool _anf116208 = (_anf116206 < e);
-            if (_anf116208) {
+            uint32_t _anf126286 = (uint32_t)(s + lead);
+            bool _anf126288 = (_anf126286 < e);
+            if (_anf126288) {
             } else {
                 break;
             }
-            uint32_t _anf116216 = (uint32_t)(s + lead);
-            uint8_t _anf116217 = DynBuf_uint8_t_get(src, _anf116216);
-            bool _anf116219 = (_anf116217 != (uint8_t)41u);
-            if (_anf116219) {
+            uint32_t _anf126296 = (uint32_t)(s + lead);
+            uint8_t _anf126297 = DynBuf_uint8_t_get(src, _anf126296);
+            bool _anf126299 = (_anf126297 != (uint8_t)41u);
+            if (_anf126299) {
                 break;
             } else {
             }
-            uint32_t _anf116230 = (uint32_t)(lead + 1u);
-            lead = _anf116230;
+            uint32_t _anf126310 = (uint32_t)(lead + 1u);
+            lead = _anf126310;
         }
         uint32_t ind = 0u;
-        bool _anf116242 = (depth > lead);
-        if (_anf116242) {
-            uint32_t _anf116249 = (uint32_t)(depth - lead);
-            ind = _anf116249;
+        bool _anf126322 = (depth > lead);
+        if (_anf126322) {
+            uint32_t _anf126329 = (uint32_t)(depth - lead);
+            ind = _anf126329;
         } else {
         }
         uint32_t sp = 0u;
         while (true) {
-            bool _anf116262 = (sp < ind);
-            if (_anf116262) {
+            bool _anf126342 = (sp < ind);
+            if (_anf126342) {
             } else {
                 break;
             }
             DynBuf_uint8_t_push(out, (uint8_t)32u);
             DynBuf_uint8_t_push(out, (uint8_t)32u);
-            uint32_t _anf116276 = (uint32_t)(sp + 1u);
-            sp = _anf116276;
+            uint32_t _anf126356 = (uint32_t)(sp + 1u);
+            sp = _anf126356;
         }
         uint32_t j = s;
         bool first = true;
         bool after_open = false;
         while (true) {
-            bool _anf116298 = (j < e);
-            if (_anf116298) {
+            bool _anf126378 = (j < e);
+            if (_anf126378) {
             } else {
                 break;
             }
             uint8_t b = DynBuf_uint8_t_get(src, j);
-            bool _anf116311 = fmt_is_ws(b);
-            if (_anf116311) {
-                uint32_t _anf116318 = (uint32_t)(j + 1u);
-                j = _anf116318;
+            bool _anf126391 = fmt_is_ws(b);
+            if (_anf126391) {
+                uint32_t _anf126398 = (uint32_t)(j + 1u);
+                j = _anf126398;
                 continue;
             } else {
             }
             bool is_open = (b == (uint8_t)40u);
             bool is_close = (b == (uint8_t)41u);
             bool is_comment = (b == (uint8_t)59u);
-            bool _anf116359 = (first || after_open);
-            bool _anf116361 = (_anf116359 || is_close);
-            bool _anf116362 = (!(_anf116361));
-            bool sep = _anf116362;
+            bool _anf126439 = (first || after_open);
+            bool _anf126441 = (_anf126439 || is_close);
+            bool _anf126442 = (!(_anf126441));
+            bool sep = _anf126442;
             if (is_comment) {
-                bool _anf116371 = (!(first));
-                sep = _anf116371;
+                bool _anf126451 = (!(first));
+                sep = _anf126451;
             } else {
             }
             if (sep) {
@@ -22182,55 +25244,55 @@ void fmt_source(const DynBuf_uint8_t* restrict src, DynBuf_uint8_t* restrict out
             }
             if (is_open) {
                 DynBuf_uint8_t_push(out, b);
-                uint32_t _anf116425 = (uint32_t)(depth + 1u);
-                depth = _anf116425;
-                uint32_t _anf116432 = (uint32_t)(j + 1u);
-                j = _anf116432;
+                uint32_t _anf126505 = (uint32_t)(depth + 1u);
+                depth = _anf126505;
+                uint32_t _anf126512 = (uint32_t)(j + 1u);
+                j = _anf126512;
                 continue;
             } else {
             }
             if (is_close) {
                 DynBuf_uint8_t_push(out, b);
-                bool _anf116449 = (depth > 0u);
-                if (_anf116449) {
-                    uint32_t _anf116456 = (uint32_t)(depth - 1u);
-                    depth = _anf116456;
+                bool _anf126529 = (depth > 0u);
+                if (_anf126529) {
+                    uint32_t _anf126536 = (uint32_t)(depth - 1u);
+                    depth = _anf126536;
                 } else {
                 }
-                uint32_t _anf116465 = (uint32_t)(j + 1u);
-                j = _anf116465;
+                uint32_t _anf126545 = (uint32_t)(j + 1u);
+                j = _anf126545;
                 continue;
             } else {
             }
-            bool _anf116475 = (b == (uint8_t)34u);
-            if (_anf116475) {
-                uint32_t _anf116488 = fmt_copy_str(src, j, e, out);
-                j = _anf116488;
+            bool _anf126555 = (b == (uint8_t)34u);
+            if (_anf126555) {
+                uint32_t _anf126568 = fmt_copy_str(src, j, e, out);
+                j = _anf126568;
                 continue;
             } else {
             }
-            bool _anf116498 = (b == (uint8_t)39u);
-            if (_anf116498) {
-                uint32_t _anf116511 = fmt_copy_char(src, j, e, out);
-                j = _anf116511;
+            bool _anf126578 = (b == (uint8_t)39u);
+            if (_anf126578) {
+                uint32_t _anf126591 = fmt_copy_char(src, j, e, out);
+                j = _anf126591;
                 continue;
             } else {
             }
             uint32_t t = j;
             while (true) {
-                bool _anf116526 = (t < e);
-                if (_anf116526) {
+                bool _anf126606 = (t < e);
+                if (_anf126606) {
                 } else {
                     break;
                 }
-                uint8_t _anf116532 = DynBuf_uint8_t_get(src, t);
-                bool _anf116533 = is_tok_delim(_anf116532);
-                if (_anf116533) {
+                uint8_t _anf126612 = DynBuf_uint8_t_get(src, t);
+                bool _anf126613 = is_tok_delim(_anf126612);
+                if (_anf126613) {
                     break;
                 } else {
                 }
-                uint32_t _anf116544 = (uint32_t)(t + 1u);
-                t = _anf116544;
+                uint32_t _anf126624 = (uint32_t)(t + 1u);
+                t = _anf126624;
             }
             fmt_copy(src, j, t, out);
             j = t;
@@ -22241,28 +25303,28 @@ void fmt_source(const DynBuf_uint8_t* restrict src, DynBuf_uint8_t* restrict out
 
 bool fmt_buf_eq(const DynBuf_uint8_t* restrict a, const DynBuf_uint8_t* restrict b) {
     uint32_t n = (a)->len;
-    uint32_t _anf116602 = (b)->len;
-    bool _anf116603 = (n != _anf116602);
-    if (_anf116603) {
+    uint32_t _anf126682 = (b)->len;
+    bool _anf126683 = (n != _anf126682);
+    if (_anf126683) {
         return false;
     } else {
     }
     uint32_t i = 0u;
     while (true) {
-        bool _anf116619 = (i < n);
-        if (_anf116619) {
+        bool _anf126699 = (i < n);
+        if (_anf126699) {
         } else {
             break;
         }
-        uint8_t _anf116625 = DynBuf_uint8_t_get(a, i);
-        uint8_t _anf116629 = DynBuf_uint8_t_get(b, i);
-        bool _anf116630 = (_anf116625 != _anf116629);
-        if (_anf116630) {
+        uint8_t _anf126705 = DynBuf_uint8_t_get(a, i);
+        uint8_t _anf126709 = DynBuf_uint8_t_get(b, i);
+        bool _anf126710 = (_anf126705 != _anf126709);
+        if (_anf126710) {
             return false;
         } else {
         }
-        uint32_t _anf116642 = (uint32_t)(i + 1u);
-        i = _anf116642;
+        uint32_t _anf126722 = (uint32_t)(i + 1u);
+        i = _anf126722;
     }
     return true;
 }
@@ -22270,17 +25332,17 @@ bool fmt_buf_eq(const DynBuf_uint8_t* restrict a, const DynBuf_uint8_t* restrict
 void fmt_show_forms(const Comp* restrict c, const DynBuf_uint32_t* restrict forms, DynBuf_uint8_t* restrict dst) {
     uint32_t i = 0u;
     while (true) {
-        uint32_t _anf116684 = (forms)->len;
-        bool _anf116685 = (i < _anf116684);
-        if (_anf116685) {
+        uint32_t _anf126764 = (forms)->len;
+        bool _anf126765 = (i < _anf126764);
+        if (_anf126765) {
         } else {
             break;
         }
-        uint32_t _anf116693 = DynBuf_uint32_t_get(forms, i);
-        sexp_show_to_buf(c, _anf116693, dst);
+        uint32_t _anf126773 = DynBuf_uint32_t_get(forms, i);
+        sexp_show_to_buf(c, _anf126773, dst);
         DynBuf_uint8_t_push(dst, (uint8_t)10u);
-        uint32_t _anf116707 = (uint32_t)(i + 1u);
-        i = _anf116707;
+        uint32_t _anf126787 = (uint32_t)(i + 1u);
+        i = _anf126787;
     }
 }
 
@@ -22295,9 +25357,9 @@ void fmt_print_err(KnStr s, const DynBuf_uint8_t* restrict path) {
 
 uint32_t fmt_file(const DynBuf_uint8_t* restrict path, uint32_t mode) {
     DynBuf_uint8_t src = DynBuf_uint8_t_new(4096u);
-    bool _anf116801 = read_file_to_buf(path, &src);
-    bool _anf116802 = (!(_anf116801));
-    if (_anf116802) {
+    bool _anf126881 = read_file_to_buf(path, &src);
+    bool _anf126882 = (!(_anf126881));
+    if (_anf126882) {
         fmt_print_err((KnStr){(const uint8_t*)"error: cannot read ", 19u}, path);
         free(src.data);
         (void)mode;
@@ -22305,12 +25367,12 @@ uint32_t fmt_file(const DynBuf_uint8_t* restrict path, uint32_t mode) {
     } else {
     }
     Comp c = comp_new();
-    uint32_t _anf116840 = pool_intern_buf(&c, path);
-    uint32_t _f0 = src_file_register(&c, _anf116840);
+    uint32_t _anf126920 = pool_intern_buf(&c, path);
+    uint32_t _f0 = src_file_register(&c, _anf126920);
     DynBuf_uint32_t forms_a = DynBuf_uint32_t_new(64u);
     bool ok_a = parse_src(&c, &src, &forms_a);
-    bool _anf116871 = (!(ok_a));
-    if (_anf116871) {
+    bool _anf126951 = (!(ok_a));
+    if (_anf126951) {
         diag_flush(&c);
         kn_write_buf(stderr, &c.diag_text);
         free(forms_a.data);
@@ -22321,27 +25383,27 @@ uint32_t fmt_file(const DynBuf_uint8_t* restrict path, uint32_t mode) {
         return 1u;
     } else {
     }
-    uint32_t _anf116907 = (&src)->len;
-    uint32_t _anf116909 = (uint32_t)(_anf116907 + 64u);
-    DynBuf_uint8_t out = DynBuf_uint8_t_new(_anf116909);
+    uint32_t _anf126987 = (&src)->len;
+    uint32_t _anf126989 = (uint32_t)(_anf126987 + 64u);
+    DynBuf_uint8_t out = DynBuf_uint8_t_new(_anf126989);
     fmt_source(&src, &out);
-    uint32_t _anf116933 = pool_intern_str(&c, (KnStr){(const uint8_t*)"<formatted>", 11u});
-    uint32_t _f1 = src_file_register(&c, _anf116933);
+    uint32_t _anf127013 = pool_intern_str(&c, (KnStr){(const uint8_t*)"<formatted>", 11u});
+    uint32_t _f1 = src_file_register(&c, _anf127013);
     DynBuf_uint32_t forms_b = DynBuf_uint32_t_new(64u);
     bool ok_b = parse_src(&c, &out, &forms_b);
     DynBuf_uint8_t show_a = DynBuf_uint8_t_new(4096u);
     DynBuf_uint8_t show_b = DynBuf_uint8_t_new(4096u);
     fmt_show_forms(&c, &forms_a, &show_a);
     fmt_show_forms(&c, &forms_b, &show_b);
-    bool _anf117014 = fmt_buf_eq(&show_a, &show_b);
-    bool same_tree = (ok_b && _anf117014);
+    bool _anf127094 = fmt_buf_eq(&show_a, &show_b);
+    bool same_tree = (ok_b && _anf127094);
     free(show_a.data);
     free(show_b.data);
     free(forms_a.data);
     free(forms_b.data);
     comp_free(c);
-    bool _anf117035 = (!(same_tree));
-    if (_anf117035) {
+    bool _anf127115 = (!(same_tree));
+    if (_anf127115) {
         fmt_print_err((KnStr){(const uint8_t*)"internal error: formatting would change the meaning of ", 55u}, path);
         free(out.data);
         free(src.data);
@@ -22354,15 +25416,15 @@ uint32_t fmt_file(const DynBuf_uint8_t* restrict path, uint32_t mode) {
     bool unchanged = fmt_buf_eq(&src, &out);
     free(src.data);
     uint32_t rc = 0u;
-    bool _anf117079 = (mode == 0u);
-    if (_anf117079) {
+    bool _anf127159 = (mode == 0u);
+    if (_anf127159) {
         kn_write_buf(stdout, &out);
     } else {
     }
-    bool _anf117091 = (mode == 1u);
-    bool _anf117094 = (!(unchanged));
-    bool _anf117095 = (_anf117091 && _anf117094);
-    if (_anf117095) {
+    bool _anf127171 = (mode == 1u);
+    bool _anf127174 = (!(unchanged));
+    bool _anf127175 = (_anf127171 && _anf127174);
+    if (_anf127175) {
         DynBuf_uint8_t pm = DynBuf_uint8_t_new(128u);
         buf_push_buf(&pm, path);
         DynBuf_uint8_t_push(&pm, (uint8_t)10u);
@@ -22371,16 +25433,16 @@ uint32_t fmt_file(const DynBuf_uint8_t* restrict path, uint32_t mode) {
         rc = 1u;
     } else {
     }
-    bool _anf117135 = (mode == 2u);
-    bool _anf117138 = (!(unchanged));
-    bool _anf117139 = (_anf117135 && _anf117138);
-    if (_anf117139) {
+    bool _anf127215 = (mode == 2u);
+    bool _anf127218 = (!(unchanged));
+    bool _anf127219 = (_anf127215 && _anf127218);
+    if (_anf127219) {
         FILE* wf = kn_open_file(path, "wb");
-        bool _anf117152 = (wf != NULL);
-        if (_anf117152) {
-            bool _anf117159 = kn_write_buf(wf, &out);
-            bool _anf117160 = (!(_anf117159));
-            if (_anf117160) {
+        bool _anf127232 = (wf != NULL);
+        if (_anf127232) {
+            bool _anf127239 = kn_write_buf(wf, &out);
+            bool _anf127240 = (!(_anf127239));
+            if (_anf127240) {
                 fmt_print_err((KnStr){(const uint8_t*)"error: cannot write ", 20u}, path);
                 rc = 2u;
             } else {
@@ -22402,8 +25464,8 @@ uint32_t find_generic(const Comp* restrict c, uint32_t name_sp) {
     uint32_t n = (&c->generics)->len;
     uint32_t i = 0u;
     while (true) {
-        bool _anf117240 = (i < n);
-        if (_anf117240) {
+        bool _anf127320 = (i < n);
+        if (_anf127320) {
         } else {
             break;
         }
@@ -22414,11 +25476,11 @@ uint32_t find_generic(const Comp* restrict c, uint32_t name_sp) {
             return i;
         } else {
         }
-        uint32_t _anf117287 = (uint32_t)(i + 1u);
-        i = _anf117287;
+        uint32_t _anf127367 = (uint32_t)(i + 1u);
+        i = _anf127367;
     }
-    uint32_t _anf117292 = none_id();
-    return _anf117292;
+    uint32_t _anf127372 = none_id();
+    return _anf127372;
 }
 
 uint32_t gen_variant_pos(const Comp* restrict c, uint32_t gi, uint32_t name_sp) {
@@ -22428,8 +25490,8 @@ uint32_t gen_variant_pos(const Comp* restrict c, uint32_t gi, uint32_t name_sp) 
     uint32_t start = g.start;
     uint32_t i = start;
     while (true) {
-        bool _anf117366 = (i < len);
-        if (_anf117366) {
+        bool _anf127446 = (i < len);
+        if (_anf127446) {
         } else {
             break;
         }
@@ -22437,15 +25499,15 @@ uint32_t gen_variant_pos(const Comp* restrict c, uint32_t gi, uint32_t name_sp) 
         uint32_t vn = sexp_head_span(c, vs);
         bool eq = span_eq(c, vn, name_sp);
         if (eq) {
-            uint32_t _anf117409 = (uint32_t)(i - start);
-            return _anf117409;
+            uint32_t _anf127489 = (uint32_t)(i - start);
+            return _anf127489;
         } else {
         }
-        uint32_t _anf117418 = (uint32_t)(i + 1u);
-        i = _anf117418;
+        uint32_t _anf127498 = (uint32_t)(i + 1u);
+        i = _anf127498;
     }
-    uint32_t _anf117423 = none_id();
-    return _anf117423;
+    uint32_t _anf127503 = none_id();
+    return _anf127503;
 }
 
 uint32_t find_gvariant(const Comp* restrict c, uint32_t name_sp) {
@@ -22453,8 +25515,8 @@ uint32_t find_gvariant(const Comp* restrict c, uint32_t name_sp) {
     uint32_t n = (&c->generics)->len;
     uint32_t i = 0u;
     while (true) {
-        bool _anf117470 = (i < n);
-        if (_anf117470) {
+        bool _anf127550 = (i < n);
+        if (_anf127550) {
         } else {
             break;
         }
@@ -22462,15 +25524,15 @@ uint32_t find_gvariant(const Comp* restrict c, uint32_t name_sp) {
         bool ie = g.is_enum;
         if (ie) {
             uint32_t k = gen_variant_pos(c, i, name_sp);
-            bool _anf117511 = (k != none);
-            if (_anf117511) {
+            bool _anf127591 = (k != none);
+            if (_anf127591) {
                 return i;
             } else {
             }
         } else {
         }
-        uint32_t _anf117525 = (uint32_t)(i + 1u);
-        i = _anf117525;
+        uint32_t _anf127605 = (uint32_t)(i + 1u);
+        i = _anf127605;
     }
     return none;
 }
@@ -22481,8 +25543,8 @@ uint32_t find_variant_in(const Comp* restrict c, uint32_t ei, uint32_t name_sp) 
     uint32_t vl = ed.vlen;
     uint32_t i = 0u;
     while (true) {
-        bool _anf117592 = (i < vl);
-        if (_anf117592) {
+        bool _anf127672 = (i < vl);
+        if (_anf127672) {
         } else {
             break;
         }
@@ -22494,11 +25556,11 @@ uint32_t find_variant_in(const Comp* restrict c, uint32_t ei, uint32_t name_sp) 
             return vi;
         } else {
         }
-        uint32_t _anf117648 = (uint32_t)(i + 1u);
-        i = _anf117648;
+        uint32_t _anf127728 = (uint32_t)(i + 1u);
+        i = _anf127728;
     }
-    uint32_t _anf117653 = none_id();
-    return _anf117653;
+    uint32_t _anf127733 = none_id();
+    return _anf127733;
 }
 
 uint32_t gen_inst_of(const Comp* restrict c, uint32_t ty, uint32_t gi) {
@@ -22511,22 +25573,22 @@ uint32_t gen_inst_of(const Comp* restrict c, uint32_t ty, uint32_t gi) {
     switch (match_scrut.tag) {
         case ValTag_VlEnum: {
             uint32_t ei = find_enum(c, a);
-            bool _anf117737 = (ei != none);
-            if (_anf117737) {
+            bool _anf127817 = (ei != none);
+            if (_anf127817) {
                 EnumDefNode ed = DynBuf_EnumDefNode_get(&c->enums, ei);
-                uint32_t _anf117756 = ed.generic;
-                gen = _anf117756;
+                uint32_t _anf127836 = ed.generic;
+                gen = _anf127836;
             } else {
             }
             break;
         }
         case ValTag_VlStruct: {
             uint32_t si = find_struct(c, a);
-            bool _anf117777 = (si != none);
-            if (_anf117777) {
+            bool _anf127857 = (si != none);
+            if (_anf127857) {
                 StructDefNode sd = DynBuf_StructDefNode_get(&c->structs, si);
-                uint32_t _anf117796 = sd.generic;
-                gen = _anf117796;
+                uint32_t _anf127876 = sd.generic;
+                gen = _anf127876;
             } else {
             }
             break;
@@ -22535,8 +25597,8 @@ uint32_t gen_inst_of(const Comp* restrict c, uint32_t ty, uint32_t gi) {
             break;
         }
     }
-    bool _anf117808 = (gen == gi);
-    if (_anf117808) {
+    bool _anf127888 = (gen == gi);
+    if (_anf127888) {
         return a;
     } else {
         return none;
@@ -22554,16 +25616,16 @@ bool val_has_neu(const Comp* restrict c, uint32_t v) {
             return true;
         }
         case ValTag_VlDynBuf: {
-            bool _anf117882 = val_has_neu(c, a);
-            return _anf117882;
+            bool _anf127962 = val_has_neu(c, a);
+            return _anf127962;
         }
         case ValTag_VlFin: {
-            bool _anf117892 = val_has_neu(c, a);
-            return _anf117892;
+            bool _anf127972 = val_has_neu(c, a);
+            return _anf127972;
         }
         case ValTag_VlArray: {
-            bool _anf117902 = val_has_neu(c, a);
-            return _anf117902;
+            bool _anf127982 = val_has_neu(c, a);
+            return _anf127982;
         }
         default: {
             return false;
@@ -22581,34 +25643,34 @@ uint32_t gen_instantiate(Comp* restrict c, uint32_t gi, const DynBuf_uint32_t* r
     uint32_t n = (args)->len;
     uint32_t j = 0u;
     while (true) {
-        bool _anf118006 = (j < n);
-        if (_anf118006) {
+        bool _anf128086 = (j < n);
+        if (_anf128086) {
         } else {
             break;
         }
         DynBuf_uint8_t_push(&nb, (uint8_t)32u);
         uint32_t av = DynBuf_uint32_t_get(args, j);
-        Ctx _anf118025 = ctx_empty();
-        ctx_show_val_to_buf(c, _anf118025, av, &nb);
-        uint32_t _anf118036 = (uint32_t)(j + 1u);
-        j = _anf118036;
+        Ctx _anf128105 = ctx_empty();
+        ctx_show_val_to_buf(c, _anf128105, av, &nb);
+        uint32_t _anf128116 = (uint32_t)(j + 1u);
+        j = _anf128116;
     }
     DynBuf_uint8_t_push(&nb, (uint8_t)41u);
     uint32_t nsp = pool_intern_buf(c, &nb);
     free(nb.data);
     bool is_enum = g.is_enum;
     if (is_enum) {
-        uint32_t _anf118078 = find_enum(c, nsp);
-        bool _anf118080 = (_anf118078 != none);
-        if (_anf118080) {
+        uint32_t _anf128158 = find_enum(c, nsp);
+        bool _anf128160 = (_anf128158 != none);
+        if (_anf128160) {
             (void)at;
             return nsp;
         } else {
         }
     } else {
-        uint32_t _anf118096 = find_struct(c, nsp);
-        bool _anf118098 = (_anf118096 != none);
-        if (_anf118098) {
+        uint32_t _anf128176 = find_struct(c, nsp);
+        bool _anf128178 = (_anf128176 != none);
+        if (_anf128178) {
             (void)at;
             return nsp;
         } else {
@@ -22628,35 +25690,35 @@ uint32_t gen_instantiate(Comp* restrict c, uint32_t gi, const DynBuf_uint32_t* r
     }
     uint32_t d = g.sexp;
     uint32_t ps = sexp_list_get(c, d, 1u);
-    Ctx _anf118191 = ctx_empty();
-    Ctx ctx = _anf118191;
+    Ctx _anf128271 = ctx_empty();
+    Ctx ctx = _anf128271;
     uint32_t vtype = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
     j = 0u;
     while (true) {
-        bool _anf118216 = (j < n);
-        if (_anf118216) {
+        bool _anf128296 = (j < n);
+        if (_anf128296) {
         } else {
             break;
         }
-        uint32_t _anf118229 = (uint32_t)(j + 1u);
-        uint32_t pj = sexp_list_get(c, ps, _anf118229);
+        uint32_t _anf128309 = (uint32_t)(j + 1u);
+        uint32_t pj = sexp_list_get(c, ps, _anf128309);
         uint32_t psp = sexp_atom_span(c, pj);
         uint32_t av_1 = DynBuf_uint32_t_get(args, j);
-        Ctx _anf118262 = ctx_define(c, ctx, psp, vtype, av_1);
-        ctx = _anf118262;
-        uint32_t _anf118269 = (uint32_t)(j + 1u);
-        j = _anf118269;
+        Ctx _anf128342 = ctx_define(c, ctx, psp, vtype, av_1);
+        ctx = _anf128342;
+        uint32_t _anf128349 = (uint32_t)(j + 1u);
+        j = _anf128349;
     }
     DynBuf_uint32_t_push(&c->gen_stack, nsp);
     uint32_t start = g.start;
     bool lin = g.linear;
     bool ok = false;
     if (is_enum) {
-        bool _anf118317 = decl_enum(c, d, nsp, start, lin, ctx, gi);
-        ok = _anf118317;
+        bool _anf128397 = decl_enum(c, d, nsp, start, lin, ctx, gi);
+        ok = _anf128397;
     } else {
-        bool _anf118333 = decl_struct(c, d, nsp, start, lin, ctx, gi);
-        ok = _anf118333;
+        bool _anf128413 = decl_struct(c, d, nsp, start, lin, ctx, gi);
+        ok = _anf128413;
     }
     uint32_t _ = DynBuf_uint32_t_pop(&c->gen_stack);
     if (ok) {
@@ -22672,10 +25734,10 @@ InferRes elab_gen_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t gi) {
     uint32_t none = none_id();
     GenericDef g = DynBuf_GenericDef_get(&c->generics, gi);
     uint32_t np = g.nparams;
-    uint32_t _anf118425 = sexp_list_len(c, e);
-    uint32_t nargs = (uint32_t)(_anf118425 - 1u);
-    bool _anf118433 = (nargs != np);
-    if (_anf118433) {
+    uint32_t _anf128505 = sexp_list_len(c, e);
+    uint32_t nargs = (uint32_t)(_anf128505 - 1u);
+    bool _anf128513 = (nargs != np);
+    if (_anf128513) {
         bool es = err_at_start(c, e);
         if (es) {
             uint32_t gn = g.name;
@@ -22687,10 +25749,10 @@ InferRes elab_gen_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t gi) {
             buf_push_u32(&c->err_buf, nargs);
         } else {
         }
-        InferRes _anf118506 = (InferRes){0u, 0u};
+        InferRes _anf128586 = (InferRes){0u, 0u};
         (void)ctx;
         (void)none;
-        return _anf118506;
+        return _anf128586;
     } else {
     }
     DynBuf_uint32_t args = DynBuf_uint32_t_new(4u);
@@ -22698,13 +25760,13 @@ InferRes elab_gen_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t gi) {
     bool bad = false;
     uint32_t j = 0u;
     while (true) {
-        bool _anf118538 = (j < nargs);
-        if (_anf118538) {
+        bool _anf128618 = (j < nargs);
+        if (_anf128618) {
         } else {
             break;
         }
-        uint32_t _anf118551 = (uint32_t)(j + 1u);
-        uint32_t a = sexp_list_get(c, e, _anf118551);
+        uint32_t _anf128631 = (uint32_t)(j + 1u);
+        uint32_t a = sexp_list_get(c, e, _anf128631);
         uint32_t t = elab_check_type(c, ctx, a);
         bool he = c->has_err;
         if (he) {
@@ -22728,31 +25790,31 @@ InferRes elab_gen_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t gi) {
         } else {
         }
         DynBuf_uint32_t_push(&args, v);
-        uint32_t _anf118665 = (uint32_t)(j + 1u);
-        j = _anf118665;
+        uint32_t _anf128745 = (uint32_t)(j + 1u);
+        j = _anf128745;
     }
     if (bad) {
         free(args.data);
-        InferRes _anf118678 = (InferRes){0u, 0u};
+        InferRes _anf128758 = (InferRes){0u, 0u};
         (void)none;
-        return _anf118678;
+        return _anf128758;
     } else {
     }
     uint32_t vtype = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
     if (abstract) {
         free(args.data);
         uint32_t ut = mk_term(c, (TermTag){ .tag = TermTag_TmUnit }, 0u, 0u, 0u, 0u);
-        InferRes _anf118722 = (InferRes){ut, vtype};
+        InferRes _anf128802 = (InferRes){ut, vtype};
         (void)none;
-        return _anf118722;
+        return _anf128802;
     } else {
     }
     uint32_t nsp = gen_instantiate(c, gi, &args, e);
     free(args.data);
-    bool _anf118748 = (nsp == none);
-    if (_anf118748) {
-        InferRes _anf118754 = (InferRes){0u, 0u};
-        return _anf118754;
+    bool _anf128828 = (nsp == none);
+    if (_anf128828) {
+        InferRes _anf128834 = (InferRes){0u, 0u};
+        return _anf128834;
     } else {
     }
     bool ie = g.is_enum;
@@ -22762,8 +25824,8 @@ InferRes elab_gen_app(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t gi) {
     } else {
     }
     uint32_t tm = mk_term(c, tg, nsp, 0u, 0u, 0u);
-    InferRes _anf118800 = (InferRes){tm, vtype};
-    return _anf118800;
+    InferRes _anf128880 = (InferRes){tm, vtype};
+    return _anf128880;
 }
 
 uint32_t rt_peek_ty(Comp* restrict c, uint32_t s) {
@@ -22775,53 +25837,53 @@ uint32_t rt_peek_ty(Comp* restrict c, uint32_t s) {
     SexpKind match_scrut = k;
     switch (match_scrut.tag) {
         case SexpKind_SkNum: {
-            bool _anf118873 = (b == 0u);
-            if (_anf118873) {
-                uint32_t _anf118885 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+            bool _anf128953 = (b == 0u);
+            if (_anf128953) {
+                uint32_t _anf128965 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
                 (void)none;
                 (void)a;
-                return _anf118885;
+                return _anf128965;
             } else {
-                uint32_t _anf118899 = mk_val(c, (ValTag){ .tag = ValTag_VlInt }, 64u, 0u, 0u, 0u);
+                uint32_t _anf128979 = mk_val(c, (ValTag){ .tag = ValTag_VlInt }, 64u, 0u, 0u, 0u);
                 (void)none;
                 (void)a;
-                return _anf118899;
+                return _anf128979;
             }
         }
         case SexpKind_SkStr: {
-            uint32_t _anf118915 = mk_val(c, (ValTag){ .tag = ValTag_VlStr }, 0u, 0u, 0u, 0u);
+            uint32_t _anf128995 = mk_val(c, (ValTag){ .tag = ValTag_VlStr }, 0u, 0u, 0u, 0u);
             (void)none;
             (void)a;
-            return _anf118915;
+            return _anf128995;
         }
         case SexpKind_SkAtom: {
             bool is_t = span_eq_str(c, a, (KnStr){(const uint8_t*)"true", 4u});
             bool is_f = span_eq_str(c, a, (KnStr){(const uint8_t*)"false", 5u});
-            bool _anf118947 = (is_t || is_f);
-            if (_anf118947) {
-                uint32_t _anf118959 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+            bool _anf129027 = (is_t || is_f);
+            if (_anf129027) {
+                uint32_t _anf129039 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
                 (void)none;
-                return _anf118959;
+                return _anf129039;
             } else {
             }
             uint32_t li = rt_find_local(c, a);
-            bool _anf118978 = (li != none);
-            if (_anf118978) {
+            bool _anf129058 = (li != none);
+            if (_anf129058) {
                 LocalNode l = DynBuf_LocalNode_get(&c->locals, li);
                 uint32_t lvl = l.level;
-                uint32_t _anf119008 = DynBuf_uint32_t_get(&c->rt_types, lvl);
-                return _anf119008;
+                uint32_t _anf129088 = DynBuf_uint32_t_get(&c->rt_types, lvl);
+                return _anf129088;
             } else {
             }
             uint32_t vi = find_variant(c, a);
-            bool _anf119027 = (vi != none);
-            if (_anf119027) {
+            bool _anf129107 = (vi != none);
+            if (_anf129107) {
                 VariantDefNode vd = DynBuf_VariantDefNode_get(&c->variants, vi);
-                uint32_t _anf119053 = vd.enum_idx;
-                EnumDefNode ed = DynBuf_EnumDefNode_get(&c->enums, _anf119053);
-                uint32_t _anf119065 = ed.name;
-                uint32_t _anf119069 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, _anf119065, 0u, 0u, 0u);
-                return _anf119069;
+                uint32_t _anf129133 = vd.enum_idx;
+                EnumDefNode ed = DynBuf_EnumDefNode_get(&c->enums, _anf129133);
+                uint32_t _anf129145 = ed.name;
+                uint32_t _anf129149 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, _anf129145, 0u, 0u, 0u);
+                return _anf129149;
             } else {
             }
             return none;
@@ -22838,16 +25900,16 @@ uint32_t gen_field_ty(const Comp* restrict c, uint32_t gi, uint32_t vpos, uint32
     uint32_t start = g.start;
     bool ie = g.is_enum;
     if (ie) {
-        uint32_t _anf119163 = (uint32_t)(start + vpos);
-        uint32_t vs = sexp_list_get(c, d, _anf119163);
-        uint32_t _anf119175 = (uint32_t)(k + 1u);
-        uint32_t _anf119176 = sexp_list_get(c, vs, _anf119175);
-        return _anf119176;
+        uint32_t _anf129243 = (uint32_t)(start + vpos);
+        uint32_t vs = sexp_list_get(c, d, _anf129243);
+        uint32_t _anf129255 = (uint32_t)(k + 1u);
+        uint32_t _anf129256 = sexp_list_get(c, vs, _anf129255);
+        return _anf129256;
     } else {
-        uint32_t _anf119192 = (uint32_t)(start + k);
-        uint32_t fs = sexp_list_get(c, d, _anf119192);
-        uint32_t _anf119202 = sexp_list_get(c, fs, 1u);
-        return _anf119202;
+        uint32_t _anf129272 = (uint32_t)(start + k);
+        uint32_t fs = sexp_list_get(c, d, _anf129272);
+        uint32_t _anf129282 = sexp_list_get(c, fs, 1u);
+        return _anf129282;
     }
 }
 
@@ -22855,8 +25917,8 @@ uint32_t gen_resolve(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t gi, ui
     uint32_t none = none_id();
     if (has_exp) {
         uint32_t en = gen_inst_of(c, exp_v, gi);
-        bool _anf119278 = (en != none);
-        if (_anf119278) {
+        bool _anf129358 = (en != none);
+        if (_anf129358) {
             (void)e;
             (void)hsp;
             (void)vpos;
@@ -22873,18 +25935,18 @@ uint32_t gen_resolve(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t gi, ui
     bool ie = g.is_enum;
     uint32_t nf = 0u;
     if (ie) {
-        uint32_t _anf119346 = (uint32_t)(start + vpos);
-        uint32_t vs = sexp_list_get(c, d, _anf119346);
-        uint32_t _anf119357 = sexp_list_len(c, vs);
-        uint32_t _anf119359 = (uint32_t)(_anf119357 - 1u);
-        nf = _anf119359;
+        uint32_t _anf129426 = (uint32_t)(start + vpos);
+        uint32_t vs = sexp_list_get(c, d, _anf129426);
+        uint32_t _anf129437 = sexp_list_len(c, vs);
+        uint32_t _anf129439 = (uint32_t)(_anf129437 - 1u);
+        nf = _anf129439;
     } else {
-        uint32_t _anf119371 = sexp_list_len(c, d);
-        uint32_t _anf119373 = (uint32_t)(_anf119371 - start);
-        nf = _anf119373;
+        uint32_t _anf129451 = sexp_list_len(c, d);
+        uint32_t _anf129453 = (uint32_t)(_anf129451 - start);
+        nf = _anf129453;
     }
-    bool _anf119381 = (nf != nargs);
-    if (_anf119381) {
+    bool _anf129461 = (nf != nargs);
+    if (_anf129461) {
         bool es = err_at_start(c, e);
         if (es) {
             err_append_str(c, (KnStr){(const uint8_t*)"wrong number of fields for '", 28u});
@@ -22905,33 +25967,33 @@ uint32_t gen_resolve(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t gi, ui
     bool failed = false;
     uint32_t j = 0u;
     while (true) {
-        bool _anf119490 = (j < np);
-        if (_anf119490) {
+        bool _anf129570 = (j < np);
+        if (_anf129570) {
         } else {
             break;
         }
-        uint32_t _anf119507 = (uint32_t)(j + 1u);
-        uint32_t _anf119508 = sexp_list_get(c, ps, _anf119507);
-        uint32_t psp = sexp_atom_span(c, _anf119508);
+        uint32_t _anf129587 = (uint32_t)(j + 1u);
+        uint32_t _anf129588 = sexp_list_get(c, ps, _anf129587);
+        uint32_t psp = sexp_atom_span(c, _anf129588);
         uint32_t found = none;
         uint32_t k = 0u;
         while (true) {
-            bool _anf119525 = (k < nf);
-            if (_anf119525) {
+            bool _anf129605 = (k < nf);
+            if (_anf129605) {
             } else {
                 break;
             }
             uint32_t tsx = gen_field_ty(c, gi, vpos, k);
             uint32_t tsp = sexp_atom_span(c, tsx);
-            bool _anf119554 = (tsp != none);
-            if (_anf119554) {
-                bool _anf119563 = span_eq(c, tsp, psp);
-                if (_anf119563) {
-                    uint32_t _anf119577 = (uint32_t)(arg_off + k);
-                    uint32_t ak = sexp_list_get(c, e, _anf119577);
+            bool _anf129634 = (tsp != none);
+            if (_anf129634) {
+                bool _anf129643 = span_eq(c, tsp, psp);
+                if (_anf129643) {
+                    uint32_t _anf129657 = (uint32_t)(arg_off + k);
+                    uint32_t ak = sexp_list_get(c, e, _anf129657);
                     uint32_t ty = rt_peek_ty(c, ak);
-                    bool _anf119595 = (ty != none);
-                    if (_anf119595) {
+                    bool _anf129675 = (ty != none);
+                    if (_anf129675) {
                         found = ty;
                         break;
                     } else {
@@ -22940,11 +26002,11 @@ uint32_t gen_resolve(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t gi, ui
                 }
             } else {
             }
-            uint32_t _anf119614 = (uint32_t)(k + 1u);
-            k = _anf119614;
+            uint32_t _anf129694 = (uint32_t)(k + 1u);
+            k = _anf129694;
         }
-        bool _anf119621 = (found == none);
-        if (_anf119621) {
+        bool _anf129701 = (found == none);
+        if (_anf129701) {
             bool es_1 = err_at_start(c, e);
             if (es_1) {
                 uint32_t gn = g.name;
@@ -22964,8 +26026,8 @@ uint32_t gen_resolve(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t gi, ui
         } else {
         }
         DynBuf_uint32_t_push(&args, found);
-        uint32_t _anf119719 = (uint32_t)(j + 1u);
-        j = _anf119719;
+        uint32_t _anf129799 = (uint32_t)(j + 1u);
+        j = _anf129799;
     }
     if (failed) {
         free(args.data);
@@ -22980,8 +26042,8 @@ uint32_t gen_resolve(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t gi, ui
 uint32_t rt_resolve_variant(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t arg_off, uint32_t nargs, bool has_exp, uint32_t exp_v) {
     uint32_t none = none_id();
     uint32_t vi = find_variant(c, hsp);
-    bool _anf119814 = (vi != none);
-    if (_anf119814) {
+    bool _anf129894 = (vi != none);
+    if (_anf129894) {
         (void)e;
         (void)arg_off;
         (void)nargs;
@@ -22991,8 +26053,8 @@ uint32_t rt_resolve_variant(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t
     } else {
     }
     uint32_t gi = find_gvariant(c, hsp);
-    bool _anf119836 = (gi == none);
-    if (_anf119836) {
+    bool _anf129916 = (gi == none);
+    if (_anf129916) {
         (void)e;
         (void)arg_off;
         (void)nargs;
@@ -23003,21 +26065,21 @@ uint32_t rt_resolve_variant(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t
     }
     uint32_t vpos = gen_variant_pos(c, gi, hsp);
     uint32_t nsp = gen_resolve(c, e, hsp, gi, vpos, arg_off, nargs, has_exp, exp_v);
-    bool _anf119877 = (nsp == none);
-    if (_anf119877) {
+    bool _anf129957 = (nsp == none);
+    if (_anf129957) {
         return none;
     } else {
     }
     uint32_t ei = find_enum(c, nsp);
-    uint32_t _anf119902 = find_variant_in(c, ei, hsp);
-    return _anf119902;
+    uint32_t _anf129982 = find_variant_in(c, ei, hsp);
+    return _anf129982;
 }
 
 uint32_t rt_resolve_struct(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t arg_off, uint32_t nargs, bool has_exp, uint32_t exp_v) {
     uint32_t none = none_id();
     uint32_t si = find_struct(c, hsp);
-    bool _anf119964 = (si != none);
-    if (_anf119964) {
+    bool _anf130044 = (si != none);
+    if (_anf130044) {
         (void)e;
         (void)arg_off;
         (void)nargs;
@@ -23027,8 +26089,8 @@ uint32_t rt_resolve_struct(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t 
     } else {
     }
     uint32_t gi = find_generic(c, hsp);
-    bool _anf119986 = (gi == none);
-    if (_anf119986) {
+    bool _anf130066 = (gi == none);
+    if (_anf130066) {
         (void)e;
         (void)arg_off;
         (void)nargs;
@@ -23048,8 +26110,8 @@ uint32_t rt_resolve_struct(Comp* restrict c, uint32_t e, uint32_t hsp, uint32_t 
         return none;
     } else {
     }
-    uint32_t _anf120035 = gen_resolve(c, e, hsp, gi, 0u, arg_off, nargs, has_exp, exp_v);
-    return _anf120035;
+    uint32_t _anf130115 = gen_resolve(c, e, hsp, gi, 0u, arg_off, nargs, has_exp, exp_v);
+    return _anf130115;
 }
 
 bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
@@ -23057,8 +26119,8 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
     uint32_t len = sexp_list_len(c, d);
     uint32_t s1 = sexp_list_get(c, d, 1u);
     uint32_t n1 = sexp_list_len(c, s1);
-    bool _anf120104 = (n1 < 2u);
-    if (_anf120104) {
+    bool _anf130184 = (n1 < 2u);
+    if (_anf130184) {
         err_at(c, s1, (KnStr){(const uint8_t*)"expected (Name T ...): a generic type needs at least one type parameter", 71u});
         (void)is_enum;
         (void)none;
@@ -23068,8 +26130,8 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
     }
     uint32_t nm = sexp_list_get(c, s1, 0u);
     uint32_t name = check_name(c, nm);
-    bool _anf120145 = c->has_err;
-    if (_anf120145) {
+    bool _anf130225 = c->has_err;
+    if (_anf130225) {
         (void)is_enum;
         (void)none;
         (void)len;
@@ -23077,9 +26139,9 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
         return false;
     } else {
     }
-    bool _anf120160 = ensure_fresh(c, nm, name);
-    bool _anf120161 = (!(_anf120160));
-    if (_anf120161) {
+    bool _anf130240 = ensure_fresh(c, nm, name);
+    bool _anf130241 = (!(_anf130240));
+    if (_anf130241) {
         (void)is_enum;
         (void)none;
         (void)len;
@@ -23088,15 +26150,15 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
     }
     uint32_t j = 1u;
     while (true) {
-        bool _anf120177 = (j < n1);
-        if (_anf120177) {
+        bool _anf130257 = (j < n1);
+        if (_anf130257) {
         } else {
             break;
         }
         uint32_t pj = sexp_list_get(c, s1, j);
         uint32_t pn = check_name(c, pj);
-        bool _anf120205 = c->has_err;
-        if (_anf120205) {
+        bool _anf130285 = c->has_err;
+        if (_anf130285) {
             (void)is_enum;
             (void)none;
             (void)len;
@@ -23106,15 +26168,15 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
         }
         uint32_t q = 1u;
         while (true) {
-            bool _anf120221 = (q < j);
-            if (_anf120221) {
+            bool _anf130301 = (q < j);
+            if (_anf130301) {
             } else {
                 break;
             }
-            uint32_t _anf120236 = sexp_list_get(c, s1, q);
-            uint32_t pq = sexp_atom_span(c, _anf120236);
-            bool _anf120246 = span_eq(c, pq, pn);
-            if (_anf120246) {
+            uint32_t _anf130316 = sexp_list_get(c, s1, q);
+            uint32_t pq = sexp_atom_span(c, _anf130316);
+            bool _anf130326 = span_eq(c, pq, pn);
+            if (_anf130326) {
                 err_at(c, pj, (KnStr){(const uint8_t*)"duplicate type parameter", 24u});
                 (void)is_enum;
                 (void)none;
@@ -23122,23 +26184,23 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
                 return false;
             } else {
             }
-            uint32_t _anf120265 = (uint32_t)(q + 1u);
-            q = _anf120265;
+            uint32_t _anf130345 = (uint32_t)(q + 1u);
+            q = _anf130345;
         }
-        uint32_t _anf120273 = (uint32_t)(j + 1u);
-        j = _anf120273;
+        uint32_t _anf130353 = (uint32_t)(j + 1u);
+        j = _anf130353;
     }
     uint32_t start = 2u;
     bool linear = false;
-    uint32_t _anf120297 = sexp_list_get(c, d, 2u);
-    bool _anf120299 = sexp_atom_is(c, _anf120297, (KnStr){(const uint8_t*)"linear", 6u});
-    if (_anf120299) {
+    uint32_t _anf130377 = sexp_list_get(c, d, 2u);
+    bool _anf130379 = sexp_atom_is(c, _anf130377, (KnStr){(const uint8_t*)"linear", 6u});
+    if (_anf130379) {
         linear = true;
         start = 3u;
     } else {
     }
-    bool _anf120315 = (start >= len);
-    if (_anf120315) {
+    bool _anf130395 = (start >= len);
+    if (_anf130395) {
         if (is_enum) {
             err_at(c, d, (KnStr){(const uint8_t*)"enum must have at least one variant", 35u});
         } else {
@@ -23150,27 +26212,27 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
     }
     uint32_t i = start;
     while (true) {
-        bool _anf120352 = (i < len);
-        if (_anf120352) {
+        bool _anf130432 = (i < len);
+        if (_anf130432) {
         } else {
             break;
         }
         uint32_t ks = sexp_list_get(c, d, i);
         bool kok = false;
-        bool _anf120376 = sexp_is_list(c, ks);
-        if (_anf120376) {
+        bool _anf130456 = sexp_is_list(c, ks);
+        if (_anf130456) {
             uint32_t kl = sexp_list_len(c, ks);
             if (is_enum) {
-                bool _anf120397 = (kl > 0u);
-                kok = _anf120397;
+                bool _anf130477 = (kl > 0u);
+                kok = _anf130477;
             } else {
-                bool _anf120406 = (kl == 2u);
-                kok = _anf120406;
+                bool _anf130486 = (kl == 2u);
+                kok = _anf130486;
             }
         } else {
         }
-        bool _anf120415 = (!(kok));
-        if (_anf120415) {
+        bool _anf130495 = (!(kok));
+        if (_anf130495) {
             if (is_enum) {
                 err_at(c, ks, (KnStr){(const uint8_t*)"expected variant (VariantName T1 T2 ...)", 40u});
             } else {
@@ -23182,17 +26244,17 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
         }
         uint32_t k0 = sexp_list_get(c, ks, 0u);
         uint32_t kn = check_name(c, k0);
-        bool _anf120470 = c->has_err;
-        if (_anf120470) {
+        bool _anf130550 = c->has_err;
+        if (_anf130550) {
             (void)none;
             (void)kn;
             return false;
         } else {
         }
         if (is_enum) {
-            bool _anf120488 = ensure_fresh(c, k0, kn);
-            bool _anf120489 = (!(_anf120488));
-            if (_anf120489) {
+            bool _anf130568 = ensure_fresh(c, k0, kn);
+            bool _anf130569 = (!(_anf130568));
+            if (_anf130569) {
                 (void)none;
                 return false;
             } else {
@@ -23201,15 +26263,15 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
         }
         uint32_t q_1 = start;
         while (true) {
-            bool _anf120507 = (q_1 < i);
-            if (_anf120507) {
+            bool _anf130587 = (q_1 < i);
+            if (_anf130587) {
             } else {
                 break;
             }
-            uint32_t _anf120522 = sexp_list_get(c, d, q_1);
-            uint32_t kq = sexp_head_span(c, _anf120522);
-            bool _anf120532 = span_eq(c, kq, kn);
-            if (_anf120532) {
+            uint32_t _anf130602 = sexp_list_get(c, d, q_1);
+            uint32_t kq = sexp_head_span(c, _anf130602);
+            bool _anf130612 = span_eq(c, kq, kn);
+            if (_anf130612) {
                 if (is_enum) {
                     err_at(c, k0, (KnStr){(const uint8_t*)"duplicate variant in enum", 25u});
                 } else {
@@ -23219,39 +26281,39 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
                 return false;
             } else {
             }
-            uint32_t _anf120565 = (uint32_t)(q_1 + 1u);
-            q_1 = _anf120565;
+            uint32_t _anf130645 = (uint32_t)(q_1 + 1u);
+            q_1 = _anf130645;
         }
-        uint32_t _anf120573 = (uint32_t)(i + 1u);
-        i = _anf120573;
+        uint32_t _anf130653 = (uint32_t)(i + 1u);
+        i = _anf130653;
     }
     uint32_t gi = (&c->generics)->len;
-    uint32_t _anf120597 = (uint32_t)(n1 - 1u);
-    GenericDef gd = (GenericDef){name, d, _anf120597, is_enum, linear, start};
+    uint32_t _anf130677 = (uint32_t)(n1 - 1u);
+    GenericDef gd = (GenericDef){name, d, _anf130677, is_enum, linear, start};
     DynBuf_GenericDef_push(&c->generics, gd);
-    Ctx _anf120614 = ctx_empty();
-    Ctx ctx = _anf120614;
+    Ctx _anf130694 = ctx_empty();
+    Ctx ctx = _anf130694;
     uint32_t vtype = mk_val(c, (ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u);
     j = 1u;
     while (true) {
-        bool _anf120639 = (j < n1);
-        if (_anf120639) {
+        bool _anf130719 = (j < n1);
+        if (_anf130719) {
         } else {
             break;
         }
-        uint32_t _anf120654 = sexp_list_get(c, s1, j);
-        uint32_t psp = sexp_atom_span(c, _anf120654);
-        Ctx _anf120666 = ctx_bind(c, ctx, psp, vtype);
-        ctx = _anf120666;
-        uint32_t _anf120673 = (uint32_t)(j + 1u);
-        j = _anf120673;
+        uint32_t _anf130734 = sexp_list_get(c, s1, j);
+        uint32_t psp = sexp_atom_span(c, _anf130734);
+        Ctx _anf130746 = ctx_bind(c, ctx, psp, vtype);
+        ctx = _anf130746;
+        uint32_t _anf130753 = (uint32_t)(j + 1u);
+        j = _anf130753;
     }
     c->gen_validating = true;
     bool ok = true;
     i = start;
     while (true) {
-        bool _anf120694 = (i < len);
-        if (_anf120694) {
+        bool _anf130774 = (i < len);
+        if (_anf130774) {
         } else {
             break;
         }
@@ -23259,35 +26321,35 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
         uint32_t kl_1 = sexp_list_len(c, ks_1);
         uint32_t f = 1u;
         while (true) {
-            bool _anf120727 = (f < kl_1);
-            if (_anf120727) {
+            bool _anf130807 = (f < kl_1);
+            if (_anf130807) {
             } else {
                 break;
             }
             uint32_t ts = sexp_list_get(c, ks_1, f);
             uint32_t _t = elab_check_type(c, ctx, ts);
-            bool _anf120756 = c->has_err;
-            if (_anf120756) {
+            bool _anf130836 = c->has_err;
+            if (_anf130836) {
                 ok = false;
                 (void)_t;
                 break;
             } else {
             }
-            uint32_t _anf120771 = (uint32_t)(f + 1u);
-            f = _anf120771;
+            uint32_t _anf130851 = (uint32_t)(f + 1u);
+            f = _anf130851;
             (void)_t;
         }
-        bool _anf120777 = (!(ok));
-        if (_anf120777) {
+        bool _anf130857 = (!(ok));
+        if (_anf130857) {
             break;
         } else {
         }
-        uint32_t _anf120788 = (uint32_t)(i + 1u);
-        i = _anf120788;
+        uint32_t _anf130868 = (uint32_t)(i + 1u);
+        i = _anf130868;
     }
     c->gen_validating = false;
-    bool _anf120799 = (!(ok));
-    if (_anf120799) {
+    bool _anf130879 = (!(ok));
+    if (_anf130879) {
         GenericDef _ = DynBuf_GenericDef_pop(&c->generics);
         (void)none;
         (void)gi;
@@ -23301,109 +26363,109 @@ bool decl_generic(Comp* restrict c, uint32_t d, bool is_enum) {
 }
 
 uint8_t lsp_at(const DynBuf_uint8_t* restrict b, uint32_t i) {
-    uint32_t _anf120884 = (b)->len;
-    bool _anf120885 = (i >= _anf120884);
-    if (_anf120885) {
+    uint32_t _anf130964 = (b)->len;
+    bool _anf130965 = (i >= _anf130964);
+    if (_anf130965) {
         return (uint8_t)0u;
     } else {
     }
-    uint8_t _anf120896 = DynBuf_uint8_t_get(b, i);
-    return _anf120896;
+    uint8_t _anf130976 = DynBuf_uint8_t_get(b, i);
+    return _anf130976;
 }
 
 uint32_t lsp_ws(const DynBuf_uint8_t* restrict b, uint32_t i0) {
     uint32_t i = i0;
     while (true) {
-        uint32_t _anf120928 = (b)->len;
-        bool _anf120929 = (i < _anf120928);
-        if (_anf120929) {
+        uint32_t _anf131008 = (b)->len;
+        bool _anf131009 = (i < _anf131008);
+        if (_anf131009) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(b, i);
-        bool _anf120946 = (ch == (uint8_t)32u);
-        bool _anf120950 = (ch == (uint8_t)9u);
-        bool _anf120951 = (_anf120946 || _anf120950);
-        bool _anf120956 = (ch == (uint8_t)10u);
-        bool _anf120960 = (ch == (uint8_t)13u);
-        bool _anf120961 = (_anf120956 || _anf120960);
-        bool _anf120962 = (_anf120951 || _anf120961);
-        bool _anf120963 = (!(_anf120962));
-        if (_anf120963) {
+        bool _anf131026 = (ch == (uint8_t)32u);
+        bool _anf131030 = (ch == (uint8_t)9u);
+        bool _anf131031 = (_anf131026 || _anf131030);
+        bool _anf131036 = (ch == (uint8_t)10u);
+        bool _anf131040 = (ch == (uint8_t)13u);
+        bool _anf131041 = (_anf131036 || _anf131040);
+        bool _anf131042 = (_anf131031 || _anf131041);
+        bool _anf131043 = (!(_anf131042));
+        if (_anf131043) {
             break;
         } else {
         }
-        uint32_t _anf120974 = (uint32_t)(i + 1u);
-        i = _anf120974;
+        uint32_t _anf131054 = (uint32_t)(i + 1u);
+        i = _anf131054;
     }
     return i;
 }
 
 uint32_t lsp_skip_str(const DynBuf_uint8_t* restrict b, uint32_t i0) {
-    uint32_t _anf121006 = (uint32_t)(i0 + 1u);
-    uint32_t i = _anf121006;
+    uint32_t _anf131086 = (uint32_t)(i0 + 1u);
+    uint32_t i = _anf131086;
     while (true) {
-        uint32_t _anf121013 = (b)->len;
-        bool _anf121014 = (i < _anf121013);
-        if (_anf121014) {
+        uint32_t _anf131093 = (b)->len;
+        bool _anf131094 = (i < _anf131093);
+        if (_anf131094) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(b, i);
-        bool _anf121028 = (ch == (uint8_t)92u);
-        if (_anf121028) {
-            uint32_t _anf121035 = (uint32_t)(i + 2u);
-            i = _anf121035;
+        bool _anf131108 = (ch == (uint8_t)92u);
+        if (_anf131108) {
+            uint32_t _anf131115 = (uint32_t)(i + 2u);
+            i = _anf131115;
             continue;
         } else {
         }
-        bool _anf121045 = (ch == (uint8_t)34u);
-        if (_anf121045) {
-            uint32_t _anf121051 = (uint32_t)(i + 1u);
-            return _anf121051;
+        bool _anf131125 = (ch == (uint8_t)34u);
+        if (_anf131125) {
+            uint32_t _anf131131 = (uint32_t)(i + 1u);
+            return _anf131131;
         } else {
         }
-        uint32_t _anf121060 = (uint32_t)(i + 1u);
-        i = _anf121060;
+        uint32_t _anf131140 = (uint32_t)(i + 1u);
+        i = _anf131140;
     }
-    uint32_t _anf121065 = none_id();
-    return _anf121065;
+    uint32_t _anf131145 = none_id();
+    return _anf131145;
 }
 
 uint32_t lsp_skip(const DynBuf_uint8_t* restrict b, uint32_t i0) {
     uint32_t n = (b)->len;
-    bool _anf121099 = (i0 >= n);
-    if (_anf121099) {
-        uint32_t _anf121103 = none_id();
-        return _anf121103;
+    bool _anf131179 = (i0 >= n);
+    if (_anf131179) {
+        uint32_t _anf131183 = none_id();
+        return _anf131183;
     } else {
     }
     uint8_t ch0 = DynBuf_uint8_t_get(b, i0);
-    bool _anf121120 = (ch0 == (uint8_t)34u);
-    if (_anf121120) {
-        uint32_t _anf121128 = lsp_skip_str(b, i0);
-        return _anf121128;
+    bool _anf131200 = (ch0 == (uint8_t)34u);
+    if (_anf131200) {
+        uint32_t _anf131208 = lsp_skip_str(b, i0);
+        return _anf131208;
     } else {
     }
-    bool _anf121137 = (ch0 == (uint8_t)123u);
-    bool _anf121141 = (ch0 == (uint8_t)91u);
-    bool _anf121142 = (_anf121137 || _anf121141);
-    if (_anf121142) {
+    bool _anf131217 = (ch0 == (uint8_t)123u);
+    bool _anf131221 = (ch0 == (uint8_t)91u);
+    bool _anf131222 = (_anf131217 || _anf131221);
+    if (_anf131222) {
         uint32_t depth = 0u;
         uint32_t i = i0;
         while (true) {
-            bool _anf121158 = (i < n);
-            if (_anf121158) {
+            bool _anf131238 = (i < n);
+            if (_anf131238) {
             } else {
                 break;
             }
             uint8_t ch = DynBuf_uint8_t_get(b, i);
-            bool _anf121172 = (ch == (uint8_t)34u);
-            if (_anf121172) {
+            bool _anf131252 = (ch == (uint8_t)34u);
+            if (_anf131252) {
                 uint32_t e = lsp_skip_str(b, i);
-                uint32_t _anf121189 = none_id();
-                bool _anf121190 = (e == _anf121189);
-                if (_anf121190) {
+                uint32_t _anf131269 = none_id();
+                bool _anf131270 = (e == _anf131269);
+                if (_anf131270) {
                     (void)depth;
                     return e;
                 } else {
@@ -23412,64 +26474,64 @@ uint32_t lsp_skip(const DynBuf_uint8_t* restrict b, uint32_t i0) {
                 continue;
             } else {
             }
-            bool _anf121210 = (ch == (uint8_t)123u);
-            bool _anf121214 = (ch == (uint8_t)91u);
-            bool _anf121215 = (_anf121210 || _anf121214);
-            if (_anf121215) {
-                uint32_t _anf121222 = (uint32_t)(depth + 1u);
-                depth = _anf121222;
+            bool _anf131290 = (ch == (uint8_t)123u);
+            bool _anf131294 = (ch == (uint8_t)91u);
+            bool _anf131295 = (_anf131290 || _anf131294);
+            if (_anf131295) {
+                uint32_t _anf131302 = (uint32_t)(depth + 1u);
+                depth = _anf131302;
             } else {
             }
-            bool _anf121231 = (ch == (uint8_t)125u);
-            bool _anf121235 = (ch == (uint8_t)93u);
-            bool _anf121236 = (_anf121231 || _anf121235);
-            if (_anf121236) {
-                uint32_t _anf121243 = (uint32_t)(depth - 1u);
-                depth = _anf121243;
-                bool _anf121249 = (depth == 0u);
-                if (_anf121249) {
-                    uint32_t _anf121255 = (uint32_t)(i + 1u);
-                    return _anf121255;
+            bool _anf131311 = (ch == (uint8_t)125u);
+            bool _anf131315 = (ch == (uint8_t)93u);
+            bool _anf131316 = (_anf131311 || _anf131315);
+            if (_anf131316) {
+                uint32_t _anf131323 = (uint32_t)(depth - 1u);
+                depth = _anf131323;
+                bool _anf131329 = (depth == 0u);
+                if (_anf131329) {
+                    uint32_t _anf131335 = (uint32_t)(i + 1u);
+                    return _anf131335;
                 } else {
                 }
             } else {
             }
-            uint32_t _anf121266 = (uint32_t)(i + 1u);
-            i = _anf121266;
+            uint32_t _anf131346 = (uint32_t)(i + 1u);
+            i = _anf131346;
         }
-        uint32_t _anf121271 = none_id();
-        return _anf121271;
+        uint32_t _anf131351 = none_id();
+        return _anf131351;
     } else {
     }
     uint32_t j = i0;
     while (true) {
-        bool _anf121284 = (j < n);
-        if (_anf121284) {
+        bool _anf131364 = (j < n);
+        if (_anf131364) {
         } else {
             break;
         }
         uint8_t cj = DynBuf_uint8_t_get(b, j);
-        bool _anf121300 = (cj == (uint8_t)44u);
-        bool _anf121304 = (cj == (uint8_t)125u);
-        bool _anf121305 = (_anf121300 || _anf121304);
-        bool _anf121310 = (cj == (uint8_t)93u);
-        bool _anf121314 = (cj <= (uint8_t)32u);
-        bool _anf121315 = (_anf121310 || _anf121314);
-        bool _anf121316 = (_anf121305 || _anf121315);
-        if (_anf121316) {
+        bool _anf131380 = (cj == (uint8_t)44u);
+        bool _anf131384 = (cj == (uint8_t)125u);
+        bool _anf131385 = (_anf131380 || _anf131384);
+        bool _anf131390 = (cj == (uint8_t)93u);
+        bool _anf131394 = (cj <= (uint8_t)32u);
+        bool _anf131395 = (_anf131390 || _anf131394);
+        bool _anf131396 = (_anf131385 || _anf131395);
+        if (_anf131396) {
             break;
         } else {
         }
-        uint32_t _anf121327 = (uint32_t)(j + 1u);
-        j = _anf121327;
+        uint32_t _anf131407 = (uint32_t)(j + 1u);
+        j = _anf131407;
     }
     return j;
 }
 
 bool lsp_raw_is(const DynBuf_uint8_t* restrict b, uint32_t i, KnStr s) {
-    uint8_t _anf121364 = lsp_at(b, i);
-    bool _anf121366 = (_anf121364 != (uint8_t)34u);
-    if (_anf121366) {
+    uint8_t _anf131444 = lsp_at(b, i);
+    bool _anf131446 = (_anf131444 != (uint8_t)34u);
+    if (_anf131446) {
         (void)s;
         return false;
     } else {
@@ -23477,111 +26539,111 @@ bool lsp_raw_is(const DynBuf_uint8_t* restrict b, uint32_t i, KnStr s) {
     uint32_t n = (s).len;
     uint32_t k = 0u;
     while (true) {
-        bool _anf121390 = (k < n);
-        if (_anf121390) {
+        bool _anf131470 = (k < n);
+        if (_anf131470) {
         } else {
             break;
         }
-        uint32_t _anf121401 = (uint32_t)(i + 1u);
-        uint32_t _anf121403 = (uint32_t)(_anf121401 + k);
-        uint8_t _anf121404 = lsp_at(b, _anf121403);
-        uint8_t _anf121408 = (uint8_t)((k) < (s).len ? (s).data[k] : 0u);
-        bool _anf121409 = (_anf121404 != _anf121408);
-        if (_anf121409) {
+        uint32_t _anf131481 = (uint32_t)(i + 1u);
+        uint32_t _anf131483 = (uint32_t)(_anf131481 + k);
+        uint8_t _anf131484 = lsp_at(b, _anf131483);
+        uint8_t _anf131488 = (uint8_t)((k) < (s).len ? (s).data[k] : 0u);
+        bool _anf131489 = (_anf131484 != _anf131488);
+        if (_anf131489) {
             return false;
         } else {
         }
-        uint32_t _anf121421 = (uint32_t)(k + 1u);
-        k = _anf121421;
+        uint32_t _anf131501 = (uint32_t)(k + 1u);
+        k = _anf131501;
     }
-    uint32_t _anf121434 = (uint32_t)(i + 1u);
-    uint32_t _anf121436 = (uint32_t)(_anf121434 + n);
-    uint8_t _anf121437 = lsp_at(b, _anf121436);
-    bool _anf121439 = (_anf121437 == (uint8_t)34u);
-    return _anf121439;
+    uint32_t _anf131514 = (uint32_t)(i + 1u);
+    uint32_t _anf131516 = (uint32_t)(_anf131514 + n);
+    uint8_t _anf131517 = lsp_at(b, _anf131516);
+    bool _anf131519 = (_anf131517 == (uint8_t)34u);
+    return _anf131519;
 }
 
 uint32_t lsp_key(const DynBuf_uint8_t* restrict b, uint32_t obj, KnStr key) {
-    uint8_t _anf121472 = lsp_at(b, obj);
-    bool _anf121474 = (_anf121472 != (uint8_t)123u);
-    if (_anf121474) {
-        uint32_t _anf121478 = none_id();
+    uint8_t _anf131552 = lsp_at(b, obj);
+    bool _anf131554 = (_anf131552 != (uint8_t)123u);
+    if (_anf131554) {
+        uint32_t _anf131558 = none_id();
         (void)key;
-        return _anf121478;
+        return _anf131558;
     } else {
     }
-    uint32_t _anf121492 = (uint32_t)(obj + 1u);
-    uint32_t _anf121493 = lsp_ws(b, _anf121492);
-    uint32_t i = _anf121493;
+    uint32_t _anf131572 = (uint32_t)(obj + 1u);
+    uint32_t _anf131573 = lsp_ws(b, _anf131572);
+    uint32_t i = _anf131573;
     while (true) {
-        uint8_t _anf121502 = lsp_at(b, i);
-        bool _anf121504 = (_anf121502 == (uint8_t)34u);
-        if (_anf121504) {
+        uint8_t _anf131582 = lsp_at(b, i);
+        bool _anf131584 = (_anf131582 == (uint8_t)34u);
+        if (_anf131584) {
         } else {
             break;
         }
         uint32_t ke = lsp_skip_str(b, i);
-        uint32_t _anf121520 = none_id();
-        bool _anf121521 = (ke == _anf121520);
-        if (_anf121521) {
+        uint32_t _anf131600 = none_id();
+        bool _anf131601 = (ke == _anf131600);
+        if (_anf131601) {
             (void)key;
             return ke;
         } else {
         }
         uint32_t colon = lsp_ws(b, ke);
-        uint8_t _anf121546 = lsp_at(b, colon);
-        bool _anf121548 = (_anf121546 != (uint8_t)58u);
-        if (_anf121548) {
-            uint32_t _anf121552 = none_id();
+        uint8_t _anf131626 = lsp_at(b, colon);
+        bool _anf131628 = (_anf131626 != (uint8_t)58u);
+        if (_anf131628) {
+            uint32_t _anf131632 = none_id();
             (void)key;
-            return _anf121552;
+            return _anf131632;
         } else {
         }
-        uint32_t _anf121567 = (uint32_t)(colon + 1u);
-        uint32_t v = lsp_ws(b, _anf121567);
-        bool _anf121577 = lsp_raw_is(b, i, key);
-        if (_anf121577) {
+        uint32_t _anf131647 = (uint32_t)(colon + 1u);
+        uint32_t v = lsp_ws(b, _anf131647);
+        bool _anf131657 = lsp_raw_is(b, i, key);
+        if (_anf131657) {
             return v;
         } else {
         }
         uint32_t ve = lsp_skip(b, v);
-        uint32_t _anf121599 = none_id();
-        bool _anf121600 = (ve == _anf121599);
-        if (_anf121600) {
+        uint32_t _anf131679 = none_id();
+        bool _anf131680 = (ve == _anf131679);
+        if (_anf131680) {
             return ve;
         } else {
         }
         uint32_t nx = lsp_ws(b, ve);
-        uint8_t _anf121625 = lsp_at(b, nx);
-        bool _anf121627 = (_anf121625 != (uint8_t)44u);
-        if (_anf121627) {
-            uint32_t _anf121631 = none_id();
-            return _anf121631;
+        uint8_t _anf131705 = lsp_at(b, nx);
+        bool _anf131707 = (_anf131705 != (uint8_t)44u);
+        if (_anf131707) {
+            uint32_t _anf131711 = none_id();
+            return _anf131711;
         } else {
         }
-        uint32_t _anf121644 = (uint32_t)(nx + 1u);
-        uint32_t _anf121645 = lsp_ws(b, _anf121644);
-        i = _anf121645;
+        uint32_t _anf131724 = (uint32_t)(nx + 1u);
+        uint32_t _anf131725 = lsp_ws(b, _anf131724);
+        i = _anf131725;
     }
-    uint32_t _anf121650 = none_id();
-    return _anf121650;
+    uint32_t _anf131730 = none_id();
+    return _anf131730;
 }
 
 uint32_t lsp_arr_first(const DynBuf_uint8_t* restrict b, uint32_t i) {
-    uint8_t _anf121679 = lsp_at(b, i);
-    bool _anf121681 = (_anf121679 != (uint8_t)91u);
-    if (_anf121681) {
-        uint32_t _anf121685 = none_id();
-        return _anf121685;
+    uint8_t _anf131759 = lsp_at(b, i);
+    bool _anf131761 = (_anf131759 != (uint8_t)91u);
+    if (_anf131761) {
+        uint32_t _anf131765 = none_id();
+        return _anf131765;
     } else {
     }
-    uint32_t _anf121700 = (uint32_t)(i + 1u);
-    uint32_t j = lsp_ws(b, _anf121700);
-    uint8_t _anf121710 = lsp_at(b, j);
-    bool _anf121712 = (_anf121710 == (uint8_t)93u);
-    if (_anf121712) {
-        uint32_t _anf121716 = none_id();
-        return _anf121716;
+    uint32_t _anf131780 = (uint32_t)(i + 1u);
+    uint32_t j = lsp_ws(b, _anf131780);
+    uint8_t _anf131790 = lsp_at(b, j);
+    bool _anf131792 = (_anf131790 == (uint8_t)93u);
+    if (_anf131792) {
+        uint32_t _anf131796 = none_id();
+        return _anf131796;
     } else {
     }
     return j;
@@ -23589,23 +26651,23 @@ uint32_t lsp_arr_first(const DynBuf_uint8_t* restrict b, uint32_t i) {
 
 uint32_t lsp_arr_next(const DynBuf_uint8_t* restrict b, uint32_t i) {
     uint32_t e = lsp_skip(b, i);
-    uint32_t _anf121758 = none_id();
-    bool _anf121759 = (e == _anf121758);
-    if (_anf121759) {
+    uint32_t _anf131838 = none_id();
+    bool _anf131839 = (e == _anf131838);
+    if (_anf131839) {
         return e;
     } else {
     }
     uint32_t j = lsp_ws(b, e);
-    uint8_t _anf121784 = lsp_at(b, j);
-    bool _anf121786 = (_anf121784 != (uint8_t)44u);
-    if (_anf121786) {
-        uint32_t _anf121790 = none_id();
-        return _anf121790;
+    uint8_t _anf131864 = lsp_at(b, j);
+    bool _anf131866 = (_anf131864 != (uint8_t)44u);
+    if (_anf131866) {
+        uint32_t _anf131870 = none_id();
+        return _anf131870;
     } else {
     }
-    uint32_t _anf121802 = (uint32_t)(j + 1u);
-    uint32_t _anf121803 = lsp_ws(b, _anf121802);
-    return _anf121803;
+    uint32_t _anf131882 = (uint32_t)(j + 1u);
+    uint32_t _anf131883 = lsp_ws(b, _anf131882);
+    return _anf131883;
 }
 
 uint32_t lsp_u32(const DynBuf_uint8_t* restrict b, uint32_t i0) {
@@ -23614,54 +26676,54 @@ uint32_t lsp_u32(const DynBuf_uint8_t* restrict b, uint32_t i0) {
     bool any = false;
     while (true) {
         uint8_t ch = lsp_at(b, i);
-        bool _anf121858 = (ch < (uint8_t)48u);
-        bool _anf121862 = (ch > (uint8_t)57u);
-        bool _anf121863 = (_anf121858 || _anf121862);
-        if (_anf121863) {
+        bool _anf131938 = (ch < (uint8_t)48u);
+        bool _anf131942 = (ch > (uint8_t)57u);
+        bool _anf131943 = (_anf131938 || _anf131942);
+        if (_anf131943) {
             break;
         } else {
         }
-        uint32_t _anf121875 = (uint32_t)(v * 10u);
-        uint32_t _anf121879 = (uint32_t)(ch);
-        uint32_t _anf121881 = (uint32_t)(_anf121879 - 48u);
-        uint32_t _anf121882 = (uint32_t)(_anf121875 + _anf121881);
-        v = _anf121882;
+        uint32_t _anf131955 = (uint32_t)(v * 10u);
+        uint32_t _anf131959 = (uint32_t)(ch);
+        uint32_t _anf131961 = (uint32_t)(_anf131959 - 48u);
+        uint32_t _anf131962 = (uint32_t)(_anf131955 + _anf131961);
+        v = _anf131962;
         any = true;
-        uint32_t _anf121893 = (uint32_t)(i + 1u);
-        i = _anf121893;
+        uint32_t _anf131973 = (uint32_t)(i + 1u);
+        i = _anf131973;
     }
     if (any) {
         return v;
     } else {
     }
-    uint32_t _anf121906 = none_id();
-    return _anf121906;
+    uint32_t _anf131986 = none_id();
+    return _anf131986;
 }
 
 uint32_t lsp_hexval(uint8_t ch) {
     uint32_t x = (uint32_t)(ch);
-    bool _anf121935 = (x >= 48u);
-    bool _anf121939 = (x <= 57u);
-    bool _anf121940 = (_anf121935 && _anf121939);
-    if (_anf121940) {
-        uint32_t _anf121946 = (uint32_t)(x - 48u);
-        return _anf121946;
+    bool _anf132015 = (x >= 48u);
+    bool _anf132019 = (x <= 57u);
+    bool _anf132020 = (_anf132015 && _anf132019);
+    if (_anf132020) {
+        uint32_t _anf132026 = (uint32_t)(x - 48u);
+        return _anf132026;
     } else {
     }
-    bool _anf121955 = (x >= 65u);
-    bool _anf121959 = (x <= 70u);
-    bool _anf121960 = (_anf121955 && _anf121959);
-    if (_anf121960) {
-        uint32_t _anf121966 = (uint32_t)(x - 55u);
-        return _anf121966;
+    bool _anf132035 = (x >= 65u);
+    bool _anf132039 = (x <= 70u);
+    bool _anf132040 = (_anf132035 && _anf132039);
+    if (_anf132040) {
+        uint32_t _anf132046 = (uint32_t)(x - 55u);
+        return _anf132046;
     } else {
     }
-    bool _anf121975 = (x >= 97u);
-    bool _anf121979 = (x <= 102u);
-    bool _anf121980 = (_anf121975 && _anf121979);
-    if (_anf121980) {
-        uint32_t _anf121986 = (uint32_t)(x - 87u);
-        return _anf121986;
+    bool _anf132055 = (x >= 97u);
+    bool _anf132059 = (x <= 102u);
+    bool _anf132060 = (_anf132055 && _anf132059);
+    if (_anf132060) {
+        uint32_t _anf132066 = (uint32_t)(x - 87u);
+        return _anf132066;
     } else {
     }
     return 16u;
@@ -23671,195 +26733,195 @@ uint32_t lsp_hex4(const DynBuf_uint8_t* restrict b, uint32_t i) {
     uint32_t v = 0u;
     uint32_t k = 0u;
     while (true) {
-        bool _anf122027 = (k < 4u);
-        if (_anf122027) {
+        bool _anf132107 = (k < 4u);
+        if (_anf132107) {
         } else {
             break;
         }
-        uint32_t _anf122040 = (uint32_t)(i + k);
-        uint8_t _anf122041 = lsp_at(b, _anf122040);
-        uint32_t h = lsp_hexval(_anf122041);
-        bool _anf122048 = (h >= 16u);
-        if (_anf122048) {
-            uint32_t _anf122052 = none_id();
+        uint32_t _anf132120 = (uint32_t)(i + k);
+        uint8_t _anf132121 = lsp_at(b, _anf132120);
+        uint32_t h = lsp_hexval(_anf132121);
+        bool _anf132128 = (h >= 16u);
+        if (_anf132128) {
+            uint32_t _anf132132 = none_id();
             (void)v;
-            return _anf122052;
+            return _anf132132;
         } else {
         }
-        uint32_t _anf122062 = (uint32_t)(v << 4u);
-        uint32_t _anf122064 = (uint32_t)(_anf122062 | h);
-        v = _anf122064;
-        uint32_t _anf122071 = (uint32_t)(k + 1u);
-        k = _anf122071;
+        uint32_t _anf132142 = (uint32_t)(v << 4u);
+        uint32_t _anf132144 = (uint32_t)(_anf132142 | h);
+        v = _anf132144;
+        uint32_t _anf132151 = (uint32_t)(k + 1u);
+        k = _anf132151;
     }
     return v;
 }
 
 void lsp_push_utf8(DynBuf_uint8_t* restrict out, uint32_t cp) {
-    bool _anf122101 = (cp < 128u);
-    if (_anf122101) {
-        uint8_t _anf122107 = (uint8_t)(cp);
-        DynBuf_uint8_t_push(out, _anf122107);
+    bool _anf132181 = (cp < 128u);
+    if (_anf132181) {
+        uint8_t _anf132187 = (uint8_t)(cp);
+        DynBuf_uint8_t_push(out, _anf132187);
         return;
     } else {
     }
-    bool _anf122117 = (cp < 2048u);
-    if (_anf122117) {
-        uint32_t _anf122127 = (uint32_t)(cp >> 6u);
-        uint32_t _anf122128 = (uint32_t)(192u | _anf122127);
-        uint8_t _anf122129 = (uint8_t)(_anf122128);
-        DynBuf_uint8_t_push(out, _anf122129);
-        uint32_t _anf122139 = (uint32_t)(cp & 63u);
-        uint32_t _anf122140 = (uint32_t)(128u | _anf122139);
-        uint8_t _anf122141 = (uint8_t)(_anf122140);
-        DynBuf_uint8_t_push(out, _anf122141);
+    bool _anf132197 = (cp < 2048u);
+    if (_anf132197) {
+        uint32_t _anf132207 = (uint32_t)(cp >> 6u);
+        uint32_t _anf132208 = (uint32_t)(192u | _anf132207);
+        uint8_t _anf132209 = (uint8_t)(_anf132208);
+        DynBuf_uint8_t_push(out, _anf132209);
+        uint32_t _anf132219 = (uint32_t)(cp & 63u);
+        uint32_t _anf132220 = (uint32_t)(128u | _anf132219);
+        uint8_t _anf132221 = (uint8_t)(_anf132220);
+        DynBuf_uint8_t_push(out, _anf132221);
         return;
     } else {
     }
-    bool _anf122151 = (cp < 65536u);
-    if (_anf122151) {
-        uint32_t _anf122161 = (uint32_t)(cp >> 12u);
-        uint32_t _anf122162 = (uint32_t)(224u | _anf122161);
-        uint8_t _anf122163 = (uint8_t)(_anf122162);
-        DynBuf_uint8_t_push(out, _anf122163);
-        uint32_t _anf122174 = (uint32_t)(cp >> 6u);
-        uint32_t _anf122176 = (uint32_t)(_anf122174 & 63u);
-        uint32_t _anf122177 = (uint32_t)(128u | _anf122176);
-        uint8_t _anf122178 = (uint8_t)(_anf122177);
-        DynBuf_uint8_t_push(out, _anf122178);
-        uint32_t _anf122188 = (uint32_t)(cp & 63u);
-        uint32_t _anf122189 = (uint32_t)(128u | _anf122188);
-        uint8_t _anf122190 = (uint8_t)(_anf122189);
-        DynBuf_uint8_t_push(out, _anf122190);
+    bool _anf132231 = (cp < 65536u);
+    if (_anf132231) {
+        uint32_t _anf132241 = (uint32_t)(cp >> 12u);
+        uint32_t _anf132242 = (uint32_t)(224u | _anf132241);
+        uint8_t _anf132243 = (uint8_t)(_anf132242);
+        DynBuf_uint8_t_push(out, _anf132243);
+        uint32_t _anf132254 = (uint32_t)(cp >> 6u);
+        uint32_t _anf132256 = (uint32_t)(_anf132254 & 63u);
+        uint32_t _anf132257 = (uint32_t)(128u | _anf132256);
+        uint8_t _anf132258 = (uint8_t)(_anf132257);
+        DynBuf_uint8_t_push(out, _anf132258);
+        uint32_t _anf132268 = (uint32_t)(cp & 63u);
+        uint32_t _anf132269 = (uint32_t)(128u | _anf132268);
+        uint8_t _anf132270 = (uint8_t)(_anf132269);
+        DynBuf_uint8_t_push(out, _anf132270);
         return;
     } else {
     }
-    uint32_t _anf122205 = (uint32_t)(cp >> 18u);
-    uint32_t _anf122207 = (uint32_t)(_anf122205 & 7u);
-    uint32_t _anf122208 = (uint32_t)(240u | _anf122207);
-    uint8_t _anf122209 = (uint8_t)(_anf122208);
-    DynBuf_uint8_t_push(out, _anf122209);
-    uint32_t _anf122220 = (uint32_t)(cp >> 12u);
-    uint32_t _anf122222 = (uint32_t)(_anf122220 & 63u);
-    uint32_t _anf122223 = (uint32_t)(128u | _anf122222);
-    uint8_t _anf122224 = (uint8_t)(_anf122223);
-    DynBuf_uint8_t_push(out, _anf122224);
-    uint32_t _anf122235 = (uint32_t)(cp >> 6u);
-    uint32_t _anf122237 = (uint32_t)(_anf122235 & 63u);
-    uint32_t _anf122238 = (uint32_t)(128u | _anf122237);
-    uint8_t _anf122239 = (uint8_t)(_anf122238);
-    DynBuf_uint8_t_push(out, _anf122239);
-    uint32_t _anf122249 = (uint32_t)(cp & 63u);
-    uint32_t _anf122250 = (uint32_t)(128u | _anf122249);
-    uint8_t _anf122251 = (uint8_t)(_anf122250);
-    DynBuf_uint8_t_push(out, _anf122251);
+    uint32_t _anf132285 = (uint32_t)(cp >> 18u);
+    uint32_t _anf132287 = (uint32_t)(_anf132285 & 7u);
+    uint32_t _anf132288 = (uint32_t)(240u | _anf132287);
+    uint8_t _anf132289 = (uint8_t)(_anf132288);
+    DynBuf_uint8_t_push(out, _anf132289);
+    uint32_t _anf132300 = (uint32_t)(cp >> 12u);
+    uint32_t _anf132302 = (uint32_t)(_anf132300 & 63u);
+    uint32_t _anf132303 = (uint32_t)(128u | _anf132302);
+    uint8_t _anf132304 = (uint8_t)(_anf132303);
+    DynBuf_uint8_t_push(out, _anf132304);
+    uint32_t _anf132315 = (uint32_t)(cp >> 6u);
+    uint32_t _anf132317 = (uint32_t)(_anf132315 & 63u);
+    uint32_t _anf132318 = (uint32_t)(128u | _anf132317);
+    uint8_t _anf132319 = (uint8_t)(_anf132318);
+    DynBuf_uint8_t_push(out, _anf132319);
+    uint32_t _anf132329 = (uint32_t)(cp & 63u);
+    uint32_t _anf132330 = (uint32_t)(128u | _anf132329);
+    uint8_t _anf132331 = (uint8_t)(_anf132330);
+    DynBuf_uint8_t_push(out, _anf132331);
 }
 
 bool lsp_str_to(const DynBuf_uint8_t* restrict b, uint32_t i0, DynBuf_uint8_t* restrict out) {
-    uint8_t _anf122286 = lsp_at(b, i0);
-    bool _anf122288 = (_anf122286 != (uint8_t)34u);
-    if (_anf122288) {
+    uint8_t _anf132366 = lsp_at(b, i0);
+    bool _anf132368 = (_anf132366 != (uint8_t)34u);
+    if (_anf132368) {
         (void)out;
         return false;
     } else {
     }
     uint32_t n = (b)->len;
-    uint32_t _anf122309 = (uint32_t)(i0 + 1u);
-    uint32_t i = _anf122309;
+    uint32_t _anf132389 = (uint32_t)(i0 + 1u);
+    uint32_t i = _anf132389;
     while (true) {
-        bool _anf122315 = (i < n);
-        if (_anf122315) {
+        bool _anf132395 = (i < n);
+        if (_anf132395) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(b, i);
-        bool _anf122329 = (ch == (uint8_t)34u);
-        if (_anf122329) {
+        bool _anf132409 = (ch == (uint8_t)34u);
+        if (_anf132409) {
             (void)out;
             return true;
         } else {
         }
-        bool _anf122340 = (ch != (uint8_t)92u);
-        if (_anf122340) {
+        bool _anf132420 = (ch != (uint8_t)92u);
+        if (_anf132420) {
             DynBuf_uint8_t_push(out, ch);
-            uint32_t _anf122351 = (uint32_t)(i + 1u);
-            i = _anf122351;
+            uint32_t _anf132431 = (uint32_t)(i + 1u);
+            i = _anf132431;
             continue;
         } else {
         }
-        uint32_t _anf122368 = (uint32_t)(i + 1u);
-        uint8_t e = lsp_at(b, _anf122368);
-        uint32_t _anf122376 = (uint32_t)(i + 2u);
-        i = _anf122376;
-        bool _anf122382 = (e == (uint8_t)110u);
-        if (_anf122382) {
+        uint32_t _anf132448 = (uint32_t)(i + 1u);
+        uint8_t e = lsp_at(b, _anf132448);
+        uint32_t _anf132456 = (uint32_t)(i + 2u);
+        i = _anf132456;
+        bool _anf132462 = (e == (uint8_t)110u);
+        if (_anf132462) {
             DynBuf_uint8_t_push(out, (uint8_t)10u);
             continue;
         } else {
         }
-        bool _anf122396 = (e == (uint8_t)116u);
-        if (_anf122396) {
+        bool _anf132476 = (e == (uint8_t)116u);
+        if (_anf132476) {
             DynBuf_uint8_t_push(out, (uint8_t)9u);
             continue;
         } else {
         }
-        bool _anf122410 = (e == (uint8_t)114u);
-        if (_anf122410) {
+        bool _anf132490 = (e == (uint8_t)114u);
+        if (_anf132490) {
             DynBuf_uint8_t_push(out, (uint8_t)13u);
             continue;
         } else {
         }
-        bool _anf122424 = (e == (uint8_t)98u);
-        if (_anf122424) {
-            uint8_t _anf122430 = (uint8_t)(8u);
-            DynBuf_uint8_t_push(out, _anf122430);
+        bool _anf132504 = (e == (uint8_t)98u);
+        if (_anf132504) {
+            uint8_t _anf132510 = (uint8_t)(8u);
+            DynBuf_uint8_t_push(out, _anf132510);
             continue;
         } else {
         }
-        bool _anf122440 = (e == (uint8_t)102u);
-        if (_anf122440) {
-            uint8_t _anf122446 = (uint8_t)(12u);
-            DynBuf_uint8_t_push(out, _anf122446);
+        bool _anf132520 = (e == (uint8_t)102u);
+        if (_anf132520) {
+            uint8_t _anf132526 = (uint8_t)(12u);
+            DynBuf_uint8_t_push(out, _anf132526);
             continue;
         } else {
         }
-        bool _anf122456 = (e == (uint8_t)117u);
-        if (_anf122456) {
-            uint32_t _anf122466 = lsp_hex4(b, i);
-            uint32_t cp = _anf122466;
-            uint32_t _anf122472 = none_id();
-            bool _anf122473 = (cp == _anf122472);
-            if (_anf122473) {
+        bool _anf132536 = (e == (uint8_t)117u);
+        if (_anf132536) {
+            uint32_t _anf132546 = lsp_hex4(b, i);
+            uint32_t cp = _anf132546;
+            uint32_t _anf132552 = none_id();
+            bool _anf132553 = (cp == _anf132552);
+            if (_anf132553) {
                 return false;
             } else {
             }
-            uint32_t _anf122485 = (uint32_t)(i + 4u);
-            i = _anf122485;
-            bool _anf122492 = (cp >= 55296u);
-            bool _anf122496 = (cp < 56320u);
-            bool _anf122497 = (_anf122492 && _anf122496);
-            if (_anf122497) {
-                uint8_t _anf122507 = lsp_at(b, i);
-                bool _anf122509 = (_anf122507 == (uint8_t)92u);
-                uint32_t _anf122518 = (uint32_t)(i + 1u);
-                uint8_t _anf122519 = lsp_at(b, _anf122518);
-                bool _anf122521 = (_anf122519 == (uint8_t)117u);
-                bool _anf122522 = (_anf122509 && _anf122521);
-                if (_anf122522) {
-                    uint32_t _anf122535 = (uint32_t)(i + 2u);
-                    uint32_t lo = lsp_hex4(b, _anf122535);
-                    bool _anf122543 = (lo >= 56320u);
-                    bool _anf122547 = (lo < 57344u);
-                    bool _anf122548 = (_anf122543 && _anf122547);
-                    if (_anf122548) {
-                        uint32_t _anf122559 = (uint32_t)(cp - 55296u);
-                        uint32_t _anf122561 = (uint32_t)(_anf122559 << 10u);
-                        uint32_t _anf122565 = (uint32_t)(lo - 56320u);
-                        uint32_t _anf122566 = (uint32_t)(_anf122561 + _anf122565);
-                        uint32_t _anf122567 = (uint32_t)(65536u + _anf122566);
-                        cp = _anf122567;
-                        uint32_t _anf122574 = (uint32_t)(i + 6u);
-                        i = _anf122574;
+            uint32_t _anf132565 = (uint32_t)(i + 4u);
+            i = _anf132565;
+            bool _anf132572 = (cp >= 55296u);
+            bool _anf132576 = (cp < 56320u);
+            bool _anf132577 = (_anf132572 && _anf132576);
+            if (_anf132577) {
+                uint8_t _anf132587 = lsp_at(b, i);
+                bool _anf132589 = (_anf132587 == (uint8_t)92u);
+                uint32_t _anf132598 = (uint32_t)(i + 1u);
+                uint8_t _anf132599 = lsp_at(b, _anf132598);
+                bool _anf132601 = (_anf132599 == (uint8_t)117u);
+                bool _anf132602 = (_anf132589 && _anf132601);
+                if (_anf132602) {
+                    uint32_t _anf132615 = (uint32_t)(i + 2u);
+                    uint32_t lo = lsp_hex4(b, _anf132615);
+                    bool _anf132623 = (lo >= 56320u);
+                    bool _anf132627 = (lo < 57344u);
+                    bool _anf132628 = (_anf132623 && _anf132627);
+                    if (_anf132628) {
+                        uint32_t _anf132639 = (uint32_t)(cp - 55296u);
+                        uint32_t _anf132641 = (uint32_t)(_anf132639 << 10u);
+                        uint32_t _anf132645 = (uint32_t)(lo - 56320u);
+                        uint32_t _anf132646 = (uint32_t)(_anf132641 + _anf132645);
+                        uint32_t _anf132647 = (uint32_t)(65536u + _anf132646);
+                        cp = _anf132647;
+                        uint32_t _anf132654 = (uint32_t)(i + 6u);
+                        i = _anf132654;
                     } else {
                     }
                 } else {
@@ -23877,94 +26939,94 @@ bool lsp_str_to(const DynBuf_uint8_t* restrict b, uint32_t i0, DynBuf_uint8_t* r
 
 void lsp_push_raw(const DynBuf_uint8_t* restrict b, uint32_t i, DynBuf_uint8_t* restrict out) {
     uint32_t e = lsp_skip(b, i);
-    uint32_t _anf122641 = none_id();
-    bool _anf122642 = (e == _anf122641);
-    if (_anf122642) {
+    uint32_t _anf132721 = none_id();
+    bool _anf132722 = (e == _anf132721);
+    if (_anf132722) {
         buf_push_str(out, (KnStr){(const uint8_t*)"null", 4u});
         return;
     } else {
     }
     uint32_t k = i;
     while (true) {
-        bool _anf122663 = (k < e);
-        if (_anf122663) {
+        bool _anf132743 = (k < e);
+        if (_anf132743) {
         } else {
             break;
         }
-        uint8_t _anf122669 = DynBuf_uint8_t_get(b, k);
-        DynBuf_uint8_t_push(out, _anf122669);
-        uint32_t _anf122676 = (uint32_t)(k + 1u);
-        k = _anf122676;
+        uint8_t _anf132749 = DynBuf_uint8_t_get(b, k);
+        DynBuf_uint8_t_push(out, _anf132749);
+        uint32_t _anf132756 = (uint32_t)(k + 1u);
+        k = _anf132756;
     }
 }
 
 uint32_t lsp_header_len(const DynBuf_uint8_t* restrict line) {
     KnStr want = (KnStr){(const uint8_t*)"content-length:", 15u};
     uint32_t n = (want).len;
-    uint32_t _anf122713 = (line)->len;
-    bool _anf122715 = (_anf122713 < n);
-    if (_anf122715) {
-        uint32_t _anf122719 = none_id();
-        return _anf122719;
+    uint32_t _anf132793 = (line)->len;
+    bool _anf132795 = (_anf132793 < n);
+    if (_anf132795) {
+        uint32_t _anf132799 = none_id();
+        return _anf132799;
     } else {
     }
     uint32_t k = 0u;
     while (true) {
-        bool _anf122732 = (k < n);
-        if (_anf122732) {
+        bool _anf132812 = (k < n);
+        if (_anf132812) {
         } else {
             break;
         }
-        uint8_t _anf122739 = DynBuf_uint8_t_get(line, k);
-        uint8_t ch = _anf122739;
-        bool _anf122746 = (ch >= (uint8_t)65u);
-        bool _anf122750 = (ch <= (uint8_t)90u);
-        bool _anf122751 = (_anf122746 && _anf122750);
-        if (_anf122751) {
-            uint8_t _anf122758 = (uint8_t)((uint32_t)(ch) + (uint32_t)((uint8_t)32u));
-            ch = _anf122758;
+        uint8_t _anf132819 = DynBuf_uint8_t_get(line, k);
+        uint8_t ch = _anf132819;
+        bool _anf132826 = (ch >= (uint8_t)65u);
+        bool _anf132830 = (ch <= (uint8_t)90u);
+        bool _anf132831 = (_anf132826 && _anf132830);
+        if (_anf132831) {
+            uint8_t _anf132838 = (uint8_t)((uint32_t)(ch) + (uint32_t)((uint8_t)32u));
+            ch = _anf132838;
         } else {
         }
-        uint8_t _anf122768 = (uint8_t)((k) < (want).len ? (want).data[k] : 0u);
-        bool _anf122769 = (ch != _anf122768);
-        if (_anf122769) {
-            uint32_t _anf122773 = none_id();
-            return _anf122773;
+        uint8_t _anf132848 = (uint8_t)((k) < (want).len ? (want).data[k] : 0u);
+        bool _anf132849 = (ch != _anf132848);
+        if (_anf132849) {
+            uint32_t _anf132853 = none_id();
+            return _anf132853;
         } else {
         }
-        uint32_t _anf122782 = (uint32_t)(k + 1u);
-        k = _anf122782;
+        uint32_t _anf132862 = (uint32_t)(k + 1u);
+        k = _anf132862;
     }
-    uint32_t _anf122795 = lsp_ws(line, n);
-    uint32_t _anf122796 = lsp_u32(line, _anf122795);
-    return _anf122796;
+    uint32_t _anf132875 = lsp_ws(line, n);
+    uint32_t _anf132876 = lsp_u32(line, _anf132875);
+    return _anf132876;
 }
 
 uint32_t lsp_read_msg(DynBuf_uint8_t* restrict body) {
     uint32_t st = 0u;
-    uint32_t _anf122823 = none_id();
-    uint32_t len = _anf122823;
+    uint32_t _anf132903 = none_id();
+    uint32_t len = _anf132903;
     bool eof = false;
     DynBuf_uint8_t line = DynBuf_uint8_t_new(64u);
     while (true) {
         (&line)->len = 0u;
         while (true) {
             uint32_t ch = kn_read_byte(stdin);
-            bool _anf122857 = (ch == 256u);
-            if (_anf122857) {
+            bool _anf132937 = (ch == 256u);
+            if (_anf132937) {
                 eof = true;
                 break;
             } else {
             }
-            bool _anf122871 = (ch == 10u);
-            if (_anf122871) {
+            bool _anf132951 = (ch == 10u);
+            if (_anf132951) {
                 break;
             } else {
             }
-            bool _anf122881 = (ch != 13u);
-            if (_anf122881) {
-                uint8_t _anf122887 = (uint8_t)(ch);
-                DynBuf_uint8_t_push(&line, _anf122887);
+            bool _anf132961 = (ch != 13u);
+            if (_anf132961) {
+                uint8_t _anf132967 = (uint8_t)(ch);
+                DynBuf_uint8_t_push(&line, _anf132967);
             } else {
             }
         }
@@ -23973,52 +27035,52 @@ uint32_t lsp_read_msg(DynBuf_uint8_t* restrict body) {
             break;
         } else {
         }
-        uint32_t _anf122907 = (&line)->len;
-        bool _anf122909 = (_anf122907 == 0u);
-        if (_anf122909) {
+        uint32_t _anf132987 = (&line)->len;
+        bool _anf132989 = (_anf132987 == 0u);
+        if (_anf132989) {
             break;
         } else {
         }
         uint32_t hl = lsp_header_len(&line);
-        uint32_t _anf122929 = none_id();
-        bool _anf122930 = (hl != _anf122929);
-        if (_anf122930) {
+        uint32_t _anf133009 = none_id();
+        bool _anf133010 = (hl != _anf133009);
+        if (_anf133010) {
             len = hl;
         } else {
         }
     }
     free(line.data);
-    bool _anf122946 = (st != 0u);
-    if (_anf122946) {
+    bool _anf133026 = (st != 0u);
+    if (_anf133026) {
         (void)body;
         return st;
     } else {
     }
-    uint32_t _anf122957 = none_id();
-    bool _anf122958 = (len == _anf122957);
-    if (_anf122958) {
+    uint32_t _anf133037 = none_id();
+    bool _anf133038 = (len == _anf133037);
+    if (_anf133038) {
         (void)body;
         return 2u;
     } else {
     }
     uint32_t k = 0u;
     while (true) {
-        bool _anf122974 = (k < len);
-        if (_anf122974) {
+        bool _anf133054 = (k < len);
+        if (_anf133054) {
         } else {
             break;
         }
         uint32_t cb = kn_read_byte(stdin);
-        bool _anf122986 = (cb == 256u);
-        if (_anf122986) {
+        bool _anf133066 = (cb == 256u);
+        if (_anf133066) {
             (void)body;
             return 1u;
         } else {
         }
-        uint8_t _anf122997 = (uint8_t)(cb);
-        DynBuf_uint8_t_push(body, _anf122997);
-        uint32_t _anf123004 = (uint32_t)(k + 1u);
-        k = _anf123004;
+        uint8_t _anf133077 = (uint8_t)(cb);
+        DynBuf_uint8_t_push(body, _anf133077);
+        uint32_t _anf133084 = (uint32_t)(k + 1u);
+        k = _anf133084;
     }
     return 0u;
 }
@@ -24026,8 +27088,8 @@ uint32_t lsp_read_msg(DynBuf_uint8_t* restrict body) {
 void lsp_send(const DynBuf_uint8_t* restrict msg) {
     DynBuf_uint8_t h = DynBuf_uint8_t_new(32u);
     buf_push_str(&h, (KnStr){(const uint8_t*)"Content-Length: ", 16u});
-    uint32_t _anf123047 = (msg)->len;
-    buf_push_u32(&h, _anf123047);
+    uint32_t _anf133127 = (msg)->len;
+    buf_push_u32(&h, _anf133127);
     buf_push_str(&h, (KnStr){(const uint8_t*)"\r\n\r\n", 4u});
     kn_write_buf(stdout, &h);
     kn_write_buf(stdout, msg);
@@ -24037,73 +27099,73 @@ void lsp_send(const DynBuf_uint8_t* restrict msg) {
 
 bool lsp_has_prefix(const DynBuf_uint8_t* restrict b, KnStr s) {
     uint32_t n = (s).len;
-    uint32_t _anf123098 = (b)->len;
-    bool _anf123100 = (_anf123098 < n);
-    if (_anf123100) {
+    uint32_t _anf133178 = (b)->len;
+    bool _anf133180 = (_anf133178 < n);
+    if (_anf133180) {
         return false;
     } else {
     }
     uint32_t k = 0u;
     while (true) {
-        bool _anf123116 = (k < n);
-        if (_anf123116) {
+        bool _anf133196 = (k < n);
+        if (_anf133196) {
         } else {
             break;
         }
-        uint8_t _anf123122 = DynBuf_uint8_t_get(b, k);
-        uint8_t _anf123126 = (uint8_t)((k) < (s).len ? (s).data[k] : 0u);
-        bool _anf123127 = (_anf123122 != _anf123126);
-        if (_anf123127) {
+        uint8_t _anf133202 = DynBuf_uint8_t_get(b, k);
+        uint8_t _anf133206 = (uint8_t)((k) < (s).len ? (s).data[k] : 0u);
+        bool _anf133207 = (_anf133202 != _anf133206);
+        if (_anf133207) {
             return false;
         } else {
         }
-        uint32_t _anf123139 = (uint32_t)(k + 1u);
-        k = _anf123139;
+        uint32_t _anf133219 = (uint32_t)(k + 1u);
+        k = _anf133219;
     }
     return true;
 }
 
 void lsp_uri_to_path(const DynBuf_uint8_t* restrict uri, DynBuf_uint8_t* restrict out) {
     uint32_t i = 0u;
-    bool _anf123178 = lsp_has_prefix(uri, (KnStr){(const uint8_t*)"file://", 7u});
-    if (_anf123178) {
+    bool _anf133258 = lsp_has_prefix(uri, (KnStr){(const uint8_t*)"file://", 7u});
+    if (_anf133258) {
         i = 7u;
     } else {
     }
     uint32_t n = (uri)->len;
     while (true) {
-        bool _anf123198 = (i < n);
-        if (_anf123198) {
+        bool _anf133278 = (i < n);
+        if (_anf133278) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(uri, i);
-        bool _anf123212 = (ch == (uint8_t)37u);
-        if (_anf123212) {
-            uint32_t _anf123226 = (uint32_t)(i + 1u);
-            uint8_t _anf123227 = lsp_at(uri, _anf123226);
-            uint32_t hi = lsp_hexval(_anf123227);
-            uint32_t _anf123242 = (uint32_t)(i + 2u);
-            uint8_t _anf123243 = lsp_at(uri, _anf123242);
-            uint32_t lo = lsp_hexval(_anf123243);
-            bool _anf123251 = (hi < 16u);
-            bool _anf123255 = (lo < 16u);
-            bool _anf123256 = (_anf123251 && _anf123255);
-            if (_anf123256) {
-                uint32_t _anf123265 = (uint32_t)(hi << 4u);
-                uint32_t _anf123267 = (uint32_t)(_anf123265 | lo);
-                uint8_t _anf123268 = (uint8_t)(_anf123267);
-                DynBuf_uint8_t_push(out, _anf123268);
-                uint32_t _anf123275 = (uint32_t)(i + 3u);
-                i = _anf123275;
+        bool _anf133292 = (ch == (uint8_t)37u);
+        if (_anf133292) {
+            uint32_t _anf133306 = (uint32_t)(i + 1u);
+            uint8_t _anf133307 = lsp_at(uri, _anf133306);
+            uint32_t hi = lsp_hexval(_anf133307);
+            uint32_t _anf133322 = (uint32_t)(i + 2u);
+            uint8_t _anf133323 = lsp_at(uri, _anf133322);
+            uint32_t lo = lsp_hexval(_anf133323);
+            bool _anf133331 = (hi < 16u);
+            bool _anf133335 = (lo < 16u);
+            bool _anf133336 = (_anf133331 && _anf133335);
+            if (_anf133336) {
+                uint32_t _anf133345 = (uint32_t)(hi << 4u);
+                uint32_t _anf133347 = (uint32_t)(_anf133345 | lo);
+                uint8_t _anf133348 = (uint8_t)(_anf133347);
+                DynBuf_uint8_t_push(out, _anf133348);
+                uint32_t _anf133355 = (uint32_t)(i + 3u);
+                i = _anf133355;
                 continue;
             } else {
             }
         } else {
         }
         DynBuf_uint8_t_push(out, ch);
-        uint32_t _anf123292 = (uint32_t)(i + 1u);
-        i = _anf123292;
+        uint32_t _anf133372 = (uint32_t)(i + 1u);
+        i = _anf133372;
     }
 }
 
@@ -24112,71 +27174,71 @@ void lsp_path_to_uri(const DynBuf_uint8_t* restrict path, DynBuf_uint8_t* restri
     KnStr hex = (KnStr){(const uint8_t*)"0123456789ABCDEF", 16u};
     uint32_t i = 0u;
     while (true) {
-        uint32_t _anf123339 = (path)->len;
-        bool _anf123340 = (i < _anf123339);
-        if (_anf123340) {
+        uint32_t _anf133419 = (path)->len;
+        bool _anf133420 = (i < _anf133419);
+        if (_anf133420) {
         } else {
             break;
         }
         uint8_t ch = DynBuf_uint8_t_get(path, i);
-        bool _anf123360 = (ch >= (uint8_t)97u);
-        bool _anf123364 = (ch <= (uint8_t)122u);
-        bool _anf123365 = (_anf123360 && _anf123364);
-        bool _anf123370 = (ch >= (uint8_t)65u);
-        bool _anf123374 = (ch <= (uint8_t)90u);
-        bool _anf123375 = (_anf123370 && _anf123374);
-        bool _anf123376 = (_anf123365 || _anf123375);
-        bool _anf123381 = (ch >= (uint8_t)48u);
-        bool _anf123385 = (ch <= (uint8_t)57u);
-        bool _anf123386 = (_anf123381 && _anf123385);
-        bool alnum = (_anf123376 || _anf123386);
-        bool _anf123398 = (ch == (uint8_t)45u);
-        bool _anf123402 = (ch == (uint8_t)46u);
-        bool _anf123403 = (_anf123398 || _anf123402);
-        bool _anf123409 = (ch == (uint8_t)95u);
-        bool _anf123413 = (ch == (uint8_t)126u);
-        bool _anf123414 = (_anf123409 || _anf123413);
-        bool _anf123418 = (ch == (uint8_t)47u);
-        bool _anf123419 = (_anf123414 || _anf123418);
-        bool mark = (_anf123403 || _anf123419);
-        bool _anf123426 = (alnum || mark);
-        if (_anf123426) {
+        bool _anf133440 = (ch >= (uint8_t)97u);
+        bool _anf133444 = (ch <= (uint8_t)122u);
+        bool _anf133445 = (_anf133440 && _anf133444);
+        bool _anf133450 = (ch >= (uint8_t)65u);
+        bool _anf133454 = (ch <= (uint8_t)90u);
+        bool _anf133455 = (_anf133450 && _anf133454);
+        bool _anf133456 = (_anf133445 || _anf133455);
+        bool _anf133461 = (ch >= (uint8_t)48u);
+        bool _anf133465 = (ch <= (uint8_t)57u);
+        bool _anf133466 = (_anf133461 && _anf133465);
+        bool alnum = (_anf133456 || _anf133466);
+        bool _anf133478 = (ch == (uint8_t)45u);
+        bool _anf133482 = (ch == (uint8_t)46u);
+        bool _anf133483 = (_anf133478 || _anf133482);
+        bool _anf133489 = (ch == (uint8_t)95u);
+        bool _anf133493 = (ch == (uint8_t)126u);
+        bool _anf133494 = (_anf133489 || _anf133493);
+        bool _anf133498 = (ch == (uint8_t)47u);
+        bool _anf133499 = (_anf133494 || _anf133498);
+        bool mark = (_anf133483 || _anf133499);
+        bool _anf133506 = (alnum || mark);
+        if (_anf133506) {
             DynBuf_uint8_t_push(out, ch);
         } else {
             uint32_t x = (uint32_t)(ch);
             DynBuf_uint8_t_push(out, (uint8_t)37u);
-            uint32_t _anf123453 = (uint32_t)(x >> 4u);
-            uint8_t _anf123454 = (uint8_t)((_anf123453) < (hex).len ? (hex).data[_anf123453] : 0u);
-            DynBuf_uint8_t_push(out, _anf123454);
-            uint32_t _anf123463 = (uint32_t)(x & 15u);
-            uint8_t _anf123464 = (uint8_t)((_anf123463) < (hex).len ? (hex).data[_anf123463] : 0u);
-            DynBuf_uint8_t_push(out, _anf123464);
+            uint32_t _anf133533 = (uint32_t)(x >> 4u);
+            uint8_t _anf133534 = (uint8_t)((_anf133533) < (hex).len ? (hex).data[_anf133533] : 0u);
+            DynBuf_uint8_t_push(out, _anf133534);
+            uint32_t _anf133543 = (uint32_t)(x & 15u);
+            uint8_t _anf133544 = (uint8_t)((_anf133543) < (hex).len ? (hex).data[_anf133543] : 0u);
+            DynBuf_uint8_t_push(out, _anf133544);
         }
-        uint32_t _anf123473 = (uint32_t)(i + 1u);
-        i = _anf123473;
+        uint32_t _anf133553 = (uint32_t)(i + 1u);
+        i = _anf133553;
     }
 }
 
 uint32_t lsp_line_off(const DynBuf_uint8_t* restrict t, uint32_t ln) {
-    uint32_t _anf123504 = (uint32_t)(ln + 1u);
-    uint32_t _anf123505 = src_line_start(t, _anf123504);
-    return _anf123505;
+    uint32_t _anf133584 = (uint32_t)(ln + 1u);
+    uint32_t _anf133585 = src_line_start(t, _anf133584);
+    return _anf133585;
 }
 
 uint32_t lsp_utf8_len(uint8_t ch) {
     uint32_t x = (uint32_t)(ch);
-    bool _anf123533 = (x < 224u);
-    if (_anf123533) {
-        bool _anf123539 = (x < 192u);
-        if (_anf123539) {
+    bool _anf133613 = (x < 224u);
+    if (_anf133613) {
+        bool _anf133619 = (x < 192u);
+        if (_anf133619) {
             return 1u;
         } else {
         }
         return 2u;
     } else {
     }
-    bool _anf123555 = (x < 240u);
-    if (_anf123555) {
+    bool _anf133635 = (x < 240u);
+    if (_anf133635) {
         return 3u;
     } else {
     }
@@ -24184,13 +27246,13 @@ uint32_t lsp_utf8_len(uint8_t ch) {
 }
 
 uint32_t lsp_dec(uint32_t x) {
-    bool _anf123583 = (x == 0u);
-    if (_anf123583) {
+    bool _anf133663 = (x == 0u);
+    if (_anf133663) {
         return 0u;
     } else {
     }
-    uint32_t _anf123594 = (uint32_t)(x - 1u);
-    return _anf123594;
+    uint32_t _anf133674 = (uint32_t)(x - 1u);
+    return _anf133674;
 }
 
 uint32_t lsp_col_out(const DynBuf_uint8_t* restrict t, uint32_t ln, uint32_t bc, bool utf8) {
@@ -24205,37 +27267,37 @@ uint32_t lsp_col_out(const DynBuf_uint8_t* restrict t, uint32_t ln, uint32_t bc,
     uint32_t i = s;
     uint32_t u = 0u;
     while (true) {
-        bool _anf123666 = (i < stop);
-        if (_anf123666) {
+        bool _anf133746 = (i < stop);
+        if (_anf133746) {
         } else {
             break;
         }
         uint8_t ch = lsp_at(t, i);
-        bool _anf123683 = (ch == (uint8_t)10u);
-        uint32_t _anf123688 = (t)->len;
-        bool _anf123689 = (i >= _anf123688);
-        bool _anf123690 = (_anf123683 || _anf123689);
-        if (_anf123690) {
+        bool _anf133763 = (ch == (uint8_t)10u);
+        uint32_t _anf133768 = (t)->len;
+        bool _anf133769 = (i >= _anf133768);
+        bool _anf133770 = (_anf133763 || _anf133769);
+        if (_anf133770) {
             break;
         } else {
         }
         uint32_t wd = lsp_utf8_len(ch);
-        bool _anf123708 = (wd == 4u);
-        if (_anf123708) {
-            uint32_t _anf123715 = (uint32_t)(u + 2u);
-            u = _anf123715;
+        bool _anf133788 = (wd == 4u);
+        if (_anf133788) {
+            uint32_t _anf133795 = (uint32_t)(u + 2u);
+            u = _anf133795;
         } else {
-            uint32_t _anf123724 = (uint32_t)(u + 1u);
-            u = _anf123724;
+            uint32_t _anf133804 = (uint32_t)(u + 1u);
+            u = _anf133804;
         }
-        uint32_t _anf123733 = (uint32_t)(i + wd);
-        i = _anf123733;
+        uint32_t _anf133813 = (uint32_t)(i + wd);
+        i = _anf133813;
     }
-    bool _anf123740 = (i < stop);
-    if (_anf123740) {
-        uint32_t _anf123749 = (uint32_t)(stop - i);
-        uint32_t _anf123750 = (uint32_t)(u + _anf123749);
-        u = _anf123750;
+    bool _anf133820 = (i < stop);
+    if (_anf133820) {
+        uint32_t _anf133829 = (uint32_t)(stop - i);
+        uint32_t _anf133830 = (uint32_t)(u + _anf133829);
+        u = _anf133830;
     } else {
     }
     return u;
@@ -24252,34 +27314,34 @@ uint32_t lsp_col_in(const DynBuf_uint8_t* restrict t, uint32_t ln, uint32_t uc, 
     uint32_t i = s;
     uint32_t u = 0u;
     while (true) {
-        bool _anf123818 = (u < uc);
-        if (_anf123818) {
+        bool _anf133898 = (u < uc);
+        if (_anf133898) {
         } else {
             break;
         }
         uint8_t ch = lsp_at(t, i);
-        bool _anf123835 = (ch == (uint8_t)10u);
-        uint32_t _anf123840 = (t)->len;
-        bool _anf123841 = (i >= _anf123840);
-        bool _anf123842 = (_anf123835 || _anf123841);
-        if (_anf123842) {
+        bool _anf133915 = (ch == (uint8_t)10u);
+        uint32_t _anf133920 = (t)->len;
+        bool _anf133921 = (i >= _anf133920);
+        bool _anf133922 = (_anf133915 || _anf133921);
+        if (_anf133922) {
             break;
         } else {
         }
         uint32_t wd = lsp_utf8_len(ch);
-        bool _anf123860 = (wd == 4u);
-        if (_anf123860) {
-            uint32_t _anf123867 = (uint32_t)(u + 2u);
-            u = _anf123867;
+        bool _anf133940 = (wd == 4u);
+        if (_anf133940) {
+            uint32_t _anf133947 = (uint32_t)(u + 2u);
+            u = _anf133947;
         } else {
-            uint32_t _anf123876 = (uint32_t)(u + 1u);
-            u = _anf123876;
+            uint32_t _anf133956 = (uint32_t)(u + 1u);
+            u = _anf133956;
         }
-        uint32_t _anf123885 = (uint32_t)(i + wd);
-        i = _anf123885;
+        uint32_t _anf133965 = (uint32_t)(i + wd);
+        i = _anf133965;
     }
-    uint32_t _anf123892 = (uint32_t)(i - s);
-    return _anf123892;
+    uint32_t _anf133972 = (uint32_t)(i - s);
+    return _anf133972;
 }
 
 void lsp_push_pos(DynBuf_uint8_t* restrict out, uint32_t ln, uint32_t ch) {
@@ -24299,44 +27361,44 @@ void lsp_push_range(DynBuf_uint8_t* restrict out, uint32_t l1, uint32_t c1, uint
 }
 
 uint32_t lsp_doc_find(const LspServer* restrict s, const DynBuf_uint8_t* restrict uri) {
-    uint32_t _anf124038 = (&s->uoff)->len;
-    uint32_t nd = (uint32_t)(_anf124038 / 2u);
+    uint32_t _anf134118 = (&s->uoff)->len;
+    uint32_t nd = (uint32_t)(_anf134118 / 2u);
     uint32_t ul = (uri)->len;
     uint32_t k = 0u;
     while (true) {
-        bool _anf124059 = (k < nd);
-        if (_anf124059) {
+        bool _anf134139 = (k < nd);
+        if (_anf134139) {
         } else {
             break;
         }
-        uint32_t _anf124072 = (uint32_t)(k * 2u);
-        uint32_t off = DynBuf_uint32_t_get(&s->uoff, _anf124072);
-        uint32_t _anf124088 = (uint32_t)(k * 2u);
-        uint32_t _anf124090 = (uint32_t)(_anf124088 + 1u);
-        uint32_t kl = DynBuf_uint32_t_get(&s->uoff, _anf124090);
-        bool _anf124098 = (kl == ul);
-        bool _anf124102 = (ul > 0u);
-        bool _anf124103 = (_anf124098 && _anf124102);
-        if (_anf124103) {
+        uint32_t _anf134152 = (uint32_t)(k * 2u);
+        uint32_t off = DynBuf_uint32_t_get(&s->uoff, _anf134152);
+        uint32_t _anf134168 = (uint32_t)(k * 2u);
+        uint32_t _anf134170 = (uint32_t)(_anf134168 + 1u);
+        uint32_t kl = DynBuf_uint32_t_get(&s->uoff, _anf134170);
+        bool _anf134178 = (kl == ul);
+        bool _anf134182 = (ul > 0u);
+        bool _anf134183 = (_anf134178 && _anf134182);
+        if (_anf134183) {
             bool same = true;
             uint32_t j = 0u;
             while (true) {
-                bool _anf124119 = (j < ul);
-                if (_anf124119) {
+                bool _anf134199 = (j < ul);
+                if (_anf134199) {
                 } else {
                     break;
                 }
-                uint32_t _anf124130 = (uint32_t)(off + j);
-                uint8_t _anf124131 = DynBuf_uint8_t_get(&s->uris, _anf124130);
-                uint8_t _anf124135 = DynBuf_uint8_t_get(uri, j);
-                bool _anf124136 = (_anf124131 != _anf124135);
-                if (_anf124136) {
+                uint32_t _anf134210 = (uint32_t)(off + j);
+                uint8_t _anf134211 = DynBuf_uint8_t_get(&s->uris, _anf134210);
+                uint8_t _anf134215 = DynBuf_uint8_t_get(uri, j);
+                bool _anf134216 = (_anf134211 != _anf134215);
+                if (_anf134216) {
                     same = false;
                     break;
                 } else {
                 }
-                uint32_t _anf124151 = (uint32_t)(j + 1u);
-                j = _anf124151;
+                uint32_t _anf134231 = (uint32_t)(j + 1u);
+                j = _anf134231;
             }
             if (same) {
                 return k;
@@ -24344,83 +27406,83 @@ uint32_t lsp_doc_find(const LspServer* restrict s, const DynBuf_uint8_t* restric
             }
         } else {
         }
-        uint32_t _anf124169 = (uint32_t)(k + 1u);
-        k = _anf124169;
+        uint32_t _anf134249 = (uint32_t)(k + 1u);
+        k = _anf134249;
     }
-    uint32_t _anf124174 = none_id();
-    return _anf124174;
+    uint32_t _anf134254 = none_id();
+    return _anf134254;
 }
 
 void lsp_doc_text(const LspServer* restrict s, uint32_t k, DynBuf_uint8_t* restrict out) {
-    uint32_t _anf124212 = (uint32_t)(k * 2u);
-    uint32_t off = DynBuf_uint32_t_get(&s->toff, _anf124212);
-    uint32_t _anf124228 = (uint32_t)(k * 2u);
-    uint32_t _anf124230 = (uint32_t)(_anf124228 + 1u);
-    uint32_t kl = DynBuf_uint32_t_get(&s->toff, _anf124230);
+    uint32_t _anf134292 = (uint32_t)(k * 2u);
+    uint32_t off = DynBuf_uint32_t_get(&s->toff, _anf134292);
+    uint32_t _anf134308 = (uint32_t)(k * 2u);
+    uint32_t _anf134310 = (uint32_t)(_anf134308 + 1u);
+    uint32_t kl = DynBuf_uint32_t_get(&s->toff, _anf134310);
     uint32_t j = 0u;
     while (true) {
-        bool _anf124242 = (j < kl);
-        if (_anf124242) {
+        bool _anf134322 = (j < kl);
+        if (_anf134322) {
         } else {
             break;
         }
-        uint32_t _anf124253 = (uint32_t)(off + j);
-        uint8_t _anf124254 = DynBuf_uint8_t_get(&s->texts, _anf124253);
-        DynBuf_uint8_t_push(out, _anf124254);
-        uint32_t _anf124261 = (uint32_t)(j + 1u);
-        j = _anf124261;
+        uint32_t _anf134333 = (uint32_t)(off + j);
+        uint8_t _anf134334 = DynBuf_uint8_t_get(&s->texts, _anf134333);
+        DynBuf_uint8_t_push(out, _anf134334);
+        uint32_t _anf134341 = (uint32_t)(j + 1u);
+        j = _anf134341;
     }
 }
 
 void lsp_doc_set_text(LspServer* restrict s, uint32_t k, const DynBuf_uint8_t* restrict text) {
-    uint32_t _anf124300 = (&s->texts)->len;
-    uint32_t _anf124303 = (text)->len;
-    uint32_t _anf124304 = (uint32_t)(_anf124300 + _anf124303);
-    DynBuf_uint8_t tmp = DynBuf_uint8_t_new(_anf124304);
-    uint32_t _anf124317 = (&s->toff)->len;
-    uint32_t nd = (uint32_t)(_anf124317 / 2u);
+    uint32_t _anf134380 = (&s->texts)->len;
+    uint32_t _anf134383 = (text)->len;
+    uint32_t _anf134384 = (uint32_t)(_anf134380 + _anf134383);
+    DynBuf_uint8_t tmp = DynBuf_uint8_t_new(_anf134384);
+    uint32_t _anf134397 = (&s->toff)->len;
+    uint32_t nd = (uint32_t)(_anf134397 / 2u);
     uint32_t d = 0u;
     while (true) {
-        bool _anf124330 = (d < nd);
-        if (_anf124330) {
+        bool _anf134410 = (d < nd);
+        if (_anf134410) {
         } else {
             break;
         }
-        bool _anf124335 = (d != k);
-        if (_anf124335) {
-            uint32_t _anf124349 = (uint32_t)(d * 2u);
-            uint32_t off = DynBuf_uint32_t_get(&s->toff, _anf124349);
-            uint32_t _anf124365 = (uint32_t)(d * 2u);
-            uint32_t _anf124367 = (uint32_t)(_anf124365 + 1u);
-            uint32_t kl = DynBuf_uint32_t_get(&s->toff, _anf124367);
-            uint32_t _anf124378 = (uint32_t)(d * 2u);
-            uint32_t _anf124381 = (&tmp)->len;
-            DynBuf_uint32_t_set(&s->toff, _anf124378, _anf124381);
+        bool _anf134415 = (d != k);
+        if (_anf134415) {
+            uint32_t _anf134429 = (uint32_t)(d * 2u);
+            uint32_t off = DynBuf_uint32_t_get(&s->toff, _anf134429);
+            uint32_t _anf134445 = (uint32_t)(d * 2u);
+            uint32_t _anf134447 = (uint32_t)(_anf134445 + 1u);
+            uint32_t kl = DynBuf_uint32_t_get(&s->toff, _anf134447);
+            uint32_t _anf134458 = (uint32_t)(d * 2u);
+            uint32_t _anf134461 = (&tmp)->len;
+            DynBuf_uint32_t_set(&s->toff, _anf134458, _anf134461);
             uint32_t j = 0u;
             while (true) {
-                bool _anf124392 = (j < kl);
-                if (_anf124392) {
+                bool _anf134472 = (j < kl);
+                if (_anf134472) {
                 } else {
                     break;
                 }
-                uint32_t _anf124403 = (uint32_t)(off + j);
-                uint8_t _anf124404 = DynBuf_uint8_t_get(&s->texts, _anf124403);
-                DynBuf_uint8_t_push(&tmp, _anf124404);
-                uint32_t _anf124411 = (uint32_t)(j + 1u);
-                j = _anf124411;
+                uint32_t _anf134483 = (uint32_t)(off + j);
+                uint8_t _anf134484 = DynBuf_uint8_t_get(&s->texts, _anf134483);
+                DynBuf_uint8_t_push(&tmp, _anf134484);
+                uint32_t _anf134491 = (uint32_t)(j + 1u);
+                j = _anf134491;
             }
         } else {
         }
-        uint32_t _anf124421 = (uint32_t)(d + 1u);
-        d = _anf124421;
+        uint32_t _anf134501 = (uint32_t)(d + 1u);
+        d = _anf134501;
     }
-    uint32_t _anf124432 = (uint32_t)(k * 2u);
-    uint32_t _anf124435 = (&tmp)->len;
-    DynBuf_uint32_t_set(&s->toff, _anf124432, _anf124435);
-    uint32_t _anf124446 = (uint32_t)(k * 2u);
-    uint32_t _anf124448 = (uint32_t)(_anf124446 + 1u);
-    uint32_t _anf124451 = (text)->len;
-    DynBuf_uint32_t_set(&s->toff, _anf124448, _anf124451);
+    uint32_t _anf134512 = (uint32_t)(k * 2u);
+    uint32_t _anf134515 = (&tmp)->len;
+    DynBuf_uint32_t_set(&s->toff, _anf134512, _anf134515);
+    uint32_t _anf134526 = (uint32_t)(k * 2u);
+    uint32_t _anf134528 = (uint32_t)(_anf134526 + 1u);
+    uint32_t _anf134531 = (text)->len;
+    DynBuf_uint32_t_set(&s->toff, _anf134528, _anf134531);
     buf_push_buf(&tmp, text);
     (&s->texts)->len = 0u;
     buf_push_buf(&s->texts, &tmp);
@@ -24428,18 +27490,18 @@ void lsp_doc_set_text(LspServer* restrict s, uint32_t k, const DynBuf_uint8_t* r
 }
 
 void lsp_doc_put(LspServer* restrict s, const DynBuf_uint8_t* restrict uri, const DynBuf_uint8_t* restrict text) {
-    uint32_t _anf124517 = lsp_doc_find(s, uri);
-    uint32_t k = _anf124517;
-    uint32_t _anf124523 = none_id();
-    bool _anf124524 = (k == _anf124523);
-    if (_anf124524) {
-        uint32_t _anf124534 = (&s->uoff)->len;
-        uint32_t _anf124536 = (uint32_t)(_anf124534 / 2u);
-        k = _anf124536;
+    uint32_t _anf134597 = lsp_doc_find(s, uri);
+    uint32_t k = _anf134597;
+    uint32_t _anf134603 = none_id();
+    bool _anf134604 = (k == _anf134603);
+    if (_anf134604) {
+        uint32_t _anf134614 = (&s->uoff)->len;
+        uint32_t _anf134616 = (uint32_t)(_anf134614 / 2u);
+        k = _anf134616;
         uint32_t ustart = (&s->uris)->len;
         DynBuf_uint32_t_push(&s->uoff, ustart);
-        uint32_t _anf124563 = (uri)->len;
-        DynBuf_uint32_t_push(&s->uoff, _anf124563);
+        uint32_t _anf134643 = (uri)->len;
+        DynBuf_uint32_t_push(&s->uoff, _anf134643);
         buf_push_buf(&s->uris, uri);
         DynBuf_uint32_t_push(&s->toff, 0u);
         DynBuf_uint32_t_push(&s->toff, 0u);
@@ -24449,75 +27511,75 @@ void lsp_doc_put(LspServer* restrict s, const DynBuf_uint8_t* restrict uri, cons
 }
 
 void lsp_doc_drop(LspServer* restrict s, uint32_t k) {
-    uint32_t _anf124628 = (uint32_t)(k * 2u);
-    uint32_t _anf124630 = (uint32_t)(_anf124628 + 1u);
-    DynBuf_uint32_t_set(&s->uoff, _anf124630, 0u);
+    uint32_t _anf134708 = (uint32_t)(k * 2u);
+    uint32_t _anf134710 = (uint32_t)(_anf134708 + 1u);
+    DynBuf_uint32_t_set(&s->uoff, _anf134710, 0u);
     DynBuf_uint8_t empty = DynBuf_uint8_t_new(1u);
     lsp_doc_set_text(s, k, &empty);
     free(empty.data);
 }
 
 bool lsp_param_uri(const DynBuf_uint8_t* restrict b, DynBuf_uint8_t* restrict out) {
-    uint32_t _anf124689 = lsp_ws(b, 0u);
-    uint32_t p = lsp_key(b, _anf124689, (KnStr){(const uint8_t*)"params", 6u});
-    uint32_t _anf124708 = lsp_key(b, p, (KnStr){(const uint8_t*)"textDocument", 12u});
-    uint32_t _anf124710 = lsp_key(b, _anf124708, (KnStr){(const uint8_t*)"uri", 3u});
-    bool _anf124714 = lsp_str_to(b, _anf124710, out);
-    return _anf124714;
+    uint32_t _anf134769 = lsp_ws(b, 0u);
+    uint32_t p = lsp_key(b, _anf134769, (KnStr){(const uint8_t*)"params", 6u});
+    uint32_t _anf134788 = lsp_key(b, p, (KnStr){(const uint8_t*)"textDocument", 12u});
+    uint32_t _anf134790 = lsp_key(b, _anf134788, (KnStr){(const uint8_t*)"uri", 3u});
+    bool _anf134794 = lsp_str_to(b, _anf134790, out);
+    return _anf134794;
 }
 
 uint32_t lsp_tok_end(const DynBuf_uint8_t* restrict t, uint32_t off) {
     uint32_t i = off;
-    uint8_t _anf124748 = lsp_at(t, off);
-    bool _anf124750 = (_anf124748 == (uint8_t)40u);
-    if (_anf124750) {
+    uint8_t _anf134828 = lsp_at(t, off);
+    bool _anf134830 = (_anf134828 == (uint8_t)40u);
+    if (_anf134830) {
         uint32_t depth = 0u;
         while (true) {
-            uint32_t _anf124762 = (t)->len;
-            bool _anf124763 = (i < _anf124762);
-            if (_anf124763) {
+            uint32_t _anf134842 = (t)->len;
+            bool _anf134843 = (i < _anf134842);
+            if (_anf134843) {
             } else {
                 break;
             }
             uint8_t ch = DynBuf_uint8_t_get(t, i);
-            bool _anf124777 = (ch == (uint8_t)10u);
-            if (_anf124777) {
+            bool _anf134857 = (ch == (uint8_t)10u);
+            if (_anf134857) {
                 break;
             } else {
             }
-            bool _anf124787 = (ch == (uint8_t)40u);
-            if (_anf124787) {
-                uint32_t _anf124794 = (uint32_t)(depth + 1u);
-                depth = _anf124794;
+            bool _anf134867 = (ch == (uint8_t)40u);
+            if (_anf134867) {
+                uint32_t _anf134874 = (uint32_t)(depth + 1u);
+                depth = _anf134874;
             } else {
             }
-            bool _anf124802 = (ch == (uint8_t)41u);
-            if (_anf124802) {
-                uint32_t _anf124809 = (uint32_t)(depth - 1u);
-                depth = _anf124809;
-                bool _anf124815 = (depth == 0u);
-                if (_anf124815) {
-                    uint32_t _anf124821 = (uint32_t)(i + 1u);
-                    return _anf124821;
+            bool _anf134882 = (ch == (uint8_t)41u);
+            if (_anf134882) {
+                uint32_t _anf134889 = (uint32_t)(depth - 1u);
+                depth = _anf134889;
+                bool _anf134895 = (depth == 0u);
+                if (_anf134895) {
+                    uint32_t _anf134901 = (uint32_t)(i + 1u);
+                    return _anf134901;
                 } else {
                 }
             } else {
             }
-            uint32_t _anf124832 = (uint32_t)(i + 1u);
-            i = _anf124832;
+            uint32_t _anf134912 = (uint32_t)(i + 1u);
+            i = _anf134912;
         }
         return i;
     } else {
     }
     while (true) {
-        uint8_t _anf124847 = lsp_at(t, i);
-        bool _anf124848 = lsp_is_sym(_anf124847);
-        if (_anf124848) {
+        uint8_t _anf134927 = lsp_at(t, i);
+        bool _anf134928 = lsp_is_sym(_anf134927);
+        if (_anf134928) {
         } else {
             break;
         }
-        uint32_t _anf124854 = (uint32_t)(i + 1u);
-        i = _anf124854;
+        uint32_t _anf134934 = (uint32_t)(i + 1u);
+        i = _anf134934;
     }
     return i;
 }
@@ -24526,21 +27588,21 @@ void lsp_diag_item(const DynBuf_uint8_t* restrict a, uint32_t el, const DynBuf_u
     uint32_t rng = lsp_key(a, el, (KnStr){(const uint8_t*)"range", 5u});
     uint32_t rs = lsp_key(a, rng, (KnStr){(const uint8_t*)"start", 5u});
     uint32_t re = lsp_key(a, rng, (KnStr){(const uint8_t*)"end", 3u});
-    uint32_t _anf124952 = lsp_key(a, rs, (KnStr){(const uint8_t*)"line", 4u});
-    uint32_t l1 = lsp_u32(a, _anf124952);
-    uint32_t _anf124969 = lsp_key(a, rs, (KnStr){(const uint8_t*)"col", 3u});
-    uint32_t c1 = lsp_u32(a, _anf124969);
-    uint32_t _anf124986 = lsp_key(a, re, (KnStr){(const uint8_t*)"line", 4u});
-    uint32_t l2 = lsp_u32(a, _anf124986);
-    uint32_t _anf125003 = lsp_key(a, re, (KnStr){(const uint8_t*)"col", 3u});
-    uint32_t c2 = lsp_u32(a, _anf125003);
+    uint32_t _anf135032 = lsp_key(a, rs, (KnStr){(const uint8_t*)"line", 4u});
+    uint32_t l1 = lsp_u32(a, _anf135032);
+    uint32_t _anf135049 = lsp_key(a, rs, (KnStr){(const uint8_t*)"col", 3u});
+    uint32_t c1 = lsp_u32(a, _anf135049);
+    uint32_t _anf135066 = lsp_key(a, re, (KnStr){(const uint8_t*)"line", 4u});
+    uint32_t l2 = lsp_u32(a, _anf135066);
+    uint32_t _anf135083 = lsp_key(a, re, (KnStr){(const uint8_t*)"col", 3u});
+    uint32_t c2 = lsp_u32(a, _anf135083);
     DynBuf_uint8_t file = DynBuf_uint8_t_new(128u);
-    uint32_t _anf125029 = lsp_key(a, el, (KnStr){(const uint8_t*)"file", 4u});
-    bool okf = lsp_str_to(a, _anf125029, &file);
+    uint32_t _anf135109 = lsp_key(a, el, (KnStr){(const uint8_t*)"file", 4u});
+    bool okf = lsp_str_to(a, _anf135109, &file);
     bool here = fmt_buf_eq(&file, path);
     DynBuf_uint8_t msg = DynBuf_uint8_t_new(256u);
-    bool _anf125060 = (!(here));
-    if (_anf125060) {
+    bool _anf135140 = (!(here));
+    if (_anf135140) {
         buf_push_buf(&msg, &file);
         DynBuf_uint8_t_push(&msg, (uint8_t)58u);
         buf_push_u32(&msg, l1);
@@ -24549,12 +27611,12 @@ void lsp_diag_item(const DynBuf_uint8_t* restrict a, uint32_t el, const DynBuf_u
         buf_push_str(&msg, (KnStr){(const uint8_t*)": ", 2u});
     } else {
     }
-    uint32_t _anf125112 = lsp_key(a, el, (KnStr){(const uint8_t*)"message", 7u});
-    bool okm = lsp_str_to(a, _anf125112, &msg);
+    uint32_t _anf135192 = lsp_key(a, el, (KnStr){(const uint8_t*)"message", 7u});
+    bool okm = lsp_str_to(a, _anf135192, &msg);
     uint32_t hk = lsp_key(a, el, (KnStr){(const uint8_t*)"hint", 4u});
-    uint8_t _anf125137 = lsp_at(a, hk);
-    bool _anf125139 = (_anf125137 == (uint8_t)34u);
-    if (_anf125139) {
+    uint8_t _anf135217 = lsp_at(a, hk);
+    bool _anf135219 = (_anf135217 == (uint8_t)34u);
+    if (_anf135219) {
         buf_push_str(&msg, (KnStr){(const uint8_t*)"\nhint: ", 7u});
         bool okh = lsp_str_to(a, hk, &msg);
         (void)okh;
@@ -24564,42 +27626,42 @@ void lsp_diag_item(const DynBuf_uint8_t* restrict a, uint32_t el, const DynBuf_u
     uint32_t sc = 0u;
     uint32_t ell = 0u;
     uint32_t ec = 0u;
-    bool _anf125190 = (l1 > 0u);
-    uint32_t _anf125194 = none_id();
-    bool _anf125195 = (l1 != _anf125194);
-    bool _anf125196 = (_anf125190 && _anf125195);
-    bool _anf125197 = (here && _anf125196);
-    if (_anf125197) {
-        uint32_t _anf125204 = (uint32_t)(l1 - 1u);
-        sl = _anf125204;
-        uint32_t _anf125215 = lsp_dec(c1);
-        uint32_t _anf125217 = lsp_col_out(text, sl, _anf125215, utf8);
-        sc = _anf125217;
+    bool _anf135270 = (l1 > 0u);
+    uint32_t _anf135274 = none_id();
+    bool _anf135275 = (l1 != _anf135274);
+    bool _anf135276 = (_anf135270 && _anf135275);
+    bool _anf135277 = (here && _anf135276);
+    if (_anf135277) {
+        uint32_t _anf135284 = (uint32_t)(l1 - 1u);
+        sl = _anf135284;
+        uint32_t _anf135295 = lsp_dec(c1);
+        uint32_t _anf135297 = lsp_col_out(text, sl, _anf135295, utf8);
+        sc = _anf135297;
         ell = sl;
         ec = sc;
-        bool _anf125232 = (l2 >= l1);
-        uint32_t _anf125236 = none_id();
-        bool _anf125237 = (l2 != _anf125236);
-        bool _anf125238 = (_anf125232 && _anf125237);
-        if (_anf125238) {
-            uint32_t _anf125245 = (uint32_t)(l2 - 1u);
-            ell = _anf125245;
-            uint32_t _anf125256 = lsp_dec(c2);
-            uint32_t _anf125258 = lsp_col_out(text, ell, _anf125256, utf8);
-            ec = _anf125258;
+        bool _anf135312 = (l2 >= l1);
+        uint32_t _anf135316 = none_id();
+        bool _anf135317 = (l2 != _anf135316);
+        bool _anf135318 = (_anf135312 && _anf135317);
+        if (_anf135318) {
+            uint32_t _anf135325 = (uint32_t)(l2 - 1u);
+            ell = _anf135325;
+            uint32_t _anf135336 = lsp_dec(c2);
+            uint32_t _anf135338 = lsp_col_out(text, ell, _anf135336, utf8);
+            ec = _anf135338;
         } else {
         }
-        bool _anf125267 = (ell == sl);
-        bool _anf125271 = (ec == sc);
-        bool _anf125272 = (_anf125267 && _anf125271);
-        if (_anf125272) {
+        bool _anf135347 = (ell == sl);
+        bool _anf135351 = (ec == sc);
+        bool _anf135352 = (_anf135347 && _anf135351);
+        if (_anf135352) {
             uint32_t ls = lsp_line_off(text, sl);
-            uint32_t _anf125297 = lsp_dec(c1);
-            uint32_t _anf125298 = (uint32_t)(ls + _anf125297);
-            uint32_t te = lsp_tok_end(text, _anf125298);
-            uint32_t _anf125311 = (uint32_t)(te - ls);
-            uint32_t _anf125313 = lsp_col_out(text, sl, _anf125311, utf8);
-            ec = _anf125313;
+            uint32_t _anf135377 = lsp_dec(c1);
+            uint32_t _anf135378 = (uint32_t)(ls + _anf135377);
+            uint32_t te = lsp_tok_end(text, _anf135378);
+            uint32_t _anf135391 = (uint32_t)(te - ls);
+            uint32_t _anf135393 = lsp_col_out(text, sl, _anf135391, utf8);
+            ec = _anf135393;
         } else {
         }
     } else {
@@ -24607,8 +27669,8 @@ void lsp_diag_item(const DynBuf_uint8_t* restrict a, uint32_t el, const DynBuf_u
     buf_push_str(out, (KnStr){(const uint8_t*)"{\"range\":", 9u});
     lsp_push_range(out, sl, sc, ell, ec);
     buf_push_str(out, (KnStr){(const uint8_t*)",\"severity\":1,\"source\":\"kernc\",\"code\":", 38u});
-    uint32_t _anf125350 = lsp_key(a, el, (KnStr){(const uint8_t*)"code", 4u});
-    lsp_push_raw(a, _anf125350, out);
+    uint32_t _anf135430 = lsp_key(a, el, (KnStr){(const uint8_t*)"code", 4u});
+    lsp_push_raw(a, _anf135430, out);
     buf_push_str(out, (KnStr){(const uint8_t*)",\"message\":", 11u});
     buf_push_json_buf(out, &msg);
     DynBuf_uint8_t_push(out, (uint8_t)125u);
@@ -24630,43 +27692,43 @@ void lsp_diagnostics(const DynBuf_uint8_t* restrict uri, const DynBuf_uint8_t* r
     DynBuf_uint32_t_push(&c.visited_imports, ip);
     uint32_t disp = pool_intern_buf(&c, &path);
     bool ok = compile_program(&c, text, &base, disp);
-    bool _anf125522 = (!(ok));
-    if (_anf125522) {
+    bool _anf135602 = (!(ok));
+    if (_anf135602) {
         diag_flush(&c);
-        uint32_t _anf125534 = c.diag_count;
-        bool _anf125536 = (_anf125534 == 0u);
-        if (_anf125536) {
+        uint32_t _anf135614 = c.diag_count;
+        bool _anf135616 = (_anf135614 == 0u);
+        if (_anf135616) {
             bool es = err_start(&c, 1048577u, 1u);
             err_append_str(&c, (KnStr){(const uint8_t*)"internal: compilation failed without a diagnostic", 49u});
             diag_flush(&c);
             (void)es;
         } else {
         }
-        uint32_t _anf125575 = (&c.diag_json)->len;
-        uint32_t _anf125577 = (uint32_t)(_anf125575 + 2u);
-        DynBuf_uint8_t arr = DynBuf_uint8_t_new(_anf125577);
+        uint32_t _anf135655 = (&c.diag_json)->len;
+        uint32_t _anf135657 = (uint32_t)(_anf135655 + 2u);
+        DynBuf_uint8_t arr = DynBuf_uint8_t_new(_anf135657);
         DynBuf_uint8_t_push(&arr, (uint8_t)91u);
         buf_push_buf(&arr, &c.diag_json);
         DynBuf_uint8_t_push(&arr, (uint8_t)93u);
-        uint32_t _anf125607 = lsp_arr_first(&arr, 0u);
-        uint32_t el = _anf125607;
+        uint32_t _anf135687 = lsp_arr_first(&arr, 0u);
+        uint32_t el = _anf135687;
         bool first = true;
         while (true) {
-            uint32_t _anf125618 = none_id();
-            bool _anf125619 = (el != _anf125618);
-            if (_anf125619) {
+            uint32_t _anf135698 = none_id();
+            bool _anf135699 = (el != _anf135698);
+            if (_anf135699) {
             } else {
                 break;
             }
-            bool _anf125623 = (!(first));
-            if (_anf125623) {
+            bool _anf135703 = (!(first));
+            if (_anf135703) {
                 DynBuf_uint8_t_push(out, (uint8_t)44u);
             } else {
             }
             first = false;
             lsp_diag_item(&arr, el, &path, text, utf8, out);
-            uint32_t _anf125658 = lsp_arr_next(&arr, el);
-            el = _anf125658;
+            uint32_t _anf135738 = lsp_arr_next(&arr, el);
+            el = _anf135738;
         }
         free(arr.data);
     } else {
@@ -24692,98 +27754,98 @@ void lsp_publish(const DynBuf_uint8_t* restrict uri, const DynBuf_uint8_t* restr
 }
 
 bool lsp_is_sym(uint8_t ch) {
-    bool _anf125786 = (ch <= (uint8_t)32u);
-    if (_anf125786) {
+    bool _anf135866 = (ch <= (uint8_t)32u);
+    if (_anf135866) {
         return false;
     } else {
     }
-    bool _anf125799 = (ch == (uint8_t)40u);
-    bool _anf125803 = (ch == (uint8_t)41u);
-    bool _anf125804 = (_anf125799 || _anf125803);
-    bool _anf125809 = (ch == (uint8_t)34u);
-    bool _anf125813 = (ch == (uint8_t)59u);
-    bool _anf125814 = (_anf125809 || _anf125813);
-    bool _anf125815 = (_anf125804 || _anf125814);
-    if (_anf125815) {
+    bool _anf135879 = (ch == (uint8_t)40u);
+    bool _anf135883 = (ch == (uint8_t)41u);
+    bool _anf135884 = (_anf135879 || _anf135883);
+    bool _anf135889 = (ch == (uint8_t)34u);
+    bool _anf135893 = (ch == (uint8_t)59u);
+    bool _anf135894 = (_anf135889 || _anf135893);
+    bool _anf135895 = (_anf135884 || _anf135894);
+    if (_anf135895) {
         return false;
     } else {
     }
-    bool _anf125826 = (ch != (uint8_t)39u);
-    return _anf125826;
+    bool _anf135906 = (ch != (uint8_t)39u);
+    return _anf135906;
 }
 
 void lsp_word_at(const DynBuf_uint8_t* restrict t, uint32_t ln, uint32_t bc, DynBuf_uint8_t* restrict word) {
     uint32_t s = lsp_line_off(t, ln);
     uint32_t p = s;
     while (true) {
-        uint32_t _anf125879 = (uint32_t)(p - s);
-        bool _anf125881 = (_anf125879 < bc);
-        if (_anf125881) {
+        uint32_t _anf135959 = (uint32_t)(p - s);
+        bool _anf135961 = (_anf135959 < bc);
+        if (_anf135961) {
         } else {
             break;
         }
         uint8_t ch = lsp_at(t, p);
-        bool _anf125898 = (ch == (uint8_t)10u);
-        uint32_t _anf125903 = (t)->len;
-        bool _anf125904 = (p >= _anf125903);
-        bool _anf125905 = (_anf125898 || _anf125904);
-        if (_anf125905) {
+        bool _anf135978 = (ch == (uint8_t)10u);
+        uint32_t _anf135983 = (t)->len;
+        bool _anf135984 = (p >= _anf135983);
+        bool _anf135985 = (_anf135978 || _anf135984);
+        if (_anf135985) {
             break;
         } else {
         }
-        uint32_t _anf125916 = (uint32_t)(p + 1u);
-        p = _anf125916;
+        uint32_t _anf135996 = (uint32_t)(p + 1u);
+        p = _anf135996;
     }
     uint32_t a = p;
     while (true) {
-        bool _anf125929 = (a > s);
-        uint32_t _anf125938 = (uint32_t)(a - 1u);
-        uint8_t _anf125939 = lsp_at(t, _anf125938);
-        bool _anf125940 = lsp_is_sym(_anf125939);
-        bool _anf125941 = (_anf125929 && _anf125940);
-        if (_anf125941) {
+        bool _anf136009 = (a > s);
+        uint32_t _anf136018 = (uint32_t)(a - 1u);
+        uint8_t _anf136019 = lsp_at(t, _anf136018);
+        bool _anf136020 = lsp_is_sym(_anf136019);
+        bool _anf136021 = (_anf136009 && _anf136020);
+        if (_anf136021) {
         } else {
             break;
         }
-        uint32_t _anf125947 = (uint32_t)(a - 1u);
-        a = _anf125947;
+        uint32_t _anf136027 = (uint32_t)(a - 1u);
+        a = _anf136027;
     }
     uint32_t e = p;
     while (true) {
-        uint8_t _anf125962 = lsp_at(t, e);
-        bool _anf125963 = lsp_is_sym(_anf125962);
-        if (_anf125963) {
+        uint8_t _anf136042 = lsp_at(t, e);
+        bool _anf136043 = lsp_is_sym(_anf136042);
+        if (_anf136043) {
         } else {
             break;
         }
-        uint32_t _anf125969 = (uint32_t)(e + 1u);
-        e = _anf125969;
+        uint32_t _anf136049 = (uint32_t)(e + 1u);
+        e = _anf136049;
     }
     while (true) {
-        bool _anf125976 = (a < e);
-        if (_anf125976) {
+        bool _anf136056 = (a < e);
+        if (_anf136056) {
         } else {
             break;
         }
-        uint8_t _anf125982 = DynBuf_uint8_t_get(t, a);
-        DynBuf_uint8_t_push(word, _anf125982);
-        uint32_t _anf125989 = (uint32_t)(a + 1u);
-        a = _anf125989;
+        uint8_t _anf136062 = DynBuf_uint8_t_get(t, a);
+        DynBuf_uint8_t_push(word, _anf136062);
+        uint32_t _anf136069 = (uint32_t)(a + 1u);
+        a = _anf136069;
     }
 }
 
 bool lsp_node_is(const Comp* restrict c, uint32_t id, const DynBuf_uint8_t* restrict word) {
-    uint32_t _anf126020 = none_id();
-    bool _anf126021 = (id == _anf126020);
-    if (_anf126021) {
+    uint32_t _anf136100 = none_id();
+    bool _anf136101 = (id == _anf136100);
+    if (_anf136101) {
         (void)c;
         (void)word;
         return false;
     } else {
     }
-    bool _anf126035 = sexp_is_atom(c, id);
-    bool _anf126036 = (!(_anf126035));
-    if (_anf126036) {
+    bool _anf136115 = sexp_is_atom(c, id);
+    bool _anf136116 = (!(_anf136115));
+    if (_anf136116) {
         (void)word;
         return false;
     } else {
@@ -24796,25 +27858,25 @@ bool lsp_node_is(const Comp* restrict c, uint32_t id, const DynBuf_uint8_t* rest
 }
 
 uint32_t lsp_decl_name(const Comp* restrict c, uint32_t d) {
-    uint32_t _anf126105 = sexp_list_len(c, d);
-    bool _anf126107 = (_anf126105 < 2u);
-    if (_anf126107) {
-        uint32_t _anf126111 = none_id();
-        return _anf126111;
+    uint32_t _anf136185 = sexp_list_len(c, d);
+    bool _anf136187 = (_anf136185 < 2u);
+    if (_anf136187) {
+        uint32_t _anf136191 = none_id();
+        return _anf136191;
     } else {
     }
     uint32_t nm = sexp_list_get(c, d, 1u);
-    bool _anf126133 = sexp_is_list(c, nm);
-    if (_anf126133) {
-        uint32_t _anf126142 = sexp_list_len(c, nm);
-        bool _anf126144 = (_anf126142 == 0u);
-        if (_anf126144) {
-            uint32_t _anf126148 = none_id();
-            return _anf126148;
+    bool _anf136213 = sexp_is_list(c, nm);
+    if (_anf136213) {
+        uint32_t _anf136222 = sexp_list_len(c, nm);
+        bool _anf136224 = (_anf136222 == 0u);
+        if (_anf136224) {
+            uint32_t _anf136228 = none_id();
+            return _anf136228;
         } else {
         }
-        uint32_t _anf126159 = sexp_list_get(c, nm, 0u);
-        return _anf126159;
+        uint32_t _anf136239 = sexp_list_get(c, nm, 0u);
+        return _anf136239;
     } else {
     }
     return nm;
@@ -24823,65 +27885,71 @@ uint32_t lsp_decl_name(const Comp* restrict c, uint32_t d) {
 LspHit lsp_find_def(const Comp* restrict c, const DynBuf_uint32_t* restrict forms, const DynBuf_uint8_t* restrict word) {
     uint32_t i = 0u;
     while (true) {
-        uint32_t _anf126202 = (forms)->len;
-        bool _anf126203 = (i < _anf126202);
-        if (_anf126203) {
+        uint32_t _anf136282 = (forms)->len;
+        bool _anf136283 = (i < _anf136282);
+        if (_anf136283) {
         } else {
             break;
         }
         uint32_t d = DynBuf_uint32_t_get(forms, i);
-        uint32_t _anf126218 = (uint32_t)(i + 1u);
-        i = _anf126218;
-        bool _anf126226 = sig_is_decl(c, d);
-        if (_anf126226) {
+        uint32_t _anf136298 = (uint32_t)(i + 1u);
+        i = _anf136298;
+        bool _anf136306 = sig_is_decl(c, d);
+        if (_anf136306) {
             uint32_t nm = lsp_decl_name(c, d);
-            bool _anf126248 = lsp_node_is(c, nm, word);
-            if (_anf126248) {
-                LspHit _anf126254 = (LspHit){d, nm};
-                return _anf126254;
+            bool _anf136328 = lsp_node_is(c, nm, word);
+            if (_anf136328) {
+                LspHit _anf136334 = (LspHit){d, nm};
+                return _anf136334;
             } else {
             }
-            bool _anf126265 = sexp_head_is(c, d, (KnStr){(const uint8_t*)"enum", 4u});
-            if (_anf126265) {
+            bool is_ind = sexp_head_is(c, d, (KnStr){(const uint8_t*)"inductive", 9u});
+            bool _anf136359 = sexp_head_is(c, d, (KnStr){(const uint8_t*)"enum", 4u});
+            bool _anf136360 = (is_ind || _anf136359);
+            if (_anf136360) {
                 uint32_t k = 2u;
+                if (is_ind) {
+                    k = 4u;
+                } else {
+                }
                 while (true) {
-                    uint32_t _anf126280 = sexp_list_len(c, d);
-                    bool _anf126281 = (k < _anf126280);
-                    if (_anf126281) {
+                    uint32_t _anf136384 = sexp_list_len(c, d);
+                    bool _anf136385 = (k < _anf136384);
+                    if (_anf136385) {
                     } else {
                         break;
                     }
-                    uint32_t _anf126291 = sexp_list_get(c, d, k);
-                    uint32_t v = _anf126291;
-                    bool _anf126299 = sexp_is_list(c, v);
-                    if (_anf126299) {
-                        uint32_t _anf126308 = sexp_list_len(c, v);
-                        bool _anf126310 = (_anf126308 > 0u);
-                        if (_anf126310) {
-                            uint32_t _anf126320 = sexp_list_get(c, v, 0u);
-                            v = _anf126320;
+                    uint32_t _anf136395 = sexp_list_get(c, d, k);
+                    uint32_t v = _anf136395;
+                    bool _anf136403 = sexp_is_list(c, v);
+                    if (_anf136403) {
+                        uint32_t _anf136412 = sexp_list_len(c, v);
+                        bool _anf136414 = (_anf136412 > 0u);
+                        if (_anf136414) {
+                            uint32_t _anf136424 = sexp_list_get(c, v, 0u);
+                            v = _anf136424;
                         } else {
                         }
                     } else {
                     }
-                    bool _anf126335 = lsp_node_is(c, v, word);
-                    if (_anf126335) {
-                        LspHit _anf126341 = (LspHit){d, v};
-                        return _anf126341;
+                    bool _anf136439 = lsp_node_is(c, v, word);
+                    if (_anf136439) {
+                        LspHit _anf136445 = (LspHit){d, v};
+                        return _anf136445;
                     } else {
                     }
-                    uint32_t _anf126350 = (uint32_t)(k + 1u);
-                    k = _anf126350;
+                    uint32_t _anf136454 = (uint32_t)(k + 1u);
+                    k = _anf136454;
                 }
             } else {
             }
         } else {
         }
     }
-    uint32_t _anf126361 = none_id();
-    uint32_t _anf126363 = none_id();
-    LspHit _anf126364 = (LspHit){_anf126361, _anf126363};
-    return _anf126364;
+    uint32_t _anf136465 = none_id();
+    uint32_t _anf136467 = none_id();
+    LspHit _anf136468 = (LspHit){_anf136465, _anf136467};
+    return _anf136468;
 }
 
 bool lsp_load(Comp* restrict c, const DynBuf_uint8_t* restrict path, const DynBuf_uint8_t* restrict text, DynBuf_uint32_t* restrict forms) {
@@ -24891,18 +27959,18 @@ bool lsp_load(Comp* restrict c, const DynBuf_uint8_t* restrict path, const DynBu
     path_dirname(&norm, &base);
     uint32_t ip = pool_intern_buf(c, &norm);
     DynBuf_uint32_t_push(&c->visited_imports, ip);
-    uint32_t _anf126465 = pool_intern_str(c, (KnStr){(const uint8_t*)"<prelude>", 9u});
-    uint32_t f0 = src_file_register(c, _anf126465);
-    uint32_t _anf126483 = pool_intern_buf(c, path);
-    uint32_t f1 = src_file_register(c, _anf126483);
+    uint32_t _anf136569 = pool_intern_str(c, (KnStr){(const uint8_t*)"<prelude>", 9u});
+    uint32_t f0 = src_file_register(c, _anf136569);
+    uint32_t _anf136587 = pool_intern_buf(c, path);
+    uint32_t f1 = src_file_register(c, _anf136587);
     uint32_t key = src_content_key(c, text);
     DynBuf_uint32_t_push(&c->visited_imports, key);
     DynBuf_uint32_t raw = DynBuf_uint32_t_new(128u);
-    bool _anf126528 = parse_src(c, text, &raw);
-    bool ok = _anf126528;
+    bool _anf136632 = parse_src(c, text, &raw);
+    bool ok = _anf136632;
     if (ok) {
-        bool _anf126548 = expand_imports(c, &raw, &base, forms);
-        ok = _anf126548;
+        bool _anf136652 = expand_imports(c, &raw, &base, forms);
+        ok = _anf136652;
     } else {
     }
     free(raw.data);
@@ -24914,19 +27982,19 @@ bool lsp_load(Comp* restrict c, const DynBuf_uint8_t* restrict path, const DynBu
 }
 
 void lsp_file_text(const Comp* restrict c, uint32_t f, const DynBuf_uint8_t* restrict main_text, DynBuf_uint8_t* restrict out) {
-    bool _anf126598 = (f == 1u);
-    if (_anf126598) {
+    bool _anf136702 = (f == 1u);
+    if (_anf136702) {
         buf_push_buf(out, main_text);
         (void)c;
         return;
     } else {
     }
     DynBuf_uint8_t fp = DynBuf_uint8_t_new(128u);
-    uint32_t _anf126634 = DynBuf_uint32_t_get(&c->src_files, f);
-    span_push_to(c, &fp, _anf126634);
-    bool _anf126645 = read_file_to_buf(&fp, out);
-    bool _anf126646 = (!(_anf126645));
-    if (_anf126646) {
+    uint32_t _anf136738 = DynBuf_uint32_t_get(&c->src_files, f);
+    span_push_to(c, &fp, _anf136738);
+    bool _anf136749 = read_file_to_buf(&fp, out);
+    bool _anf136750 = (!(_anf136749));
+    if (_anf136750) {
         (out)->len = 0u;
     } else {
     }
@@ -24935,44 +28003,44 @@ void lsp_file_text(const Comp* restrict c, uint32_t f, const DynBuf_uint8_t* res
 
 void lsp_symbol(const LspServer* restrict s, const DynBuf_uint8_t* restrict body, bool want_def, DynBuf_uint8_t* restrict out) {
     bool utf8 = s->utf8;
-    uint32_t _anf126712 = lsp_ws(body, 0u);
-    uint32_t _anf126714 = lsp_key(body, _anf126712, (KnStr){(const uint8_t*)"params", 6u});
-    uint32_t pos = lsp_key(body, _anf126714, (KnStr){(const uint8_t*)"position", 8u});
-    uint32_t _anf126732 = lsp_key(body, pos, (KnStr){(const uint8_t*)"line", 4u});
-    uint32_t ln = lsp_u32(body, _anf126732);
-    uint32_t _anf126749 = lsp_key(body, pos, (KnStr){(const uint8_t*)"character", 9u});
-    uint32_t uc = lsp_u32(body, _anf126749);
+    uint32_t _anf136816 = lsp_ws(body, 0u);
+    uint32_t _anf136818 = lsp_key(body, _anf136816, (KnStr){(const uint8_t*)"params", 6u});
+    uint32_t pos = lsp_key(body, _anf136818, (KnStr){(const uint8_t*)"position", 8u});
+    uint32_t _anf136836 = lsp_key(body, pos, (KnStr){(const uint8_t*)"line", 4u});
+    uint32_t ln = lsp_u32(body, _anf136836);
+    uint32_t _anf136853 = lsp_key(body, pos, (KnStr){(const uint8_t*)"character", 9u});
+    uint32_t uc = lsp_u32(body, _anf136853);
     DynBuf_uint8_t uri = DynBuf_uint8_t_new(128u);
     bool oku = lsp_param_uri(body, &uri);
     uint32_t k = lsp_doc_find(s, &uri);
     DynBuf_uint8_t text = DynBuf_uint8_t_new(4096u);
-    uint32_t _anf126800 = none_id();
-    bool _anf126801 = (k != _anf126800);
-    if (_anf126801) {
+    uint32_t _anf136904 = none_id();
+    bool _anf136905 = (k != _anf136904);
+    if (_anf136905) {
         lsp_doc_text(s, k, &text);
     } else {
     }
     DynBuf_uint8_t word = DynBuf_uint8_t_new(32u);
-    uint32_t _anf126828 = none_id();
-    bool _anf126829 = (k != _anf126828);
-    uint32_t _anf126834 = none_id();
-    bool _anf126835 = (ln != _anf126834);
-    uint32_t _anf126839 = none_id();
-    bool _anf126840 = (uc != _anf126839);
-    bool _anf126841 = (_anf126835 && _anf126840);
-    bool _anf126842 = (_anf126829 && _anf126841);
-    if (_anf126842) {
-        uint32_t _anf126856 = lsp_col_in(&text, ln, uc, utf8);
-        lsp_word_at(&text, ln, _anf126856, &word);
+    uint32_t _anf136932 = none_id();
+    bool _anf136933 = (k != _anf136932);
+    uint32_t _anf136938 = none_id();
+    bool _anf136939 = (ln != _anf136938);
+    uint32_t _anf136943 = none_id();
+    bool _anf136944 = (uc != _anf136943);
+    bool _anf136945 = (_anf136939 && _anf136944);
+    bool _anf136946 = (_anf136933 && _anf136945);
+    if (_anf136946) {
+        uint32_t _anf136960 = lsp_col_in(&text, ln, uc, utf8);
+        lsp_word_at(&text, ln, _anf136960, &word);
     } else {
     }
     DynBuf_uint8_t path = DynBuf_uint8_t_new(128u);
     lsp_uri_to_path(&uri, &path);
     Comp c = comp_new();
     DynBuf_uint32_t forms = DynBuf_uint32_t_new(256u);
-    uint32_t _anf126900 = (&word)->len;
-    bool _anf126902 = (_anf126900 > 0u);
-    if (_anf126902) {
+    uint32_t _anf137004 = (&word)->len;
+    bool _anf137006 = (_anf137004 > 0u);
+    if (_anf137006) {
         bool okl = lsp_load(&c, &path, &text, &forms);
         (void)okl;
     } else {
@@ -24980,9 +28048,9 @@ void lsp_symbol(const LspServer* restrict s, const DynBuf_uint8_t* restrict body
     LspHit hit = lsp_find_def(&c, &forms, &word);
     uint32_t d = hit.decl;
     uint32_t nm = hit.name;
-    uint32_t _anf126963 = none_id();
-    bool _anf126964 = (d == _anf126963);
-    if (_anf126964) {
+    uint32_t _anf137067 = none_id();
+    bool _anf137068 = (d == _anf137067);
+    if (_anf137068) {
         buf_push_str(out, (KnStr){(const uint8_t*)"null", 4u});
     } else {
         SexpNode nnode = DynBuf_SexpNode_get(&c.sexps, nm);
@@ -24992,31 +28060,31 @@ void lsp_symbol(const LspServer* restrict s, const DynBuf_uint8_t* restrict body
         lsp_file_text(&c, f, &text, &ftext);
         if (want_def) {
             DynBuf_uint8_t furi = DynBuf_uint8_t_new(128u);
-            bool _anf127041 = (f == 1u);
-            if (_anf127041) {
+            bool _anf137145 = (f == 1u);
+            if (_anf137145) {
                 buf_push_buf(&furi, &uri);
             } else {
                 DynBuf_uint8_t fp = DynBuf_uint8_t_new(128u);
-                uint32_t _anf127075 = DynBuf_uint32_t_get(&c.src_files, f);
-                span_push_to(&c, &fp, _anf127075);
+                uint32_t _anf137179 = DynBuf_uint32_t_get(&c.src_files, f);
+                span_push_to(&c, &fp, _anf137179);
                 lsp_path_to_uri(&fp, &furi);
                 free(fp.data);
             }
             uint32_t neline = nnode.eline;
             uint32_t ncol = nnode.col;
             uint32_t necol = nnode.ecol;
-            uint32_t _anf127125 = (uint32_t)(nline & 1048575u);
-            uint32_t l1 = lsp_dec(_anf127125);
-            uint32_t _anf127136 = (uint32_t)(neline & 1048575u);
-            uint32_t l2 = lsp_dec(_anf127136);
+            uint32_t _anf137229 = (uint32_t)(nline & 1048575u);
+            uint32_t l1 = lsp_dec(_anf137229);
+            uint32_t _anf137240 = (uint32_t)(neline & 1048575u);
+            uint32_t l2 = lsp_dec(_anf137240);
             buf_push_str(out, (KnStr){(const uint8_t*)"{\"uri\":", 7u});
             buf_push_json_buf(out, &furi);
             buf_push_str(out, (KnStr){(const uint8_t*)",\"range\":", 9u});
-            uint32_t _anf127171 = lsp_dec(ncol);
-            uint32_t _anf127173 = lsp_col_out(&ftext, l1, _anf127171, utf8);
-            uint32_t _anf127182 = lsp_dec(necol);
-            uint32_t _anf127184 = lsp_col_out(&ftext, l2, _anf127182, utf8);
-            lsp_push_range(out, l1, _anf127173, l2, _anf127184);
+            uint32_t _anf137275 = lsp_dec(ncol);
+            uint32_t _anf137277 = lsp_col_out(&ftext, l1, _anf137275, utf8);
+            uint32_t _anf137286 = lsp_dec(necol);
+            uint32_t _anf137288 = lsp_col_out(&ftext, l2, _anf137286, utf8);
+            lsp_push_range(out, l1, _anf137277, l2, _anf137288);
             DynBuf_uint8_t_push(out, (uint8_t)125u);
             free(furi.data);
         } else {
@@ -25024,8 +28092,8 @@ void lsp_symbol(const LspServer* restrict s, const DynBuf_uint8_t* restrict body
             buf_push_str(&hv, (KnStr){(const uint8_t*)"```kernite\n", 11u});
             SexpNode dnode = DynBuf_SexpNode_get(&c.sexps, d);
             uint32_t dline = dnode.line;
-            uint32_t _anf127238 = (uint32_t)(dline & 1048575u);
-            doc_comment_to(&ftext, _anf127238, &hv);
+            uint32_t _anf137342 = (uint32_t)(dline & 1048575u);
+            doc_comment_to(&ftext, _anf137342, &hv);
             sig_item_to(&c, d, &hv);
             buf_push_str(&hv, (KnStr){(const uint8_t*)"\n```", 4u});
             buf_push_str(out, (KnStr){(const uint8_t*)"{\"contents\":{\"kind\":\"markdown\",\"value\":", 39u});
@@ -25049,28 +28117,28 @@ void lsp_push_doc_end(const DynBuf_uint8_t* restrict t, bool utf8, DynBuf_uint8_
     uint32_t last = 0u;
     uint32_t i = 0u;
     while (true) {
-        uint32_t _anf127352 = (t)->len;
-        bool _anf127353 = (i < _anf127352);
-        if (_anf127353) {
+        uint32_t _anf137456 = (t)->len;
+        bool _anf137457 = (i < _anf137456);
+        if (_anf137457) {
         } else {
             break;
         }
-        uint8_t _anf127359 = DynBuf_uint8_t_get(t, i);
-        bool _anf127361 = (_anf127359 == (uint8_t)10u);
-        if (_anf127361) {
-            uint32_t _anf127368 = (uint32_t)(lines + 1u);
-            lines = _anf127368;
-            uint32_t _anf127375 = (uint32_t)(i + 1u);
-            last = _anf127375;
+        uint8_t _anf137463 = DynBuf_uint8_t_get(t, i);
+        bool _anf137465 = (_anf137463 == (uint8_t)10u);
+        if (_anf137465) {
+            uint32_t _anf137472 = (uint32_t)(lines + 1u);
+            lines = _anf137472;
+            uint32_t _anf137479 = (uint32_t)(i + 1u);
+            last = _anf137479;
         } else {
         }
-        uint32_t _anf127384 = (uint32_t)(i + 1u);
-        i = _anf127384;
+        uint32_t _anf137488 = (uint32_t)(i + 1u);
+        i = _anf137488;
     }
-    uint32_t _anf127400 = (t)->len;
-    uint32_t _anf127402 = (uint32_t)(_anf127400 - last);
-    uint32_t _anf127404 = lsp_col_out(t, lines, _anf127402, utf8);
-    lsp_push_pos(out, lines, _anf127404);
+    uint32_t _anf137504 = (t)->len;
+    uint32_t _anf137506 = (uint32_t)(_anf137504 - last);
+    uint32_t _anf137508 = lsp_col_out(t, lines, _anf137506, utf8);
+    lsp_push_pos(out, lines, _anf137508);
 }
 
 void lsp_format(const LspServer* restrict s, const DynBuf_uint8_t* restrict body, DynBuf_uint8_t* restrict out) {
@@ -25078,9 +28146,9 @@ void lsp_format(const LspServer* restrict s, const DynBuf_uint8_t* restrict body
     bool oku = lsp_param_uri(body, &uri);
     uint32_t k = lsp_doc_find(s, &uri);
     free(uri.data);
-    uint32_t _anf127474 = none_id();
-    bool _anf127475 = (k == _anf127474);
-    if (_anf127475) {
+    uint32_t _anf137578 = none_id();
+    bool _anf137579 = (k == _anf137578);
+    if (_anf137579) {
         buf_push_str(out, (KnStr){(const uint8_t*)"null", 4u});
         (void)oku;
         return;
@@ -25089,43 +28157,43 @@ void lsp_format(const LspServer* restrict s, const DynBuf_uint8_t* restrict body
     DynBuf_uint8_t text = DynBuf_uint8_t_new(4096u);
     lsp_doc_text(s, k, &text);
     Comp c = comp_new();
-    uint32_t _anf127525 = pool_intern_str(&c, (KnStr){(const uint8_t*)"<document>", 10u});
-    uint32_t f0 = src_file_register(&c, _anf127525);
+    uint32_t _anf137629 = pool_intern_str(&c, (KnStr){(const uint8_t*)"<document>", 10u});
+    uint32_t f0 = src_file_register(&c, _anf137629);
     DynBuf_uint32_t fa = DynBuf_uint32_t_new(64u);
     bool oka = parse_src(&c, &text, &fa);
-    uint32_t _anf127562 = (&text)->len;
-    uint32_t _anf127564 = (uint32_t)(_anf127562 + 64u);
-    DynBuf_uint8_t fmtd = DynBuf_uint8_t_new(_anf127564);
+    uint32_t _anf137666 = (&text)->len;
+    uint32_t _anf137668 = (uint32_t)(_anf137666 + 64u);
+    DynBuf_uint8_t fmtd = DynBuf_uint8_t_new(_anf137668);
     DynBuf_uint32_t fb = DynBuf_uint32_t_new(64u);
     bool same = false;
     if (oka) {
         fmt_source(&text, &fmtd);
-        uint32_t _anf127605 = pool_intern_str(&c, (KnStr){(const uint8_t*)"<formatted>", 11u});
-        uint32_t f1 = src_file_register(&c, _anf127605);
+        uint32_t _anf137709 = pool_intern_str(&c, (KnStr){(const uint8_t*)"<formatted>", 11u});
+        uint32_t f1 = src_file_register(&c, _anf137709);
         bool okb = parse_src(&c, &fmtd, &fb);
         DynBuf_uint8_t sa = DynBuf_uint8_t_new(4096u);
         DynBuf_uint8_t sb = DynBuf_uint8_t_new(4096u);
         fmt_show_forms(&c, &fa, &sa);
         fmt_show_forms(&c, &fb, &sb);
-        bool _anf127675 = fmt_buf_eq(&sa, &sb);
-        bool _anf127676 = (okb && _anf127675);
-        same = _anf127676;
+        bool _anf137779 = fmt_buf_eq(&sa, &sb);
+        bool _anf137780 = (okb && _anf137779);
+        same = _anf137780;
         free(sa.data);
         free(sb.data);
         (void)f1;
     } else {
     }
-    bool _anf127689 = (!(same));
-    if (_anf127689) {
+    bool _anf137793 = (!(same));
+    if (_anf137793) {
         buf_push_str(out, (KnStr){(const uint8_t*)"null", 4u});
     } else {
-        bool _anf127707 = fmt_buf_eq(&text, &fmtd);
-        if (_anf127707) {
+        bool _anf137811 = fmt_buf_eq(&text, &fmtd);
+        if (_anf137811) {
             buf_push_str(out, (KnStr){(const uint8_t*)"[]", 2u});
         } else {
             buf_push_str(out, (KnStr){(const uint8_t*)"[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":", 50u});
-            bool _anf127730 = s->utf8;
-            lsp_push_doc_end(&text, _anf127730, out);
+            bool _anf137834 = s->utf8;
+            lsp_push_doc_end(&text, _anf137834, out);
             buf_push_str(out, (KnStr){(const uint8_t*)"},\"newText\":", 12u});
             buf_push_json_buf(out, &fmtd);
             buf_push_str(out, (KnStr){(const uint8_t*)"}]", 2u});
@@ -25141,74 +28209,74 @@ void lsp_format(const LspServer* restrict s, const DynBuf_uint8_t* restrict body
 }
 
 bool lsp_client_utf8(const DynBuf_uint8_t* restrict b) {
-    uint32_t _anf127807 = lsp_ws(b, 0u);
-    uint32_t _anf127809 = lsp_key(b, _anf127807, (KnStr){(const uint8_t*)"params", 6u});
-    uint32_t caps = lsp_key(b, _anf127809, (KnStr){(const uint8_t*)"capabilities", 12u});
-    uint32_t _anf127827 = lsp_key(b, caps, (KnStr){(const uint8_t*)"general", 7u});
-    uint32_t encs = lsp_key(b, _anf127827, (KnStr){(const uint8_t*)"positionEncodings", 17u});
-    uint32_t _anf127839 = lsp_arr_first(b, encs);
-    uint32_t el = _anf127839;
+    uint32_t _anf137911 = lsp_ws(b, 0u);
+    uint32_t _anf137913 = lsp_key(b, _anf137911, (KnStr){(const uint8_t*)"params", 6u});
+    uint32_t caps = lsp_key(b, _anf137913, (KnStr){(const uint8_t*)"capabilities", 12u});
+    uint32_t _anf137931 = lsp_key(b, caps, (KnStr){(const uint8_t*)"general", 7u});
+    uint32_t encs = lsp_key(b, _anf137931, (KnStr){(const uint8_t*)"positionEncodings", 17u});
+    uint32_t _anf137943 = lsp_arr_first(b, encs);
+    uint32_t el = _anf137943;
     while (true) {
-        uint32_t _anf127845 = none_id();
-        bool _anf127846 = (el != _anf127845);
-        if (_anf127846) {
+        uint32_t _anf137949 = none_id();
+        bool _anf137950 = (el != _anf137949);
+        if (_anf137950) {
         } else {
             break;
         }
-        bool _anf127854 = lsp_raw_is(b, el, (KnStr){(const uint8_t*)"utf-8", 5u});
-        if (_anf127854) {
+        bool _anf137958 = lsp_raw_is(b, el, (KnStr){(const uint8_t*)"utf-8", 5u});
+        if (_anf137958) {
             return true;
         } else {
         }
-        uint32_t _anf127868 = lsp_arr_next(b, el);
-        el = _anf127868;
+        uint32_t _anf137972 = lsp_arr_next(b, el);
+        el = _anf137972;
     }
     return false;
 }
 
 uint32_t lsp_method_code(const DynBuf_uint8_t* restrict b, uint32_t m) {
-    bool _anf127901 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"initialize", 10u});
-    if (_anf127901) {
+    bool _anf138005 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"initialize", 10u});
+    if (_anf138005) {
         return 1u;
     } else {
     }
-    bool _anf127915 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"shutdown", 8u});
-    if (_anf127915) {
+    bool _anf138019 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"shutdown", 8u});
+    if (_anf138019) {
         return 2u;
     } else {
     }
-    bool _anf127929 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/hover", 18u});
-    if (_anf127929) {
+    bool _anf138033 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/hover", 18u});
+    if (_anf138033) {
         return 3u;
     } else {
     }
-    bool _anf127943 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/definition", 23u});
-    if (_anf127943) {
+    bool _anf138047 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/definition", 23u});
+    if (_anf138047) {
         return 4u;
     } else {
     }
-    bool _anf127957 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/formatting", 23u});
-    if (_anf127957) {
+    bool _anf138061 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/formatting", 23u});
+    if (_anf138061) {
         return 5u;
     } else {
     }
-    bool _anf127971 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didOpen", 20u});
-    if (_anf127971) {
+    bool _anf138075 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didOpen", 20u});
+    if (_anf138075) {
         return 10u;
     } else {
     }
-    bool _anf127985 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didChange", 22u});
-    if (_anf127985) {
+    bool _anf138089 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didChange", 22u});
+    if (_anf138089) {
         return 11u;
     } else {
     }
-    bool _anf127999 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didSave", 20u});
-    if (_anf127999) {
+    bool _anf138103 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didSave", 20u});
+    if (_anf138103) {
         return 12u;
     } else {
     }
-    bool _anf128013 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didClose", 21u});
-    if (_anf128013) {
+    bool _anf138117 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"textDocument/didClose", 21u});
+    if (_anf138117) {
         return 13u;
     } else {
     }
@@ -25216,71 +28284,71 @@ uint32_t lsp_method_code(const DynBuf_uint8_t* restrict b, uint32_t m) {
 }
 
 void lsp_doc_event(LspServer* restrict s, const DynBuf_uint8_t* restrict b, uint32_t mc) {
-    uint32_t _anf128060 = lsp_ws(b, 0u);
-    uint32_t p = lsp_key(b, _anf128060, (KnStr){(const uint8_t*)"params", 6u});
+    uint32_t _anf138164 = lsp_ws(b, 0u);
+    uint32_t p = lsp_key(b, _anf138164, (KnStr){(const uint8_t*)"params", 6u});
     DynBuf_uint8_t uri = DynBuf_uint8_t_new(128u);
     bool oku = lsp_param_uri(b, &uri);
     DynBuf_uint8_t text = DynBuf_uint8_t_new(4096u);
     bool have = false;
-    bool _anf128104 = (mc == 10u);
-    if (_anf128104) {
-        uint32_t _anf128122 = lsp_key(b, p, (KnStr){(const uint8_t*)"textDocument", 12u});
-        uint32_t _anf128124 = lsp_key(b, _anf128122, (KnStr){(const uint8_t*)"text", 4u});
-        bool _anf128128 = lsp_str_to(b, _anf128124, &text);
-        have = _anf128128;
+    bool _anf138208 = (mc == 10u);
+    if (_anf138208) {
+        uint32_t _anf138226 = lsp_key(b, p, (KnStr){(const uint8_t*)"textDocument", 12u});
+        uint32_t _anf138228 = lsp_key(b, _anf138226, (KnStr){(const uint8_t*)"text", 4u});
+        bool _anf138232 = lsp_str_to(b, _anf138228, &text);
+        have = _anf138232;
     } else {
     }
-    bool _anf128136 = (mc == 11u);
-    if (_anf128136) {
-        uint32_t _anf128151 = lsp_key(b, p, (KnStr){(const uint8_t*)"contentChanges", 14u});
-        uint32_t _anf128152 = lsp_arr_first(b, _anf128151);
-        uint32_t el = _anf128152;
-        uint32_t _anf128158 = none_id();
-        uint32_t last = _anf128158;
+    bool _anf138240 = (mc == 11u);
+    if (_anf138240) {
+        uint32_t _anf138255 = lsp_key(b, p, (KnStr){(const uint8_t*)"contentChanges", 14u});
+        uint32_t _anf138256 = lsp_arr_first(b, _anf138255);
+        uint32_t el = _anf138256;
+        uint32_t _anf138262 = none_id();
+        uint32_t last = _anf138262;
         while (true) {
-            uint32_t _anf128164 = none_id();
-            bool _anf128165 = (el != _anf128164);
-            if (_anf128165) {
+            uint32_t _anf138268 = none_id();
+            bool _anf138269 = (el != _anf138268);
+            if (_anf138269) {
             } else {
                 break;
             }
             last = el;
-            uint32_t _anf128177 = lsp_arr_next(b, el);
-            el = _anf128177;
+            uint32_t _anf138281 = lsp_arr_next(b, el);
+            el = _anf138281;
         }
-        uint32_t _anf128192 = lsp_key(b, last, (KnStr){(const uint8_t*)"text", 4u});
-        bool _anf128196 = lsp_str_to(b, _anf128192, &text);
-        have = _anf128196;
+        uint32_t _anf138296 = lsp_key(b, last, (KnStr){(const uint8_t*)"text", 4u});
+        bool _anf138300 = lsp_str_to(b, _anf138296, &text);
+        have = _anf138300;
     } else {
     }
-    uint32_t _anf128206 = (&uri)->len;
-    bool _anf128208 = (_anf128206 > 0u);
-    bool _anf128209 = (have && _anf128208);
-    if (_anf128209) {
+    uint32_t _anf138310 = (&uri)->len;
+    bool _anf138312 = (_anf138310 > 0u);
+    bool _anf138313 = (have && _anf138312);
+    if (_anf138313) {
         lsp_doc_put(s, &uri, &text);
-        bool _anf128232 = s->utf8;
-        lsp_publish(&uri, &text, _anf128232, true);
+        bool _anf138336 = s->utf8;
+        lsp_publish(&uri, &text, _anf138336, true);
     } else {
     }
     uint32_t k = lsp_doc_find(s, &uri);
-    bool _anf128255 = (mc == 12u);
-    uint32_t _anf128259 = none_id();
-    bool _anf128260 = (k != _anf128259);
-    bool _anf128261 = (_anf128255 && _anf128260);
-    if (_anf128261) {
+    bool _anf138359 = (mc == 12u);
+    uint32_t _anf138363 = none_id();
+    bool _anf138364 = (k != _anf138363);
+    bool _anf138365 = (_anf138359 && _anf138364);
+    if (_anf138365) {
         lsp_doc_text(s, k, &text);
-        bool _anf128282 = s->utf8;
-        lsp_publish(&uri, &text, _anf128282, true);
+        bool _anf138386 = s->utf8;
+        lsp_publish(&uri, &text, _anf138386, true);
     } else {
     }
-    bool _anf128292 = (mc == 13u);
-    uint32_t _anf128296 = none_id();
-    bool _anf128297 = (k != _anf128296);
-    bool _anf128298 = (_anf128292 && _anf128297);
-    if (_anf128298) {
+    bool _anf138396 = (mc == 13u);
+    uint32_t _anf138400 = none_id();
+    bool _anf138401 = (k != _anf138400);
+    bool _anf138402 = (_anf138396 && _anf138401);
+    if (_anf138402) {
         lsp_doc_drop(s, k);
-        bool _anf128316 = s->utf8;
-        lsp_publish(&uri, &text, _anf128316, false);
+        bool _anf138420 = s->utf8;
+        lsp_publish(&uri, &text, _anf138420, false);
     } else {
     }
     free(text.data);
@@ -25291,48 +28359,48 @@ void lsp_doc_event(LspServer* restrict s, const DynBuf_uint8_t* restrict b, uint
 bool lsp_handle(LspServer* restrict s, const DynBuf_uint8_t* restrict b) {
     uint32_t root = lsp_ws(b, 0u);
     uint32_t m = lsp_key(b, root, (KnStr){(const uint8_t*)"method", 6u});
-    uint32_t _anf128374 = none_id();
-    bool _anf128375 = (m == _anf128374);
-    if (_anf128375) {
+    uint32_t _anf138478 = none_id();
+    bool _anf138479 = (m == _anf138478);
+    if (_anf138479) {
         (void)s;
         return false;
     } else {
     }
-    bool _anf128389 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"exit", 4u});
-    if (_anf128389) {
+    bool _anf138493 = lsp_raw_is(b, m, (KnStr){(const uint8_t*)"exit", 4u});
+    if (_anf138493) {
         (void)s;
         return true;
     } else {
     }
     uint32_t mc = lsp_method_code(b, m);
-    bool _anf128411 = (mc >= 10u);
-    if (_anf128411) {
+    bool _anf138515 = (mc >= 10u);
+    if (_anf138515) {
         lsp_doc_event(s, b, mc);
         return false;
     } else {
     }
     uint32_t id = lsp_key(b, root, (KnStr){(const uint8_t*)"id", 2u});
-    uint32_t _anf128443 = none_id();
-    bool _anf128444 = (id == _anf128443);
-    if (_anf128444) {
+    uint32_t _anf138547 = none_id();
+    bool _anf138548 = (id == _anf138547);
+    if (_anf138548) {
         return false;
     } else {
     }
     DynBuf_uint8_t out = DynBuf_uint8_t_new(256u);
     buf_push_str(&out, (KnStr){(const uint8_t*)"{\"jsonrpc\":\"2.0\",\"id\":", 22u});
     lsp_push_raw(b, id, &out);
-    bool _anf128479 = (mc == 0u);
-    if (_anf128479) {
+    bool _anf138583 = (mc == 0u);
+    if (_anf138583) {
         buf_push_str(&out, (KnStr){(const uint8_t*)",\"error\":{\"code\":-32601,\"message\":\"method not supported by kernc lsp\"}}", 71u});
     } else {
         buf_push_str(&out, (KnStr){(const uint8_t*)",\"result\":", 10u});
-        bool _anf128499 = (mc == 1u);
-        if (_anf128499) {
-            bool _anf128508 = lsp_client_utf8(b);
-            s->utf8 = _anf128508;
+        bool _anf138603 = (mc == 1u);
+        if (_anf138603) {
+            bool _anf138612 = lsp_client_utf8(b);
+            s->utf8 = _anf138612;
             buf_push_str(&out, (KnStr){(const uint8_t*)"{\"capabilities\":{\"positionEncoding\":", 36u});
-            bool _anf128520 = s->utf8;
-            if (_anf128520) {
+            bool _anf138624 = s->utf8;
+            if (_anf138624) {
                 buf_push_str(&out, (KnStr){(const uint8_t*)"\"utf-8\"", 7u});
             } else {
                 buf_push_str(&out, (KnStr){(const uint8_t*)"\"utf-16\"", 8u});
@@ -25340,24 +28408,24 @@ bool lsp_handle(LspServer* restrict s, const DynBuf_uint8_t* restrict b) {
             buf_push_str(&out, (KnStr){(const uint8_t*)",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"kernc\"}}", 174u});
         } else {
         }
-        bool _anf128550 = (mc == 2u);
-        if (_anf128550) {
+        bool _anf138654 = (mc == 2u);
+        if (_anf138654) {
             s->shut = true;
             buf_push_str(&out, (KnStr){(const uint8_t*)"null", 4u});
         } else {
         }
-        bool _anf128569 = (mc == 3u);
-        if (_anf128569) {
+        bool _anf138673 = (mc == 3u);
+        if (_anf138673) {
             lsp_symbol(s, b, false, &out);
         } else {
         }
-        bool _anf128589 = (mc == 4u);
-        if (_anf128589) {
+        bool _anf138693 = (mc == 4u);
+        if (_anf138693) {
             lsp_symbol(s, b, true, &out);
         } else {
         }
-        bool _anf128609 = (mc == 5u);
-        if (_anf128609) {
+        bool _anf138713 = (mc == 5u);
+        if (_anf138713) {
             lsp_format(s, b, &out);
         } else {
         }
@@ -25377,12 +28445,12 @@ uint32_t lsp_main(void) {
     while (true) {
         DynBuf_uint8_t msg = DynBuf_uint8_t_new(1024u);
         uint32_t st = lsp_read_msg(&msg);
-        bool _anf128727 = (st != 0u);
-        bool quit = _anf128727;
-        bool _anf128733 = (st == 0u);
-        if (_anf128733) {
-            bool _anf128744 = lsp_handle(&s, &msg);
-            quit = _anf128744;
+        bool _anf138831 = (st != 0u);
+        bool quit = _anf138831;
+        bool _anf138837 = (st == 0u);
+        if (_anf138837) {
+            bool _anf138848 = lsp_handle(&s, &msg);
+            quit = _anf138848;
         } else {
         }
         free(msg.data);
@@ -25392,8 +28460,8 @@ uint32_t lsp_main(void) {
         }
     }
     uint32_t rc = 1u;
-    bool _anf128768 = s.shut;
-    if (_anf128768) {
+    bool _anf138872 = s.shut;
+    if (_anf138872) {
         rc = 0u;
     } else {
     }
@@ -25783,6 +28851,12 @@ bool toplevel_decl(Comp* restrict c, uint32_t d) {
         return ok;
     } else {
     }
+    bool _anf2196 = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"inductive", 9u});
+    if (_anf2196) {
+        bool _anf2204 = elab_inductive(c, d);
+        return _anf2204;
+    } else {
+    }
     bool _a8 = span_eq_str(c, hsp, (KnStr){(const uint8_t*)"c_include", 9u});
     if (_a8) {
         uint32_t _a9 = sexp_list_len(c, d);
@@ -25877,9 +28951,9 @@ bool toplevel_decl(Comp* restrict c, uint32_t d) {
             return false;
         } else {
         }
-        Ctx _anf2720 = ctx_empty();
-        uint32_t _anf2722 = none_id();
-        bool ok_1 = decl_struct(c, d, name, start, linear, _anf2720, _anf2722);
+        Ctx _anf2739 = ctx_empty();
+        uint32_t _anf2741 = none_id();
+        bool ok_1 = decl_struct(c, d, name, start, linear, _anf2739, _anf2741);
         return ok_1;
     } else {
     }
@@ -25927,9 +29001,9 @@ bool toplevel_decl(Comp* restrict c, uint32_t d) {
             return false;
         } else {
         }
-        Ctx _anf2977 = ctx_empty();
-        uint32_t _anf2979 = none_id();
-        bool ok_2 = decl_enum(c, d, name_1, start_1, linear_1, _anf2977, _anf2979);
+        Ctx _anf2996 = ctx_empty();
+        uint32_t _anf2998 = none_id();
+        bool ok_2 = decl_enum(c, d, name_1, start_1, linear_1, _anf2996, _anf2998);
         return ok_2;
     } else {
     }
@@ -25993,7 +29067,7 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     DynBuf_uint8_t prel_src = DynBuf_uint8_t_new(512u);
     buf_push_str(&prel_src, (KnStr){(const uint8_t*)"(def add (params (w n Nat) (w m Nat)) (ret Nat) (match n (Z m) ((S k) (S (add k m)))))\n", 87u});
     buf_push_str(&prel_src, (KnStr){(const uint8_t*)"(def ltb (params (w a Nat) (w b Nat)) (ret Nat) (match b (Z 0) ((S b1) (match a (Z 1) ((S a1) (ltb a1 b1))))))\n", 111u});
-    buf_push_str(&prel_src, (KnStr){(const uint8_t*)"(def Lt (params (w a Nat) (w b Nat)) (ret Type) (Eq Nat (ltb a b) 1))\n", 70u});
+    buf_push_str(&prel_src, (KnStr){(const uint8_t*)"(def Lt (params (w a Nat) (w b Nat)) (ret Prop) (Eq Nat (ltb a b) 1))\n", 70u});
     DynBuf_uint32_t prel_forms = DynBuf_uint32_t_new(8u);
     bool pok1 = parse_src(c, &prel_src, &prel_forms);
     free(prel_src.data);
@@ -26206,12 +29280,12 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"#include <stdlib.h>\n#ifndef KN_TRAP\n#define KN_TRAP() abort()\n#endif\n", 69u});
     } else {
     }
-    bool _anf4385 = (!(_a127));
-    uint32_t _anf4391 = c->int_used;
-    uint32_t _anf4393 = (uint32_t)(_anf4391 & 4194304u);
-    bool _anf4395 = (_anf4393 != 0u);
-    bool _anf4396 = (_anf4385 && _anf4395);
-    if (_anf4396) {
+    bool _anf4404 = (!(_a127));
+    uint32_t _anf4410 = c->int_used;
+    uint32_t _anf4412 = (uint32_t)(_anf4410 & 4194304u);
+    bool _anf4414 = (_anf4412 != 0u);
+    bool _anf4415 = (_anf4404 && _anf4414);
+    if (_anf4415) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"#ifndef KN_TRAP\n#include <stdlib.h>\n#define KN_TRAP() abort()\n#endif\n", 69u});
     } else {
     }
@@ -26254,146 +29328,146 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     } else {
     }
     uint32_t _u_int = c->int_used;
-    uint32_t _anf4626 = (uint32_t)(_u_int & 1048576u);
-    bool _anf4628 = (_anf4626 != 0u);
-    if (_anf4628) {
+    uint32_t _anf4645 = (uint32_t)(_u_int & 1048576u);
+    bool _anf4647 = (_anf4645 != 0u);
+    if (_anf4647) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_i32(uint32_t x) { return x <= 2147483647u ? (int32_t)x : -(int32_t)(~x) - 1; }\n", 104u});
     } else {
     }
-    uint32_t _anf4646 = (uint32_t)(_u_int & 1u);
-    bool _anf4648 = (_anf4646 != 0u);
-    if (_anf4648) {
+    uint32_t _anf4665 = (uint32_t)(_u_int & 1u);
+    bool _anf4667 = (_anf4665 != 0u);
+    if (_anf4667) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_add_i32(int32_t a, int32_t b) { return kn_i32((uint32_t)a + (uint32_t)b); }\n", 101u});
     } else {
     }
-    uint32_t _anf4666 = (uint32_t)(_u_int & 2u);
-    bool _anf4668 = (_anf4666 != 0u);
-    if (_anf4668) {
+    uint32_t _anf4685 = (uint32_t)(_u_int & 2u);
+    bool _anf4687 = (_anf4685 != 0u);
+    if (_anf4687) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_sub_i32(int32_t a, int32_t b) { return kn_i32((uint32_t)a - (uint32_t)b); }\n", 101u});
     } else {
     }
-    uint32_t _anf4686 = (uint32_t)(_u_int & 4u);
-    bool _anf4688 = (_anf4686 != 0u);
-    if (_anf4688) {
+    uint32_t _anf4705 = (uint32_t)(_u_int & 4u);
+    bool _anf4707 = (_anf4705 != 0u);
+    if (_anf4707) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_mul_i32(int32_t a, int32_t b) { return kn_i32((uint32_t)a * (uint32_t)b); }\n", 101u});
     } else {
     }
-    uint32_t _anf4706 = (uint32_t)(_u_int & 8u);
-    bool _anf4708 = (_anf4706 != 0u);
-    if (_anf4708) {
+    uint32_t _anf4725 = (uint32_t)(_u_int & 8u);
+    bool _anf4727 = (_anf4725 != 0u);
+    if (_anf4727) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_div_i32(int32_t a, int32_t b) { if (b == 0) return 0; if (b == -1) return kn_i32(0u - (uint32_t)a); return a / b; }\n", 141u});
     } else {
     }
-    uint32_t _anf4726 = (uint32_t)(_u_int & 16u);
-    bool _anf4728 = (_anf4726 != 0u);
-    if (_anf4728) {
+    uint32_t _anf4745 = (uint32_t)(_u_int & 16u);
+    bool _anf4747 = (_anf4745 != 0u);
+    if (_anf4747) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_mod_i32(int32_t a, int32_t b) { if (b == 0) return a; if (b == -1) return 0; return a % b; }\n", 118u});
     } else {
     }
-    uint32_t _anf4746 = (uint32_t)(_u_int & 32u);
-    bool _anf4748 = (_anf4746 != 0u);
-    if (_anf4748) {
+    uint32_t _anf4765 = (uint32_t)(_u_int & 32u);
+    bool _anf4767 = (_anf4765 != 0u);
+    if (_anf4767) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_shl_i32(int32_t a, int32_t b) { if (b < 0 || b >= 32) return 0; return kn_i32((uint32_t)a << (uint32_t)b); }\n", 134u});
     } else {
     }
-    uint32_t _anf4766 = (uint32_t)(_u_int & 64u);
-    bool _anf4768 = (_anf4766 != 0u);
-    if (_anf4768) {
+    uint32_t _anf4785 = (uint32_t)(_u_int & 64u);
+    bool _anf4787 = (_anf4785 != 0u);
+    if (_anf4787) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int32_t kn_shr_i32(int32_t a, int32_t b) { if (b < 0 || b >= 32) return a < 0 ? -1 : 0; return a < 0 ? ~(~a >> b) : a >> b; }\n", 140u});
     } else {
     }
-    uint32_t _anf4786 = (uint32_t)(_u_int & 128u);
-    bool _anf4788 = (_anf4786 != 0u);
-    if (_anf4788) {
+    uint32_t _anf4805 = (uint32_t)(_u_int & 128u);
+    bool _anf4807 = (_anf4805 != 0u);
+    if (_anf4807) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline bool kn_ovf_add_i32(int32_t a, int32_t b) { int64_t r = (int64_t)a + (int64_t)b; return r < INT32_MIN || r > INT32_MAX; }\n", 136u});
     } else {
     }
-    uint32_t _anf4806 = (uint32_t)(_u_int & 256u);
-    bool _anf4808 = (_anf4806 != 0u);
-    if (_anf4808) {
+    uint32_t _anf4825 = (uint32_t)(_u_int & 256u);
+    bool _anf4827 = (_anf4825 != 0u);
+    if (_anf4827) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline bool kn_ovf_sub_i32(int32_t a, int32_t b) { int64_t r = (int64_t)a - (int64_t)b; return r < INT32_MIN || r > INT32_MAX; }\n", 136u});
     } else {
     }
-    uint32_t _anf4826 = (uint32_t)(_u_int & 512u);
-    bool _anf4828 = (_anf4826 != 0u);
-    if (_anf4828) {
+    uint32_t _anf4845 = (uint32_t)(_u_int & 512u);
+    bool _anf4847 = (_anf4845 != 0u);
+    if (_anf4847) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline bool kn_ovf_mul_i32(int32_t a, int32_t b) { int64_t r = (int64_t)a * (int64_t)b; return r < INT32_MIN || r > INT32_MAX; }\n", 136u});
     } else {
     }
-    uint32_t _anf4846 = (uint32_t)(_u_int & 2097152u);
-    bool _anf4848 = (_anf4846 != 0u);
-    if (_anf4848) {
+    uint32_t _anf4865 = (uint32_t)(_u_int & 2097152u);
+    bool _anf4867 = (_anf4865 != 0u);
+    if (_anf4867) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_i64(uint64_t x) { return x <= UINT64_C(9223372036854775807) ? (int64_t)x : -(int64_t)(~x) - 1; }\n", 122u});
     } else {
     }
-    uint32_t _anf4866 = (uint32_t)(_u_int & 1024u);
-    bool _anf4868 = (_anf4866 != 0u);
-    if (_anf4868) {
+    uint32_t _anf4885 = (uint32_t)(_u_int & 1024u);
+    bool _anf4887 = (_anf4885 != 0u);
+    if (_anf4887) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_add_i64(int64_t a, int64_t b) { return kn_i64((uint64_t)a + (uint64_t)b); }\n", 101u});
     } else {
     }
-    uint32_t _anf4886 = (uint32_t)(_u_int & 2048u);
-    bool _anf4888 = (_anf4886 != 0u);
-    if (_anf4888) {
+    uint32_t _anf4905 = (uint32_t)(_u_int & 2048u);
+    bool _anf4907 = (_anf4905 != 0u);
+    if (_anf4907) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_sub_i64(int64_t a, int64_t b) { return kn_i64((uint64_t)a - (uint64_t)b); }\n", 101u});
     } else {
     }
-    uint32_t _anf4906 = (uint32_t)(_u_int & 4096u);
-    bool _anf4908 = (_anf4906 != 0u);
-    if (_anf4908) {
+    uint32_t _anf4925 = (uint32_t)(_u_int & 4096u);
+    bool _anf4927 = (_anf4925 != 0u);
+    if (_anf4927) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_mul_i64(int64_t a, int64_t b) { return kn_i64((uint64_t)a * (uint64_t)b); }\n", 101u});
     } else {
     }
-    uint32_t _anf4926 = (uint32_t)(_u_int & 8192u);
-    bool _anf4928 = (_anf4926 != 0u);
-    if (_anf4928) {
+    uint32_t _anf4945 = (uint32_t)(_u_int & 8192u);
+    bool _anf4947 = (_anf4945 != 0u);
+    if (_anf4947) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_div_i64(int64_t a, int64_t b) { if (b == 0) return 0; if (b == -1) return kn_i64(UINT64_C(0) - (uint64_t)a); return a / b; }\n", 150u});
     } else {
     }
-    uint32_t _anf4946 = (uint32_t)(_u_int & 16384u);
-    bool _anf4948 = (_anf4946 != 0u);
-    if (_anf4948) {
+    uint32_t _anf4965 = (uint32_t)(_u_int & 16384u);
+    bool _anf4967 = (_anf4965 != 0u);
+    if (_anf4967) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_mod_i64(int64_t a, int64_t b) { if (b == 0) return a; if (b == -1) return 0; return a % b; }\n", 118u});
     } else {
     }
-    uint32_t _anf4966 = (uint32_t)(_u_int & 32768u);
-    bool _anf4968 = (_anf4966 != 0u);
-    if (_anf4968) {
+    uint32_t _anf4985 = (uint32_t)(_u_int & 32768u);
+    bool _anf4987 = (_anf4985 != 0u);
+    if (_anf4987) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_shl_i64(int64_t a, int64_t b) { if (b < 0 || b >= 64) return 0; return kn_i64((uint64_t)a << (uint64_t)b); }\n", 134u});
     } else {
     }
-    uint32_t _anf4986 = (uint32_t)(_u_int & 65536u);
-    bool _anf4988 = (_anf4986 != 0u);
-    if (_anf4988) {
+    uint32_t _anf5005 = (uint32_t)(_u_int & 65536u);
+    bool _anf5007 = (_anf5005 != 0u);
+    if (_anf5007) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline int64_t kn_shr_i64(int64_t a, int64_t b) { if (b < 0 || b >= 64) return a < 0 ? -1 : 0; return a < 0 ? ~(~a >> b) : a >> b; }\n", 140u});
     } else {
     }
-    uint32_t _anf5006 = (uint32_t)(_u_int & 131072u);
-    bool _anf5008 = (_anf5006 != 0u);
-    if (_anf5008) {
+    uint32_t _anf5025 = (uint32_t)(_u_int & 131072u);
+    bool _anf5027 = (_anf5025 != 0u);
+    if (_anf5027) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline bool kn_ovf_add_i64(int64_t a, int64_t b) { return (b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b); }\n", 129u});
     } else {
     }
-    uint32_t _anf5026 = (uint32_t)(_u_int & 262144u);
-    bool _anf5028 = (_anf5026 != 0u);
-    if (_anf5028) {
+    uint32_t _anf5045 = (uint32_t)(_u_int & 262144u);
+    bool _anf5047 = (_anf5045 != 0u);
+    if (_anf5047) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline bool kn_ovf_sub_i64(int64_t a, int64_t b) { return (b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b); }\n", 129u});
     } else {
     }
-    uint32_t _anf5046 = (uint32_t)(_u_int & 524288u);
-    bool _anf5048 = (_anf5046 != 0u);
-    if (_anf5048) {
+    uint32_t _anf5065 = (uint32_t)(_u_int & 524288u);
+    bool _anf5067 = (_anf5065 != 0u);
+    if (_anf5067) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline bool kn_ovf_mul_i64(int64_t a, int64_t b) {\n    if (a == 0 || b == 0) return false;\n    if (a > 0) return b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a;\n    return b > 0 ? a < INT64_MIN / b : a < INT64_MAX / b;\n}\n", 227u});
     } else {
     }
-    uint32_t _anf5066 = (uint32_t)(_u_int & 4194304u);
-    bool _anf5068 = (_anf5066 != 0u);
-    if (_anf5068) {
+    uint32_t _anf5085 = (uint32_t)(_u_int & 4194304u);
+    bool _anf5087 = (_anf5085 != 0u);
+    if (_anf5087) {
         buf_push_str(&c->out_c, (KnStr){(const uint8_t*)"static inline uint32_t kn_nat_add(uint32_t a, uint32_t b) { if (a > 4294967295u - b) KN_TRAP(); return a + b; }\n", 112u});
     } else {
     }
-    bool _anf5085 = (_u_int != 0u);
-    if (_anf5085) {
+    bool _anf5104 = (_u_int != 0u);
+    if (_anf5104) {
         DynBuf_uint8_t_push(&c->out_c, (uint8_t)10u);
     } else {
     }
@@ -26718,6 +29792,11 @@ bool sig_is_decl(const Comp* restrict c, uint32_t d) {
         return true;
     } else {
     }
+    bool _anf6728 = sexp_head_is(c, d, (KnStr){(const uint8_t*)"inductive", 9u});
+    if (_anf6728) {
+        return true;
+    } else {
+    }
     return false;
 }
 
@@ -26738,10 +29817,10 @@ bool sig_name_matches(const Comp* restrict c, uint32_t d, const DynBuf_uint8_t* 
     }
     uint32_t nm0 = sexp_list_get(c, d, 1u);
     uint32_t nm = nm0;
-    bool _anf6809 = sexp_is_list(c, nm0);
-    if (_anf6809) {
-        uint32_t _anf6819 = sexp_list_get(c, nm0, 0u);
-        nm = _anf6819;
+    bool _anf6842 = sexp_is_list(c, nm0);
+    if (_anf6842) {
+        uint32_t _anf6852 = sexp_list_get(c, nm0, 0u);
+        nm = _anf6852;
     } else {
     }
     DynBuf_uint8_t nb = DynBuf_uint8_t_new(32u);
@@ -26928,46 +30007,46 @@ void print_usage(void) {
 
 bool test_prepare(const DynBuf_uint8_t* restrict path, DynBuf_uint8_t* restrict src) {
     Comp tc = comp_new();
-    uint32_t _anf7803 = pool_intern_buf(&tc, path);
-    uint32_t _f0 = src_file_register(&tc, _anf7803);
+    uint32_t _anf7836 = pool_intern_buf(&tc, path);
+    uint32_t _f0 = src_file_register(&tc, _anf7836);
     DynBuf_uint32_t forms = DynBuf_uint32_t_new(64u);
     bool pok = parse_src(&tc, src, &forms);
     DynBuf_uint8_t gen = DynBuf_uint8_t_new(1024u);
     uint32_t count = 0u;
     uint32_t i = 0u;
     while (true) {
-        uint32_t _anf7857 = (&forms)->len;
-        bool _anf7858 = (i < _anf7857);
-        bool _anf7859 = (pok && _anf7858);
-        if (_anf7859) {
+        uint32_t _anf7890 = (&forms)->len;
+        bool _anf7891 = (i < _anf7890);
+        bool _anf7892 = (pok && _anf7891);
+        if (_anf7892) {
         } else {
             break;
         }
         uint32_t f = DynBuf_uint32_t_get(&forms, i);
-        uint32_t _anf7874 = (uint32_t)(i + 1u);
-        i = _anf7874;
-        bool _anf7884 = sexp_head_is(&tc, f, (KnStr){(const uint8_t*)"fn", 2u});
-        bool _anf7885 = (!(_anf7884));
-        if (_anf7885) {
+        uint32_t _anf7907 = (uint32_t)(i + 1u);
+        i = _anf7907;
+        bool _anf7917 = sexp_head_is(&tc, f, (KnStr){(const uint8_t*)"fn", 2u});
+        bool _anf7918 = (!(_anf7917));
+        if (_anf7918) {
             continue;
         } else {
         }
-        uint32_t _anf7898 = sexp_list_len(&tc, f);
-        bool _anf7900 = (_anf7898 < 4u);
-        if (_anf7900) {
+        uint32_t _anf7931 = sexp_list_len(&tc, f);
+        bool _anf7933 = (_anf7931 < 4u);
+        if (_anf7933) {
             continue;
         } else {
         }
         uint32_t name = sexp_list_get(&tc, f, 1u);
-        bool _anf7925 = sexp_is_atom(&tc, name);
-        bool _anf7926 = (!(_anf7925));
-        if (_anf7926) {
+        bool _anf7958 = sexp_is_atom(&tc, name);
+        bool _anf7959 = (!(_anf7958));
+        if (_anf7959) {
             continue;
         } else {
         }
         uint32_t nsp = sexp_atom_span(&tc, name);
-        bool _anf7950 = span_eq_str(&tc, nsp, (KnStr){(const uint8_t*)"main", 4u});
-        if (_anf7950) {
+        bool _anf7983 = span_eq_str(&tc, nsp, (KnStr){(const uint8_t*)"main", 4u});
+        if (_anf7983) {
             err_at(&tc, name, (KnStr){(const uint8_t*)"kernc test generates main; this file must not define one (put the tests in a file that imports the module under test)", 117u});
             break;
         } else {
@@ -26978,24 +30057,24 @@ bool test_prepare(const DynBuf_uint8_t* restrict path, DynBuf_uint8_t* restrict 
         if (is_test) {
             uint32_t ps = sexp_list_get(&tc, f, 2u);
             uint32_t rt = sexp_list_get(&tc, f, 3u);
-            bool _anf8030 = sexp_head_is(&tc, ps, (KnStr){(const uint8_t*)"params", 6u});
-            uint32_t _anf8037 = sexp_list_len(&tc, ps);
-            bool _anf8039 = (_anf8037 == 1u);
-            bool no_params = (_anf8030 && _anf8039);
+            bool _anf8063 = sexp_head_is(&tc, ps, (KnStr){(const uint8_t*)"params", 6u});
+            uint32_t _anf8070 = sexp_list_len(&tc, ps);
+            bool _anf8072 = (_anf8070 == 1u);
+            bool no_params = (_anf8063 && _anf8072);
             bool ret_bool = false;
-            bool _anf8055 = sexp_head_is(&tc, rt, (KnStr){(const uint8_t*)"ret", 3u});
-            uint32_t _anf8062 = sexp_list_len(&tc, rt);
-            bool _anf8064 = (_anf8062 == 2u);
-            bool _anf8065 = (_anf8055 && _anf8064);
-            if (_anf8065) {
-                uint32_t _anf8079 = sexp_list_get(&tc, rt, 1u);
-                bool _anf8081 = sexp_atom_is(&tc, _anf8079, (KnStr){(const uint8_t*)"Bool", 4u});
-                ret_bool = _anf8081;
+            bool _anf8088 = sexp_head_is(&tc, rt, (KnStr){(const uint8_t*)"ret", 3u});
+            uint32_t _anf8095 = sexp_list_len(&tc, rt);
+            bool _anf8097 = (_anf8095 == 2u);
+            bool _anf8098 = (_anf8088 && _anf8097);
+            if (_anf8098) {
+                uint32_t _anf8112 = sexp_list_get(&tc, rt, 1u);
+                bool _anf8114 = sexp_atom_is(&tc, _anf8112, (KnStr){(const uint8_t*)"Bool", 4u});
+                ret_bool = _anf8114;
             } else {
             }
-            bool _anf8090 = (no_params && ret_bool);
-            bool _anf8091 = (!(_anf8090));
-            if (_anf8091) {
+            bool _anf8123 = (no_params && ret_bool);
+            bool _anf8124 = (!(_anf8123));
+            if (_anf8124) {
                 err_at(&tc, name, (KnStr){(const uint8_t*)"a test fn must take no parameters and return Bool: (fn test_x (params) (ret Bool) ...)", 86u});
                 free(nb.data);
                 break;
@@ -27006,27 +30085,27 @@ bool test_prepare(const DynBuf_uint8_t* restrict path, DynBuf_uint8_t* restrict 
             buf_push_str(&gen, (KnStr){(const uint8_t*)" ... \")\n    (if (", 17u});
             buf_push_buf(&gen, &nb);
             buf_push_str(&gen, (KnStr){(const uint8_t*)") (then (kn_test_say \"ok\\n\")) (else (kn_test_say \"FAIL\\n\") (assign failed (add32 failed 1))))\n", 94u});
-            uint32_t _anf8146 = (uint32_t)(count + 1u);
-            count = _anf8146;
+            uint32_t _anf8179 = (uint32_t)(count + 1u);
+            count = _anf8179;
         } else {
         }
         free(nb.data);
     }
     free(forms.data);
-    bool _anf8164 = tc.has_err;
-    bool _anf8165 = (!(_anf8164));
-    bool ok = _anf8165;
-    bool _anf8173 = (count == 0u);
-    bool _anf8174 = (ok && _anf8173);
-    if (_anf8174) {
+    bool _anf8197 = tc.has_err;
+    bool _anf8198 = (!(_anf8197));
+    bool ok = _anf8198;
+    bool _anf8206 = (count == 0u);
+    bool _anf8207 = (ok && _anf8206);
+    if (_anf8207) {
         bool es = err_start(&tc, 1u, 1u);
         err_append_str(&tc, (KnStr){(const uint8_t*)"no tests found: write top-level (fn test_x (params) (ret Bool) ...)", 67u});
         ok = false;
         (void)es;
     } else {
     }
-    bool _anf8203 = (!(ok));
-    if (_anf8203) {
+    bool _anf8236 = (!(ok));
+    if (_anf8236) {
         diag_flush(&tc);
         kn_write_buf(stderr, &tc.diag_text);
         comp_free(tc);
@@ -27053,8 +30132,8 @@ uint32_t fmt_main(uint32_t argc) {
     uint32_t first_file = argc;
     uint32_t ai = 2u;
     while (true) {
-        bool _anf8313 = (ai < argc);
-        if (_anf8313) {
+        bool _anf8346 = (ai < argc);
+        if (_anf8346) {
         } else {
             break;
         }
@@ -27063,32 +30142,32 @@ uint32_t fmt_main(uint32_t argc) {
         bool is_check = buf_eq_str(&arg, (KnStr){(const uint8_t*)"--check", 7u});
         bool is_w = buf_eq_str(&arg, (KnStr){(const uint8_t*)"-w", 2u});
         free(arg.data);
-        bool _anf8362 = (first_file == argc);
-        bool _anf8366 = (is_check || is_w);
-        bool _anf8367 = (_anf8362 && _anf8366);
-        if (_anf8367) {
+        bool _anf8395 = (first_file == argc);
+        bool _anf8399 = (is_check || is_w);
+        bool _anf8400 = (_anf8395 && _anf8399);
+        if (_anf8400) {
             if (is_check) {
                 mode = 1u;
             } else {
                 mode = 2u;
             }
-            uint32_t _anf8389 = (uint32_t)(ai + 1u);
-            ai = _anf8389;
+            uint32_t _anf8422 = (uint32_t)(ai + 1u);
+            ai = _anf8422;
             (void)ga;
             continue;
         } else {
         }
-        bool _anf8399 = (first_file == argc);
-        if (_anf8399) {
+        bool _anf8432 = (first_file == argc);
+        if (_anf8432) {
             first_file = ai;
         } else {
         }
-        uint32_t _anf8412 = (uint32_t)(ai + 1u);
-        ai = _anf8412;
+        uint32_t _anf8445 = (uint32_t)(ai + 1u);
+        ai = _anf8445;
         (void)ga;
     }
-    bool _anf8419 = (first_file >= argc);
-    if (_anf8419) {
+    bool _anf8452 = (first_file >= argc);
+    if (_anf8452) {
         print_usage();
         return 2u;
     } else {
@@ -27096,8 +30175,8 @@ uint32_t fmt_main(uint32_t argc) {
     uint32_t rc = 0u;
     uint32_t fi = first_file;
     while (true) {
-        bool _anf8442 = (fi < argc);
-        if (_anf8442) {
+        bool _anf8475 = (fi < argc);
+        if (_anf8475) {
         } else {
             break;
         }
@@ -27105,13 +30184,13 @@ uint32_t fmt_main(uint32_t argc) {
         bool gp = kn_argv_push(fi, &path);
         uint32_t r = fmt_file(&path, mode);
         free(path.data);
-        bool _anf8479 = (r > rc);
-        if (_anf8479) {
+        bool _anf8512 = (r > rc);
+        if (_anf8512) {
             rc = r;
         } else {
         }
-        uint32_t _anf8492 = (uint32_t)(fi + 1u);
-        fi = _anf8492;
+        uint32_t _anf8525 = (uint32_t)(fi + 1u);
+        fi = _anf8525;
         (void)gp;
     }
     return rc;
@@ -27123,7 +30202,7 @@ uint32_t explain_code(const DynBuf_uint8_t* restrict code) {
     bool found = false;
     uint32_t k = 1u;
     while (true) {
-        bool done = (k > 17u);
+        bool done = (k > 18u);
         if (done) {
             break;
         } else {
@@ -27167,16 +30246,16 @@ int main(int kn_argc, char** kn_argv) {
     kn_g_argc = kn_argc;
     kn_g_argv = kn_argv;
     uint32_t argc = (kn_g_argc > 0 ? (uint32_t)kn_g_argc : 0u);
-    bool _anf8741 = (argc >= 2u);
-    if (_anf8741) {
+    bool _anf8774 = (argc >= 2u);
+    if (_anf8774) {
         DynBuf_uint8_t cmd0 = DynBuf_uint8_t_new(16u);
         bool g0 = kn_argv_push(1u, &cmd0);
         bool is_lsp = buf_eq_str(&cmd0, (KnStr){(const uint8_t*)"lsp", 3u});
         free(cmd0.data);
         if (is_lsp) {
-            uint32_t _anf8780 = lsp_main();
+            uint32_t _anf8813 = lsp_main();
             (void)g0;
-            return (int)_anf8780;
+            return (int)_anf8813;
         } else {
         }
         (void)g0;
@@ -27215,12 +30294,12 @@ int main(int kn_argc, char** kn_argv) {
     } else {
     }
     if (is_fmt) {
-        uint32_t _anf8970 = fmt_main(argc);
+        uint32_t _anf9003 = fmt_main(argc);
         (void)g1;
         (void)is_check;
         (void)emits_c;
         (void)is_list;
-        return (int)_anf8970;
+        return (int)_anf9003;
     } else {
     }
     bool _a144a = (is_check || emits_c);
@@ -27361,9 +30440,9 @@ int main(int kn_argc, char** kn_argv) {
     } else {
     }
     if (is_test) {
-        bool _anf9691 = test_prepare(&in_path, &src);
-        bool _anf9692 = (!(_anf9691));
-        if (_anf9692) {
+        bool _anf9724 = test_prepare(&in_path, &src);
+        bool _anf9725 = (!(_anf9724));
+        if (_anf9725) {
             free(src.data);
             free(base_dir.data);
             comp_free(comp);

@@ -27,8 +27,15 @@
 ; TmInt / VlInt: the integer types other than U8 and U32; `a` is the kind
 ; code (width + 128 if signed): U16 = 16, U64 = 64, I32 = 160, I64 = 192.
 ; TmLit / VlLit: a = low 32 bits, b = high 32 bits, c = 1 if negative.
-; Multiplicity: 0 = Zero, 1 = One, 2 = Many
-; PMode: 0 = Zero, 1 = One, 2 = Many, 3 = Inout, 4 = Read
+; Multiplicity: 0 = Zero, 1 = One, 2 = Many, 5 = implicit (erased like 0)
+; PMode: 0 = Zero, 1 = One, 2 = Many, 3 = Inout, 4 = Read, 5 = imp
+; TmType / VlType: a sort. b = 1 is Prop, else a is the level of Type a.
+; TmPrf / VlPrf: a proof (a term whose type is a Prop) around its term/value;
+; conversion treats any two proofs of the same proposition as equal.
+; TmMeta: an implicit argument being inferred, a = index in Comp.metas.
+; TmIndCase: match on a user inductive; a = scrutinee, b = inductive index,
+; c = first TmIndClause (a = constructor index, b = field count, c = body,
+; d = next clause or none_id).
 
 (enum TermTag
   (TmVar)
@@ -66,7 +73,11 @@
   (TmNatCase)
   (TmVecCase)
   (TmEqOp)
-  (TmSubst))
+  (TmSubst)
+  (TmPrf)
+  (TmMeta)
+  (TmIndCase)
+  (TmIndClause))
 
 (struct TermNode
   (tag TermTag)
@@ -107,7 +118,8 @@
   (VlStruct)
   (VlEnum)
   (VlEqOp)
-  (VlSubst))
+  (VlSubst)
+  (VlPrf))
 
 (struct ValNode
   (tag ValTag)
@@ -126,10 +138,12 @@
   (env U32)
   (body U32))
 
+; EkIndCase: a = env, b = first clause term, c = inductive index.
 (enum ElimKind
   (EkApp)
   (EkNatCase)
-  (EkVecCase))
+  (EkVecCase)
+  (EkIndCase))
 
 (struct ElimNode
   (kind ElimKind)
@@ -162,6 +176,37 @@
 (struct FieldDef
   (name U32)
   (ty U32))
+
+; A user inductive (logic only): `Name params : sort`. Constructors are
+; globals without a body; a value built with one is the neutral constructor
+; applied to the parameters and fields. `large` is false for a Prop that is
+; not a subsingleton: matching on its proofs may only produce proofs.
+(struct IndDef
+  (name U32)
+  (nparams U32)
+  (is_prop Bool)
+  (level U32)
+  (cstart U32)
+  (clen U32)
+  (large Bool))
+
+(struct IndCtor
+  (name U32)
+  (ind U32)
+  (nfields U32)
+  (recmask U32)) ; bit i: field i has the inductive itself as its type
+
+; An implicit argument: created at depth `depth` (env `env`) by the
+; application `sexp`, for the parameter `name` of type `ty`. Once solved,
+; `sol` is a term at that depth.
+(struct MetaNode
+  (depth U32)
+  (env U32)
+  (ty U32)
+  (solved Bool)
+  (sol U32)
+  (sexp U32)
+  (name U32))
 
 (struct StructDefNode
   (name U32)
@@ -388,7 +433,16 @@
   (generics (DynBuf GenericDef))
   (gen_stack (DynBuf U32))
   (gen_validating Bool)
-  (anf_exp U32))
+  (anf_exp U32)
+  ; Logic: user inductives, implicit arguments (metavariables), nesting of
+  ; elaboration entry points, and leading implicit parameters of the def
+  ; being checked.
+  (inds (DynBuf IndDef))
+  (ind_ctors (DynBuf IndCtor))
+  (metas (DynBuf MetaNode))
+  (elab_nest U32)
+  (meta_mark U32)
+  (cur_def_nimp U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -443,6 +497,9 @@
     (let (1 brk_stack) (dbuf_new U32 16))
     (let (1 generics) (dbuf_new GenericDef 16))
     (let (1 gen_stack) (dbuf_new U32 8))
+    (let (1 inds) (dbuf_new IndDef 8))
+    (let (1 ind_ctors) (dbuf_new IndCtor 16))
+    (let (1 metas) (dbuf_new MetaNode 64))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -471,7 +528,8 @@
         false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 generics gen_stack false 4294967295))
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 generics gen_stack false 4294967295
+        inds ind_ctors metas 0 0 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -491,7 +549,11 @@
         _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ generics gen_stack _ _))
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ generics gen_stack _ _
+        inds ind_ctors metas _ _ _))
+    (dbuf_free inds)
+    (dbuf_free ind_ctors)
+    (dbuf_free metas)
     (dbuf_free generics)
     (dbuf_free gen_stack)
     (dbuf_free brk_stack)

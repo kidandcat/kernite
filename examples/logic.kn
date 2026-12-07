@@ -1,0 +1,103 @@
+; Logic with user inductives, universes, proof irrelevance and implicit
+; arguments. Everything here is checked at compile time and erased.
+
+; ---- Propositions -----------------------------------------------------------
+
+; Prop is the universe of propositions; a proof of a Prop is irrelevant: any
+; two proofs of the same proposition are definitionally equal.
+(inductive And (params (0 A Prop) (0 B Prop)) (ret Prop)
+  (conj (l A) (r B)))
+
+(inductive Or (params (0 A Prop) (0 B Prop)) (ret Prop)
+  (inl (a A))
+  (inr (b B)))
+
+(inductive True (params) (ret Prop) (I))
+
+(inductive False (params) (ret Prop))
+
+(inductive Exists (params (0 A Type) (0 P (-> A Prop))) (ret Prop)
+  (ex_intro (x A) (h (P x))))
+
+; (imp x T) parameters are implicit: callers omit them and the checker
+; solves them by unification; (@ f ...) passes every argument explicitly.
+(theorem and_comm (params (imp A Prop) (imp B Prop) (0 p (And A B))) (ret (And B A))
+  (match p
+    ((conj x y) (conj y x))))
+
+(theorem or_comm (params (imp A Prop) (imp B Prop) (0 p (Or A B))) (ret (Or B A))
+  (match p
+    ((inl x) (inr x))
+    ((inr y) (inl y))))
+
+; Ex falso: False has no constructors, so the match has no clauses.
+(theorem false_elim (params (imp A Prop) (0 f False)) (ret A)
+  (match f))
+
+(theorem zero_exists (params) (ret (Exists Nat (lam (n) (Eq Nat n Z))))
+  (ex_intro Z refl))
+
+; Proof irrelevance: two proofs of A /\ B are equal by refl.
+(theorem and_irrelevant (params (imp A Prop) (imp B Prop) (0 p (And A B)) (0 q (And A B)))
+  (ret (Eq (And A B) p q))
+  refl)
+
+; Equality proofs are irrelevant too (Eq lives in Prop).
+(theorem eq_irrelevant (params (0 x Nat) (0 y Nat) (0 p (Eq Nat x y)) (0 q (Eq Nat x y)))
+  (ret (Eq (Eq Nat x y) p q))
+  refl)
+
+; Impredicative Prop: quantifying over all propositions is still a Prop.
+(def Not (params (0 P Prop)) (ret Prop) (-> P False))
+
+(def AllProps (params) (ret Prop) (Pi (0 P Prop) (-> P P)))
+
+(theorem all_props (params) (ret (AllProps)) (lam (P p) p))
+
+; ---- Data in Type -----------------------------------------------------------
+
+(inductive List (params (0 A Type)) (ret Type)
+  (lnil)
+  (lcons (h A) (t (List A))))
+
+(def len (params (imp A Type) (w xs (List A))) (ret Nat)
+  (match xs
+    (lnil Z)
+    ((lcons h t) (S (len t)))))
+
+(def app (params (imp A Type) (w xs (List A)) (w ys (List A))) (ret (List A))
+  (match xs
+    (lnil ys)
+    ((lcons h t) (lcons h (app t ys)))))
+
+(theorem app_example (params)
+  (ret (Eq Nat (len (app (lcons 1 (lcons 2 lnil)) (lcons 3 lnil))) 3))
+  refl)
+
+(theorem app_nil (params (imp A Type) (w xs (List A))) (ret (Eq (List A) (app xs lnil) xs))
+  (match xs
+    (lnil refl)
+    ((lcons h t) (cong (lcons h) (app_nil t)))))
+
+(theorem len_app (params (imp A Type) (w xs (List A)) (w ys (List A)))
+  (ret (Eq Nat (len (app xs ys)) (add (len xs) (len ys))))
+  (match xs
+    (lnil refl)
+    ((lcons h t) (cong S (len_app t ys)))))
+
+; ---- Universes ----------------------------------------------------------------
+
+; Type is (Type 0) : (Type 1) : (Type 2) ...; Prop : Type. A type that
+; quantifies over Type lives one level up.
+(def Endo (params) (ret (Type 1)) (Pi (0 A Type) (-> A A)))
+
+(def endo_id (params) (ret (Endo)) (lam (A x) x))
+
+; An inductive that stores a Type must be declared one universe up.
+(inductive Pack (params) (ret (Type 1))
+  (pack (T Type) (v T)))
+
+; Implicit arguments with an explicit escape hatch.
+(def id (params (imp A Type) (w x A)) (ret A) x)
+
+(theorem id_example (params) (ret (Eq Nat (id 5) (@ id Nat 5))) refl)

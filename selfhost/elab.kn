@@ -111,6 +111,10 @@
   (body
     (let (w r01) (span_eq_str (read c) sp "Type"))
     (if r01 (then (return true)) (else))
+    (if (span_eq_str (read c) sp "Prop") (then (return true)))
+    (if (span_eq_str (read c) sp "imp") (then (return true)))
+    (if (span_eq_str (read c) sp "@") (then (return true)))
+    (if (span_eq_str (read c) sp "inductive") (then (return true)))
     (let (w r02) (span_eq_str (read c) sp "Nat"))
     (if r02 (then (return true)) (else))
     (let (w r03) (span_eq_str (read c) sp "U32"))
@@ -253,14 +257,14 @@
     (let (w a) (get nd a))
     (match k
       (SkNum (let (w small) (eq32 (get nd b) 0)) (let (w is0) (andb small (eq32 a 0))) (if is0 (then (return 0)) (else)) (let (w is1) (andb small (eq32 a 1))) (if is1 (then (return 1)) (else)))
-      (SkAtom (let (w iw) (span_eq_str (read c) a "w")) (if iw (then (return 2)) (else)) (let (w ii) (span_eq_str (read c) a "inout")) (if ii (then (return 3)) (else)) (let (w ir) (span_eq_str (read c) a "read")) (if ir (then (return 4)) (else)))
+      (SkAtom (let (w iw) (span_eq_str (read c) a "w")) (if iw (then (return 2)) (else)) (let (w ii) (span_eq_str (read c) a "inout")) (if ii (then (return 3)) (else)) (let (w ir) (span_eq_str (read c) a "read")) (if ir (then (return 4)) (else)) (if (span_eq_str (read c) a "imp") (then (return 5))))
       (_))
     (let (w _a5) (get nd line))
     (let (w _a6) (get nd col))
     (let (w ok) (err_start (inout c) _a5 _a6))
     (if ok
       (then
-        (err_append_str (inout c) "expected a multiplicity (0, 1, w) or mode (inout, read), found '")
+        (err_append_str (inout c) "expected a multiplicity (0, 1, w, imp) or mode (inout, read), found '")
         (err_append_sexp (inout c) sexp_id)
         (err_append_str (inout c) "'"))
       (else))
@@ -272,6 +276,7 @@
     (if is0 (then (return 0)) (else))
     (let (w is1) (eq32 m 1))
     (if is1 (then (return 1)) (else))
+    (if (eq32 m 5) (then (return 5)))
     (return 2)))
 
 (fn span_list_contains (params (read c Comp) (read list (DynBuf U32)) (w sp U32)) (ret Bool)
@@ -561,7 +566,15 @@
     (let (w ok) (err_start (inout c) _a25 _a26))
     (if ok
       (then
-        (err_append_str (inout c) "type mismatch in '")
+        (var both_sorts Bool false)
+        (let (w ev) (core_force (inout c) exp_v))
+        (let (w fv) (core_force (inout c) fnd_v))
+        (match (get (dbuf_get (field c vals) ev) tag)
+          (VlType (match (get (dbuf_get (field c vals) fv) tag) (VlType (assign both_sorts true)) (_)))
+          (_))
+        (if both_sorts
+          (then (err_append_str (inout c) "universe level too small in '"))
+          (else (err_append_str (inout c) "type mismatch in '")))
         (err_append_sexp (inout c) e)
         (err_append_str (inout c) "': expected ")
         (let (1 te) (dbuf_new U8 64))
@@ -574,7 +587,9 @@
         (ctx_show_val_to_buf (inout c) ctx fnd_v (inout tf))
         (buf_push_buf (inout (field c err_buf)) (read tf))
         (buf_push_buf (inout (field c err_fnd)) (read tf))
-        (dbuf_free tf))
+        (dbuf_free tf)
+        (if both_sorts
+          (then (err_append_str (inout c) " (Prop : Type, (Type n) : (Type n+1), so no universe contains itself)"))))
       (else))))
 
 (fn elab_check_arity (params (inout c Comp) (w e U32) (w expected U32)) (ret Bool)
@@ -603,9 +618,215 @@
 
 (fn elab_check_type (params (inout c Comp) (w ctx Ctx) (w e U32)) (ret U32)
   (body
-    (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
-    (let (w t) (elab_check (inout c) ctx e vtype))
-    (return t)))
+    (let (w r) (elab_sort (inout c) ctx e))
+    (return (get r term))))
+
+; Elaborates a type: the term and its sort (a VlType: Prop or Type n).
+(fn elab_sort (params (inout c Comp) (w ctx Ctx) (w e U32)) (ret InferRes)
+  (body
+    (let (w mark) (elab_enter (inout c)))
+    (let (w r) (elab_infer (inout c) ctx e))
+    (elab_leave (inout c) mark)
+    (if (get c has_err) (then (return (InferRes 0 0))))
+    (let (w ty) (core_force (inout c) (get r ty)))
+    (match (get (dbuf_get (field c vals) ty) tag)
+      (VlType (return (InferRes (get r term) ty)))
+      (_
+        (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
+        (elab_type_mismatch (inout c) ctx e vtype ty)
+        (return (InferRes 0 0))))))
+
+; Level of a sort, Prop counting as 0.
+(fn sort_level (params (read c Comp) (w s U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) s))
+    (if (eq32 (get nd b) 1) (then (return 0)))
+    (return (get nd a))))
+
+(fn sort_is_prop (params (read c Comp) (w s U32)) (ret Bool)
+  (body (return (eq32 (get (dbuf_get (field c vals) s) b) 1))))
+
+; The sort of (Pi (x A) B): Prop if B is a Prop (impredicative), else the
+; larger of the two levels.
+(fn elab_pi_sort (params (inout c Comp) (w sa U32) (w sb U32)) (ret U32)
+  (body
+    (if (sort_is_prop (read c) sb) (then (return sb)))
+    (let (w la) (sort_level (read c) sa))
+    (let (w lb) (sort_level (read c) sb))
+    (if (gt32 la lb) (then (return (mk_val (inout c) VlType la 0 0 0))))
+    (return (mk_val (inout c) VlType lb 0 0 0))))
+
+; (Type n): the universe of level n, itself in Type n+1.
+(fn elab_type_n (params (inout c Comp) (w e U32)) (ret InferRes)
+  (body
+    (if (notb (elab_check_arity (inout c) e 1)) (then (return (InferRes 0 0))))
+    (let (w a) (sexp_list_get (read c) e 1))
+    (let (w nd) (dbuf_get (field c sexps) a))
+    (var ok Bool false)
+    (match (get nd kind) (SkNum (assign ok (andb (eq32 (get nd b) 0) (lt32 (get nd a) 1000)))) (_))
+    (if (notb ok) (then (err_at (inout c) a "expected a universe level 0 .. 999, as in (Type 1)") (return (InferRes 0 0))))
+    (let (w n) (get nd a))
+    (return (InferRes (mk_term (inout c) TmType n 0 0 0) (mk_val (inout c) VlType (add32 n 1) 0 0 0)))))
+
+; Cumulativity: Prop <= Type 0 <= Type 1 <= ..., covariant in Pi codomains.
+; Everything else is conversion.
+(fn core_sub (params (inout c Comp) (w d U32) (w va0 U32) (w vb0 U32)) (ret Bool)
+  (body
+    (let (w va) (core_force (inout c) va0))
+    (let (w vb) (core_force (inout c) vb0))
+    (let (w na) (dbuf_get (field c vals) va))
+    (let (w nb) (dbuf_get (field c vals) vb))
+    (var ta U32 0)
+    (var tb U32 0)
+    (match (get na tag) (VlType (assign ta 1)) (VlPi (assign ta 2)) (_))
+    (match (get nb tag) (VlType (assign tb 1)) (VlPi (assign tb 2)) (_))
+    (if (andb (eq32 ta 1) (eq32 tb 1))
+      (then
+        (if (eq32 (get na b) 1) (then (return true)))
+        (if (eq32 (get nb b) 1) (then (return false)))
+        (return (le32 (get na a) (get nb a)))))
+    (if (andb (eq32 ta 2) (eq32 tb 2))
+      (then
+        (if (ne32 (get na a) (get nb a)) (then (return false)))
+        (if (notb (core_conv (inout c) d (get na c) (get nb c))) (then (return false)))
+        (let (w x) (vl_var (inout c) d))
+        (let (w r1) (core_apply_clos1 (inout c) (get na d) x))
+        (let (w r2) (core_apply_clos1 (inout c) (get nb d) x))
+        (return (core_sub (inout c) (add32 d 1) r1 r2))))
+    (return (core_conv (inout c) d va vb))))
+
+; The type of a neutral value (variable, global or implicit argument applied
+; to arguments), or none_id when it has a case in its spine.
+(fn elab_neu_type (params (inout c Comp) (w ctx Ctx) (w v U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w nd) (dbuf_get (field c vals) v))
+    (var ty U32 none)
+    (let (w hk) (get nd a))
+    (if (eq32 hk 0)
+      (then
+        (if (ge32 (get nd b) (get ctx depth)) (then (return none)))
+        (assign ty (u32list_get_level (read c) (get ctx types) (get nd b)))))
+    (if (eq32 hk 1)
+      (then
+        (let (w gi) (find_gdef (read c) (get nd b)))
+        (if (eq32 gi none) (then (return none)))
+        (assign ty (get (dbuf_get (field c gdefs) gi) ty))))
+    (if (eq32 hk 2) (then (assign ty (get (dbuf_get (field c metas) (get nd b)) ty))))
+    (let (1 args) (dbuf_new U32 4))
+    (let (w all_app) (core_spine_args (read c) (get nd c) (get nd d) (inout args)))
+    (if (notb all_app) (then (dbuf_free args) (return none)))
+    (var i U32 0)
+    (while (lt32 i (dbuf_len args))
+      (let (w tv) (core_force (inout c) ty))
+      (let (w tn) (dbuf_get (field c vals) tv))
+      (var is_pi Bool false)
+      (match (get tn tag) (VlPi (assign is_pi true)) (_))
+      (if (notb is_pi) (then (assign ty none) (break)))
+      (assign ty (core_apply_clos1 (inout c) (get tn d) (dbuf_get args i)))
+      (assign i (add32 i 1)))
+    (dbuf_free args)
+    (return ty)))
+
+; True if the type `ty` is a proposition (its sort is Prop): Eq, a Pi whose
+; codomain is a proposition, or a neutral whose type is Prop (a user
+; inductive in Prop, a variable P : Prop, ...).
+(fn elab_type_is_prop (params (inout c Comp) (w ctx Ctx) (w ty0 U32)) (ret Bool)
+  (body
+    (let (w ty) (core_force (inout c) ty0))
+    (let (w nd) (dbuf_get (field c vals) ty))
+    (match (get nd tag)
+      (VlEq (return true))
+      (VlPi
+        (if (ge32 (get nd a) 10) (then (return false)))
+        (let (w x) (vl_var (inout c) (get ctx depth)))
+        (let (w us) (pool_intern_str (inout c) "_"))
+        (let (w c2) (ctx_bind (inout c) ctx us (get nd c)))
+        (return (elab_type_is_prop (inout c) c2 (core_apply_clos1 (inout c) (get nd d) x))))
+      (VlNeu
+        (let (w t) (elab_neu_type (inout c) ctx ty))
+        (if (eq32 t (none_id)) (then (return false)))
+        (let (w tf) (core_force (inout c) t))
+        (let (w tn) (dbuf_get (field c vals) tf))
+        (match (get tn tag)
+          (VlType (return (eq32 (get tn b) 1)))
+          (_ (return false))))
+      (_ (return false)))))
+
+; ---- Implicit arguments ----
+; Elaboration entry points (elab_check, elab_sort) nest; when the outermost
+; one returns, every implicit argument it created must have been solved.
+(fn elab_enter (params (inout c Comp)) (ret U32)
+  (body
+    (let (w n) (get c elab_nest))
+    (if (eq32 n 0) (then (set! c meta_mark (dbuf_len (field c metas)))))
+    (set! c elab_nest (add32 n 1))
+    (return n)))
+
+(fn elab_leave (params (inout c Comp) (w n U32)) (ret Unit)
+  (body
+    (set! c elab_nest n)
+    (if (ne32 n 0) (then (return)))
+    (if (get c has_err) (then (return)))
+    (var i U32 (get c meta_mark))
+    (while (lt32 i (dbuf_len (field c metas)))
+      (let (w mn) (dbuf_get (field c metas) i))
+      (if (notb (get mn solved))
+        (then
+          (let (w e) (get mn sexp))
+          (if (err_at_start (inout c) e)
+            (then
+              (err_append_str (inout c) "cannot infer the implicit argument '")
+              (err_append_span (inout c) (get mn name))
+              (err_append_str (inout c) "' of '")
+              (err_append_sexp (inout c) (sexp_list_get (read c) e 0))
+              (err_append_str (inout c) "'; pass every argument explicitly with (@ ")
+              (err_append_sexp (inout c) (sexp_list_get (read c) e 0))
+              (err_append_str (inout c) " ...)")))
+          (return)))
+      (assign i (add32 i 1)))))
+
+; Applies `ft : fty` to a fresh implicit argument for each leading (imp x A)
+; of its type.
+(fn elab_insert_imps (params (inout c Comp) (w ctx Ctx) (w e U32) (w ft0 U32) (w fty0 U32)) (ret InferRes)
+  (body
+    (var ft U32 ft0)
+    (var fty U32 fty0)
+    (while true
+      (assign fty (core_force (inout c) fty))
+      (let (w nd) (dbuf_get (field c vals) fty))
+      (var is_imp Bool false)
+      (match (get nd tag) (VlPi (assign is_imp (eq32 (get nd a) 5))) (_))
+      (if (notb is_imp) (then (break)))
+      (let (w id) (dbuf_len (field c metas)))
+      (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get nd c) false 0 e (get nd b)))
+      (let (w mv) (mk_val (inout c) VlNeu 2 id 0 0))
+      (assign fty (core_apply_clos1 (inout c) (get nd d) mv))
+      (assign ft (mk_term (inout c) TmApp ft (mk_term (inout c) TmMeta id 0 0 0) 0 0)))
+    (return (InferRes ft fty))))
+
+; A fresh implicit argument of type `ty`, created while elaborating `e`.
+(fn elab_fresh_meta (params (inout c Comp) (w ctx Ctx) (w e U32) (w ty U32) (w name Str)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c metas)))
+    (let (w nm) (pool_intern_str (inout c) name))
+    (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) ty false 0 e nm))
+    (return (mk_val (inout c) VlNeu 2 id 0 0))))
+
+; True if `v` is a still unknown implicit argument.
+(fn elab_is_meta (params (inout c Comp) (w v U32)) (ret Bool)
+  (body
+    (let (w f) (core_force (inout c) v))
+    (let (w nd) (dbuf_get (field c vals) f))
+    (match (get nd tag)
+      (VlNeu (return (andb (eq32 (get nd a) 2) (eq32 (get nd d) 0))))
+      (_ (return false)))))
+
+; (@ f a1 a2 ...): every argument explicit, implicit ones included.
+(fn elab_infer_explicit (params (inout c Comp) (w ctx Ctx) (w e U32)) (ret InferRes)
+  (body
+    (if (lt32 (sexp_list_len (read c) e) 2) (then (err_at (inout c) e "expected (@ f args...)") (return (InferRes 0 0))))
+    (return (elab_infer_app_at (inout c) ctx e (sexp_list_get (read c) e 1) 2 true))))
 
 ;; (Fn (T1 (read T2) (inout T3)) R): the type of a pointer to a fn without
 ;; environment. It is a non-dependent Pi whose multiplicity is 10 + the
@@ -675,7 +896,7 @@
       (SkAtom (let (w r) (elab_infer_atom (inout c) ctx e a)) (return r))
       (SkList (let (w empty) (eq32 b 0)) (if empty
           (then (err_at (inout c) e "empty expression '()'") (let (w r) (InferRes 0 0)) (return r))
-          (else)) (let (w head) (sexp_list_get (read c) e 0)) (let (w hsp) (sexp_atom_span (read c) head)) (if (ne32 hsp (none_id)) (then (let (w gi) (find_generic (read c) hsp)) (if (ne32 gi (none_id)) (then (return (elab_gen_app (inout c) ctx e gi)))))) (let (w is_S) (sexp_atom_is (read c) head "S")) (if is_S
+          (else)) (let (w head) (sexp_list_get (read c) e 0)) (let (w hsp) (sexp_atom_span (read c) head)) (if (ne32 hsp (none_id)) (then (let (w gi) (find_generic (read c) hsp)) (if (ne32 gi (none_id)) (then (return (elab_gen_app (inout c) ctx e gi)))))) (if (sexp_atom_is (read c) head "Type") (then (return (elab_type_n (inout c) e)))) (if (sexp_atom_is (read c) head "@") (then (return (elab_infer_explicit (inout c) ctx e)))) (let (w is_S) (sexp_atom_is (read c) head "S")) (if is_S
           (then
             (let (w aok) (elab_check_arity (inout c) e 1))
             (let (w na) (notb aok))
@@ -724,19 +945,21 @@
             (let (w x) (check_name (inout c) b1))
             (let (w _a31) (get c has_err))
             (if _a31 (then (let (w r) (InferRes 0 0)) (return r)) (else))
-            (let (w at) (elab_check_type (inout c) ctx b2))
+            (let (w ats) (elab_sort (inout c) ctx b2))
+            (let (w at) (get ats term))
             (let (w _a32) (get c has_err))
             (if _a32 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w _a33) (get ctx env))
             (let (w av) (core_eval (inout c) _a33 at))
             (let (w c2) (ctx_bind (inout c) ctx x av))
             (let (w a1) (sexp_list_get (read c) e 2))
-            (let (w bt) (elab_check_type (inout c) c2 a1))
+            (let (w bts) (elab_sort (inout c) c2 a1))
+            (let (w bt) (get bts term))
             (let (w _a34) (get c has_err))
             (if _a34 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w mult) (pmode_mult pm))
             (let (w pt) (mk_term (inout c) TmPi mult x at bt))
-            (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
+            (let (w vt) (elab_pi_sort (inout c) (get ats ty) (get bts ty)))
             (let (w r) (InferRes pt vt))
             (return r))
           (else)) (if (sexp_atom_is (read c) head "Fn") (then (return (elab_fn_type (inout c) ctx e)))) (let (w is_arr) (sexp_atom_is (read c) head "->")) (if is_arr
@@ -746,18 +969,20 @@
             (if na (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w a0) (sexp_list_get (read c) e 1))
             (let (w a1) (sexp_list_get (read c) e 2))
-            (let (w at) (elab_check_type (inout c) ctx a0))
+            (let (w ats) (elab_sort (inout c) ctx a0))
+            (let (w at) (get ats term))
             (let (w _a35) (get c has_err))
             (if _a35 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w _a36) (get ctx env))
             (let (w av) (core_eval (inout c) _a36 at))
             (let (w us) (pool_intern_str (inout c) "_"))
             (let (w c2) (ctx_bind (inout c) ctx us av))
-            (let (w bt) (elab_check_type (inout c) c2 a1))
+            (let (w bts) (elab_sort (inout c) c2 a1))
+            (let (w bt) (get bts term))
             (let (w _a37) (get c has_err))
             (if _a37 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w pt) (mk_term (inout c) TmPi 2 us at bt))
-            (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
+            (let (w vt) (elab_pi_sort (inout c) (get ats ty) (get bts ty)))
             (let (w r) (InferRes pt vt))
             (return r))
           (else)) (let (w is_Eq) (sexp_atom_is (read c) head "Eq")) (if is_Eq
@@ -780,7 +1005,7 @@
             (let (w _a41) (get c has_err))
             (if _a41 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w et) (mk_term (inout c) TmEq at xt yt 0))
-            (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
+            (let (w vt) (mk_val (inout c) VlType 0 1 0 0))
             (let (w r) (InferRes et vt))
             (return r))
           (else)) (let (w is_Vec) (sexp_atom_is (read c) head "Vec")) (let (w is_Array) (sexp_atom_is (read c) head "Array")) (let (w is_va) (orb is_Vec is_Array)) (if is_va
@@ -794,14 +1019,15 @@
             (let (w nt) (elab_check (inout c) ctx a0 vnat))
             (let (w _a42) (get c has_err))
             (if _a42 (then (let (w r) (InferRes 0 0)) (return r)) (else))
-            (let (w at) (elab_check_type (inout c) ctx a1))
+            (let (w ats) (elab_sort (inout c) ctx a1))
+            (let (w at) (get ats term))
             (let (w _a43) (get c has_err))
             (if _a43 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (var tt U32 0)
             (if is_Vec
               (then (let (w t) (mk_term (inout c) TmVec nt at 0 0)) (assign tt t))
               (else (let (w t) (mk_term (inout c) TmArray nt at 0 0)) (assign tt t)))
-            (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
+            (let (w vt) (mk_val (inout c) VlType (sort_level (read c) (get ats ty)) 0 0 0))
             (let (w r) (InferRes tt vt))
             (return r))
           (else)) (let (w is_db) (sexp_atom_is (read c) head "DynBuf")) (if is_db
@@ -1003,8 +1229,10 @@
     (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
     (let (w i1) (span_eq_str (read c) sp "Type"))
     (if i1
-      (then (let (w t) (mk_term (inout c) TmType 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
+      (then (let (w t) (mk_term (inout c) TmType 0 0 0 0)) (return (InferRes t (mk_val (inout c) VlType 1 0 0 0))))
       (else))
+    (if (span_eq_str (read c) sp "Prop")
+      (then (return (InferRes (mk_term (inout c) TmType 0 1 0 0) vtype))))
     (let (w i2) (span_eq_str (read c) sp "Nat"))
     (if i2
       (then (let (w t) (mk_term (inout c) TmNat 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
@@ -1193,9 +1421,16 @@
     (return r)))
 
 (fn elab_infer_app (params (inout c Comp) (w ctx Ctx) (w e U32) (w head U32)) (ret InferRes)
+  (body (return (elab_infer_app_at (inout c) ctx e head 1 false))))
+
+; Arguments are the kids from `first` on. Unless `explicit`, each leading
+; (imp x A) parameter gets a fresh implicit argument solved by unification.
+(fn elab_infer_app_at (params (inout c Comp) (w ctx Ctx) (w e U32) (w head U32) (w first U32) (w explicit Bool)) (ret InferRes)
   (body
     (let (w len) (sexp_list_len (read c) e))
-    (let (w nargs) (sub32 len 1))
+    (let (w nargs) (sub32 len first))
+    (var nimp U32 0)
+    (if (notb explicit) (then (assign nimp (get c cur_def_nimp))))
     (let (w none) (none_id))
     (let (w hsp) (sexp_atom_span (read c) head))
     (var is_rec_self Bool false)
@@ -1213,7 +1448,7 @@
             (if cond
               (then
                 (assign is_rec_self true)
-                (let (w ar) (get c cur_def_arity))
+                (let (w ar) (sub32 (get c cur_def_arity) nimp))
                 (let (w bad_ar) (ne32 nargs ar))
                 (if bad_ar
                   (then
@@ -1226,7 +1461,7 @@
                 (while true
                   (let (w done) (ge32 i nargs))
                   (if done (then (break)) (else))
-                  (let (w i1) (add32 i 1))
+                  (let (w i1) (add32 i first))
                   (let (w arg) (sexp_list_get (read c) e i1))
                   (let (w asp) (sexp_atom_span (read c) arg))
                   (let (w is_at) (ne32 asp none))
@@ -1236,7 +1471,7 @@
                       (let (w found_a) (ne32 alvl none))
                       (if found_a
                         (then
-                          (let (w hd) (ctx_has_decr (read c) ctx alvl i))
+                          (let (w hd) (ctx_has_decr (read c) ctx alvl (add32 i nimp)))
                           (if hd (then (assign ok_decr true) (break)) (else)))
                         (else)))
                     (else))
@@ -1272,10 +1507,16 @@
         (assign fty _a106)))
     (var i U32 0)
     (while true
+      (if (notb explicit)
+        (then
+          (let (w ir) (elab_insert_imps (inout c) ctx e ft fty))
+          (assign ft (get ir term))
+          (assign fty (get ir ty))))
       (let (w done) (ge32 i nargs))
       (if done (then (break)) (else))
-      (let (w i1) (add32 i 1))
+      (let (w i1) (add32 i first))
       (let (w arg) (sexp_list_get (read c) e i1))
+      (assign fty (core_force (inout c) fty))
       (let (w fnd) (dbuf_get (field c vals) fty))
       (let (w ftag) (get fnd tag))
       (var is_pi Bool false)
@@ -1391,8 +1632,20 @@
           (else)) (let (w _a129) (get ctx depth)) (let (w vd) (vl_var (inout c) _a129)) (let (w bval) (core_apply_clos1 (inout c) cod vd)) (let (w _a130) (get ctx env)) (let (w _a131) (get fr term)) (let (w fv) (core_eval (inout c) _a130 _a131)) (let (w r) (CongFnRes fv bval)) (return r))
       (_ (err_at (inout c) f "cong: expected a function") (let (w r) (CongFnRes 0 0)) (return r)))))
 
+; Checks `e` against `ty`. A term whose type is a proposition is wrapped in
+; TmPrf, which makes it irrelevant for conversion.
 (fn elab_check (params (inout c Comp) (w ctx Ctx) (w e U32) (w ty U32)) (ret U32)
   (body
+    (let (w mark) (elab_enter (inout c)))
+    (let (w t) (elab_check_raw (inout c) ctx e ty))
+    (elab_leave (inout c) mark)
+    (if (get c has_err) (then (return 0)))
+    (if (elab_type_is_prop (inout c) ctx ty) (then (return (mk_term (inout c) TmPrf t 0 0 0))))
+    (return t)))
+
+(fn elab_check_raw (params (inout c Comp) (w ctx Ctx) (w e U32) (w ty0 U32)) (ret U32)
+  (body
+    (let (w ty) (core_force (inout c) ty0))
     (let (w snd) (dbuf_get (field c sexps) e))
     (let (w sk) (get snd kind))
     (let (w sa) (get snd a))
@@ -1423,6 +1676,11 @@
     (let (w is_nil) (sexp_atom_is (read c) e "nil"))
     (if is_nil
       (then
+        (match tt
+          (VlVec
+            (if (elab_is_meta (inout c) (get tnd a))
+              (then (let (w zv) (mk_val (inout c) VlZero 0 0 0 0)) (let (w ok) (core_conv (inout c) (get ctx depth) (get tnd a) zv)))))
+          (_))
         (match tt
           (VlVec (let (w vn) (get tnd a)) (let (w nnd) (dbuf_get (field c vals) (core_nat_view (inout c) vn))) (let (w ntg) (get nnd tag)) (match ntg
               (VlZero (let (w t) (mk_term (inout c) TmNil 0 0 0 0)) (return t))
@@ -1521,6 +1779,15 @@
     (if c_check
       (then
         (match tt
+          (VlVec
+            (if (elab_is_meta (inout c) (get tnd a))
+              (then
+                (let (w natv) (mk_val (inout c) VlNat 0 0 0 0))
+                (let (w kv) (elab_fresh_meta (inout c) ctx e natv "k"))
+                (let (w sv) (mk_val (inout c) VlSucc kv 0 0 0))
+                (let (w ok) (core_conv (inout c) (get ctx depth) (get tnd a) sv)))))
+          (_))
+        (match tt
           (VlVec (let (w vn) (get tnd a)) (let (w va) (get tnd b)) (let (w nnd) (dbuf_get (field c vals) (core_nat_view (inout c) vn))) (let (w ntg) (get nnd tag)) (match ntg
               (VlSucc (let (w kv) (get nnd a)) (let (w a1) (sexp_list_get (read c) e 1)) (let (w a2) (sexp_list_get (read c) e 2)) (let (w ht) (elab_check (inout c) ctx a1 va)) (let (w _a141) (get c has_err)) (if _a141 (then (return 0)) (else)) (let (w vka) (mk_val (inout c) VlVec kv va 0 0)) (let (w tlt) (elab_check (inout c) ctx a2 vka)) (let (w _a142) (get c has_err)) (if _a142 (then (return 0)) (else)) (let (w _a143) (get ctx depth)) (let (w kt) (core_quote (inout c) _a143 kv)) (let (w ct) (mk_term (inout c) TmCons kt ht tlt 0)) (return ct))
               (_ (err_at (inout c) e "cons builds a non-empty Vec, but expected length is not S") (return 0))))
@@ -1528,12 +1795,14 @@
       (else))
     (let (w is_match) (sexp_head_is (read c) e "match"))
     (if is_match (then (let (w t) (elab_check_match (inout c) ctx e ty)) (return t)) (else))
+    (let (w ca) (elab_check_app_imp (inout c) ctx e ty))
+    (if (ne32 ca (none_id)) (then (return ca)))
     (let (w ir) (elab_infer (inout c) ctx e))
     (let (w _a144) (get c has_err))
     (if _a144 (then (return 0)) (else))
     (let (w _a145) (get ctx depth))
     (let (w _a146) (get ir ty))
-    (let (w cok) (core_conv (inout c) _a145 _a146 ty))
+    (let (w cok) (core_sub (inout c) _a145 _a146 ty))
     (if cok
       (then (let (w _a147) (get ir term)) (return _a147))
       (else (let (w _a148) (get ir ty)) (elab_type_mismatch (inout c) ctx e ty _a148) (return 0)))))
@@ -1653,6 +1922,484 @@
       (else))
     (return out)))
 
+; ---- User inductives (logic only) -----------------------------------------
+(fn find_ind (params (read c Comp) (w name U32)) (ret U32)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len (field c inds)))
+      (if (span_eq (read c) (get (dbuf_get (field c inds) i) name) name) (then (return i)))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
+(fn sexp_mentions (params (read c Comp) (w s U32) (w name U32)) (ret Bool)
+  (body
+    (let (w sp) (sexp_atom_span (read c) s))
+    (if (ne32 sp (none_id)) (then (return (span_eq (read c) sp name))))
+    (if (notb (sexp_is_list (read c) s)) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i (sexp_list_len (read c) s))
+      (if (sexp_mentions (read c) (sexp_list_get (read c) s i) name) (then (return true)))
+      (assign i (add32 i 1)))
+    (return false)))
+
+; How a field type mentions the inductive `name` being declared: 0 not at
+; all, 1 exactly as (name params...), 2 as the result of a function field,
+; 3 anywhere else (not strictly positive: rejected).
+(fn ind_occurrence (params (read c Comp) (w s U32) (w name U32) (read pnames (DynBuf U32))) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (if (notb (sexp_mentions (read c) s name)) (then (return 0)))
+    (let (w np) (dbuf_len pnames))
+    (if (ne32 (sexp_atom_span (read c) s) none)
+      (then
+        (if (eq32 np 0) (then (return 1)))
+        (return 3)))
+    (let (w len) (sexp_list_len (read c) s))
+    (let (w hsp) (sexp_atom_span (read c) (sexp_list_get (read c) s 0)))
+    (if (ne32 hsp none)
+      (then
+        (if (span_eq (read c) hsp name)
+          (then
+            (if (ne32 len (add32 np 1)) (then (return 3)))
+            (var i U32 0)
+            (while (lt32 i np)
+              (let (w asp) (sexp_atom_span (read c) (sexp_list_get (read c) s (add32 i 1))))
+              (if (eq32 asp none) (then (return 3)))
+              (if (notb (span_eq (read c) asp (dbuf_get pnames i))) (then (return 3)))
+              (assign i (add32 i 1)))
+            (return 1)))))
+    (var is_fun Bool false)
+    (if (eq32 len 3) (then (assign is_fun (orb (sexp_head_is (read c) s "->") (sexp_head_is (read c) s "Pi")))))
+    (if is_fun
+      (then
+        (if (sexp_mentions (read c) (sexp_list_get (read c) s 1) name) (then (return 3)))
+        (let (w r) (ind_occurrence (read c) (sexp_list_get (read c) s 2) name (read pnames)))
+        (if (eq32 r 3) (then (return 3)))
+        (return 2)))
+    (return 3)))
+
+; One constructor (name (x T) ...): a global without a body whose type is
+; (Pi (imp params) ... (Pi (w x T) ...) (Name params)). Returns 0 on error,
+; 1 if every field is a proof, 2 otherwise.
+(fn elab_ind_ctor (params (inout c Comp) (w ctx Ctx) (w cs U32) (w ii U32) (w iname U32) (read pnames (DynBuf U32)) (read ps (DynBuf ParsedParam)) (w is_prop Bool) (w level U32)) (ret U32)
+  (body
+    (var okf Bool (sexp_is_list (read c) cs))
+    (if okf (then (assign okf (ge32 (sexp_list_len (read c) cs) 1))))
+    (if (notb okf) (then (err_at (inout c) cs "expected a constructor (name (x T) ...)") (return 0)))
+    (let (w s_cn) (sexp_list_get (read c) cs 0))
+    (let (w cn) (check_name (inout c) s_cn))
+    (if (get c has_err) (then (return 0)))
+    (if (notb (ensure_fresh (inout c) s_cn cn)) (then (return 0)))
+    (let (w np) (dbuf_len pnames))
+    (let (w nf) (sub32 (sexp_list_len (read c) cs) 1))
+    (if (gt32 nf 32) (then (err_at (inout c) cs "expected at most 32 fields in a constructor") (return 0)))
+    (var cc Ctx ctx)
+    (let (1 fnames) (dbuf_new U32 8))
+    (let (1 ftms) (dbuf_new U32 8))
+    (var recmask U32 0)
+    (var all_prop Bool true)
+    (var bad Bool false)
+    (var f U32 0)
+    (while (lt32 f nf)
+      (let (w b) (sexp_list_get (read c) cs (add32 f 1)))
+      (var okb Bool (sexp_is_list (read c) b))
+      (if okb (then (assign okb (eq32 (sexp_list_len (read c) b) 2))))
+      (if (notb okb) (then (err_at (inout c) b "expected a field (x T)") (assign bad true) (break)))
+      (let (w x) (check_name (inout c) (sexp_list_get (read c) b 0)))
+      (if (get c has_err) (then (assign bad true) (break)))
+      (let (w ts) (sexp_list_get (read c) b 1))
+      (let (w occ) (ind_occurrence (read c) ts iname (read pnames)))
+      (if (eq32 occ 3)
+        (then
+          (if (err_at_start (inout c) ts)
+            (then
+              (err_append_str (inout c) "positivity: '")
+              (err_append_span (inout c) iname)
+              (err_append_str (inout c) "' may appear in a field type only as itself applied to its parameters in order, or as the result of a function field (-> X that); found '")
+              (err_append_sexp (inout c) ts)
+              (err_append_str (inout c) "'")))
+          (assign bad true)
+          (break)))
+      (if (eq32 occ 1) (then (assign recmask (or32 recmask (shl32 1 f)))))
+      (let (w fs) (elab_sort (inout c) cc ts))
+      (if (get c has_err) (then (assign bad true) (break)))
+      (let (w sv) (get fs ty))
+      (if (notb (sort_is_prop (read c) sv))
+        (then
+          (assign all_prop false)
+          (if (andb (notb is_prop) (gt32 (sort_level (read c) sv) level))
+            (then
+              (if (err_at_start (inout c) ts)
+                (then
+                  (err_append_str (inout c) "universe: the field '")
+                  (err_append_span (inout c) x)
+                  (err_append_str (inout c) "' has a type in ")
+                  (err_append_val (inout c) cc sv)
+                  (err_append_str (inout c) ", above the universe of '")
+                  (err_append_span (inout c) iname)
+                  (err_append_str (inout c) "'; declare it with (ret (Type ")
+                  (err_append_u32 (inout c) (sort_level (read c) sv))
+                  (err_append_str (inout c) "))")))
+              (assign bad true)
+              (break)))))
+      (let (w tv) (core_eval (inout c) (get cc env) (get fs term)))
+      (assign cc (ctx_bind (inout c) cc x tv))
+      (dbuf_push fnames x)
+      (dbuf_push ftms (get fs term))
+      (assign f (add32 f 1)))
+    (if bad (then (dbuf_free fnames) (dbuf_free ftms) (return 0)))
+    (let (w dd) (add32 np nf))
+    (var res U32 (mk_term (inout c) TmGlobal iname 0 0 0))
+    (var k U32 0)
+    (while (lt32 k np)
+      (let (w vt) (mk_term (inout c) TmVar (sub32 (sub32 dd 1) k) 0 0 0))
+      (assign res (mk_term (inout c) TmApp res vt 0 0))
+      (assign k (add32 k 1)))
+    (var ty_tm U32 res)
+    (var j U32 nf)
+    (while (gt32 j 0)
+      (assign j (sub32 j 1))
+      (assign ty_tm (mk_term (inout c) TmPi 2 (dbuf_get fnames j) (dbuf_get ftms j) ty_tm)))
+    (dbuf_free fnames)
+    (dbuf_free ftms)
+    (assign j np)
+    (while (gt32 j 0)
+      (assign j (sub32 j 1))
+      (let (w pp) (dbuf_get ps j))
+      (assign ty_tm (mk_term (inout c) TmPi 5 (get pp name) (get pp ty_tm) ty_tm)))
+    (let (w tyv) (core_eval (inout c) 0 ty_tm))
+    (dbuf_push (field c gdefs) (GDefNode cn tyv 0 false dd))
+    (dbuf_push (field c ind_ctors) (IndCtor cn ii nf recmask))
+    (if all_prop (then (return 1)))
+    (return 2)))
+
+(fn ind_fail (params (inout c Comp) (w name U32)) (ret Bool)
+  (body
+    (err_append_str (inout c) "\n  in inductive '")
+    (err_append_span (inout c) name)
+    (err_append_str (inout c) "'")
+    (return false)))
+
+; (inductive Name (params (0 A T) ...) (ret Prop|Type|(Type n)) (ctor (x T) ...) ...)
+(fn elab_inductive (params (inout c Comp) (w d U32)) (ret Bool)
+  (body
+    (let (w len) (sexp_list_len (read c) d))
+    (var ok_form Bool (ge32 len 4))
+    (if ok_form (then (assign ok_form (sexp_head_is (read c) (sexp_list_get (read c) d 3) "ret"))))
+    (if ok_form (then (assign ok_form (eq32 (sexp_list_len (read c) (sexp_list_get (read c) d 3)) 2))))
+    (if (notb ok_form)
+      (then
+        (err_at (inout c) d "expected (inductive Name (params (0 A Type) ...) (ret Prop) (ctor (x T) ...) ...)")
+        (return false)))
+    (let (w s_name) (sexp_list_get (read c) d 1))
+    (let (w name) (check_name (inout c) s_name))
+    (if (get c has_err) (then (return false)))
+    (if (notb (ensure_fresh (inout c) s_name name)) (then (return false)))
+    (let (1 ps) (dbuf_new ParsedParam 8))
+    (let (w ctx0) (ctx_empty))
+    (let (w ctx) (elab_params (inout c) ctx0 (sexp_list_get (read c) d 2) false (inout ps)))
+    (if (get c has_err) (then (dbuf_free ps) (return (ind_fail (inout c) name))))
+    (let (w np) (dbuf_len ps))
+    (let (1 pnames) (dbuf_new U32 8))
+    (var k U32 0)
+    (var bad_mode Bool false)
+    (while (lt32 k np)
+      (let (w pp) (dbuf_get ps k))
+      (dbuf_push pnames (get pp name))
+      (if (andb (ne32 (get pp mode) 0) (ne32 (get pp mode) 5))
+        (then
+          (err_at (inout c) (get pp sexp) "expected an erased parameter (0 A T): the parameters of an inductive exist only in types")
+          (assign bad_mode true)
+          (break)))
+      (assign k (add32 k 1)))
+    (if bad_mode (then (dbuf_free ps) (dbuf_free pnames) (return (ind_fail (inout c) name))))
+    (let (w ret_s) (sexp_list_get (read c) (sexp_list_get (read c) d 3) 1))
+    (let (w rs) (elab_sort (inout c) ctx ret_s))
+    (if (get c has_err) (then (dbuf_free ps) (dbuf_free pnames) (return (ind_fail (inout c) name))))
+    (let (w rv) (core_force (inout c) (core_eval (inout c) (get ctx env) (get rs term))))
+    (let (w rn) (dbuf_get (field c vals) rv))
+    (var is_sort Bool false)
+    (match (get rn tag) (VlType (assign is_sort true)) (_))
+    (if (notb is_sort)
+      (then
+        (err_at (inout c) ret_s "expected (ret Prop), (ret Type) or (ret (Type n))")
+        (dbuf_free ps)
+        (dbuf_free pnames)
+        (return (ind_fail (inout c) name))))
+    (let (w is_prop) (eq32 (get rn b) 1))
+    (let (w level) (get rn a))
+    (var ty_tm U32 (get rs term))
+    (var j U32 np)
+    (while (gt32 j 0)
+      (assign j (sub32 j 1))
+      (let (w pp) (dbuf_get ps j))
+      (assign ty_tm (mk_term (inout c) TmPi 0 (get pp name) (get pp ty_tm) ty_tm)))
+    (let (w gidx) (dbuf_len (field c gdefs)))
+    (let (w tyv) (core_eval (inout c) 0 ty_tm))
+    (dbuf_push (field c gdefs) (GDefNode name tyv 0 false np))
+    (let (w ii) (dbuf_len (field c inds)))
+    (let (w cstart) (dbuf_len (field c ind_ctors)))
+    (dbuf_push (field c inds) (IndDef name np is_prop level cstart 0 false))
+    (var all_prop Bool true)
+    (var nctors U32 0)
+    (var failed Bool false)
+    (var i U32 4)
+    (while (lt32 i len)
+      (let (w r) (elab_ind_ctor (inout c) ctx (sexp_list_get (read c) d i) ii name (read pnames) (read ps) is_prop level))
+      (if (eq32 r 0) (then (assign failed true) (break)))
+      (if (eq32 r 2) (then (assign all_prop false)))
+      (assign nctors (add32 nctors 1))
+      (assign i (add32 i 1)))
+    (dbuf_free ps)
+    (dbuf_free pnames)
+    (if failed
+      (then
+        (dbuf_trunc (field c gdefs) gidx)
+        (dbuf_trunc (field c inds) ii)
+        (dbuf_trunc (field c ind_ctors) cstart)
+        (return (ind_fail (inout c) name))))
+    ; A proof may be matched to build a non-proof only if the proposition
+    ; has at most one constructor and its fields are proofs (subsingleton).
+    (let (w large) (orb (notb is_prop) (andb (le32 nctors 1) all_prop)))
+    (dbuf_set (field c inds) ii (IndDef name np is_prop level cstart nctors large))
+    (return true)))
+
+; (match x (ctor body) ((ctor y z) body) ... (_ body)) on a user inductive.
+; Each clause is checked with x refined to the constructor applied to the
+; parameters and fresh field variables; recursive fields are structural
+; subterms for termination.
+(fn elab_match_ind (params (inout c Comp) (w ctx Ctx) (w e U32) (w st U32) (w sty U32) (w svar U32) (w goal U32) (w ii U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w idf) (dbuf_get (field c inds) ii))
+    (let (w np) (get idf nparams))
+    (let (w nc) (get idf clen))
+    (if (andb (get idf is_prop) (notb (get idf large)))
+      (then
+        (if (notb (elab_type_is_prop (inout c) ctx goal))
+          (then
+            (if (err_at_start (inout c) e)
+              (then
+                (err_append_str (inout c) "cannot eliminate a proof of '")
+                (err_append_span (inout c) (get idf name))
+                (err_append_str (inout c) "' into ")
+                (err_append_val (inout c) ctx goal)
+                (err_append_str (inout c) ", which is not a proposition: matching on such a proof can only build another proof")))
+            (return 0)))))
+    (let (w snd) (dbuf_get (field c vals) sty))
+    (let (1 pargs) (dbuf_new U32 8))
+    (let (w okp) (core_spine_args (read c) (get snd c) (get snd d) (inout pargs)))
+    (let (1 cls) (dbuf_new U32 8))
+    (var k U32 0)
+    (while (lt32 k nc) (dbuf_push cls none) (assign k (add32 k 1)))
+    (var wild U32 none)
+    (var bad Bool (notb okp))
+    (if bad (then (err_at (inout c) e "cannot match on a value of this type")))
+    (let (w len) (sexp_list_len (read c) e))
+    (var i U32 2)
+    (while (andb (notb bad) (lt32 i len))
+      (let (w cl) (sexp_list_get (read c) e i))
+      (var ok2 Bool (sexp_is_list (read c) cl))
+      (if ok2 (then (assign ok2 (eq32 (sexp_list_len (read c) cl) 2))))
+      (if (notb ok2) (then (err_at (inout c) cl "expected clause (pattern body)") (assign bad true) (break)))
+      (let (w pat) (sexp_list_get (read c) cl 0))
+      (var csp U32 (sexp_atom_span (read c) pat))
+      (if (eq32 csp none)
+        (then
+          (if (sexp_is_list (read c) pat)
+            (then (if (gt32 (sexp_list_len (read c) pat) 0) (then (assign csp (sexp_atom_span (read c) (sexp_list_get (read c) pat 0)))))))))
+      (if (eq32 csp none) (then (err_at (inout c) pat "bad pattern: expected ctor, (ctor x ...) or _") (assign bad true) (break)))
+      (if (span_eq_str (read c) csp "_")
+        (then
+          (if (ne32 wild none) (then (err_at (inout c) cl "duplicate wildcard clause") (assign bad true) (break)))
+          (assign wild (sexp_list_get (read c) cl 1))
+          (assign i (add32 i 1))
+          (continue)))
+      (let (w ci) (ind_ctor_index (read c) ii csp))
+      (if (eq32 ci none)
+        (then
+          (if (err_at_start (inout c) pat)
+            (then
+              (err_append_str (inout c) "inductive '")
+              (err_append_span (inout c) (get idf name))
+              (err_append_str (inout c) "' has no such variant '")
+              (err_append_span (inout c) csp)
+              (err_append_str (inout c) "'")))
+          (assign bad true)
+          (break)))
+      (if (ne32 (dbuf_get cls ci) none)
+        (then
+          (if (err_at_start (inout c) cl)
+            (then (err_append_str (inout c) "duplicate clause for '") (err_append_span (inout c) csp) (err_append_str (inout c) "'")))
+          (assign bad true)
+          (break)))
+      (dbuf_set cls ci cl)
+      (assign i (add32 i 1)))
+    (var first U32 none)
+    (var j U32 nc)
+    (while (andb (notb bad) (gt32 j 0))
+      (assign j (sub32 j 1))
+      (let (w cl) (dbuf_get cls j))
+      (let (w ct) (dbuf_get (field c ind_ctors) (add32 (get idf cstart) j)))
+      (let (w nf) (get ct nfields))
+      (var pat U32 none)
+      (var body U32 wild)
+      (if (eq32 cl none)
+        (then
+          (if (eq32 wild none)
+            (then
+              (if (err_at_start (inout c) e)
+                (then
+                  (err_append_str (inout c) "non-exhaustive match: missing clause for '")
+                  (err_append_span (inout c) (get ct name))
+                  (err_append_str (inout c) "'")))
+              (assign bad true)
+              (break))))
+        (else (assign pat (sexp_list_get (read c) cl 0)) (assign body (sexp_list_get (read c) cl 1))))
+      (var pat_list Bool false)
+      (if (ne32 pat none)
+        (then
+          (assign pat_list (sexp_is_list (read c) pat))
+          (var nv U32 0)
+          (if pat_list (then (assign nv (sub32 (sexp_list_len (read c) pat) 1))))
+          (if (ne32 nv nf)
+            (then
+              (if (err_at_start (inout c) pat)
+                (then
+                  (err_append_str (inout c) "expected the pattern of '")
+                  (err_append_span (inout c) (get ct name))
+                  (err_append_str (inout c) "' to bind its ")
+                  (err_append_u32 (inout c) nf)
+                  (err_append_str (inout c) " field(s): (")
+                  (err_append_span (inout c) (get ct name))
+                  (err_append_str (inout c) " x ...), or just the name when it has none")))
+              (assign bad true)
+              (break)))))
+      (let (w gi) (find_gdef (read c) (get ct name)))
+      (var fty U32 (get (dbuf_get (field c gdefs) gi) ty))
+      (var p U32 0)
+      (while (lt32 p (dbuf_len pargs))
+        (let (w pn) (dbuf_get (field c vals) (core_force (inout c) fty)))
+        (assign fty (core_apply_clos1 (inout c) (get pn d) (dbuf_get pargs p)))
+        (assign p (add32 p 1)))
+      (var cc Ctx ctx)
+      (var cv U32 (mk_val (inout c) VlNeu 1 (get ct name) 0 0))
+      (assign p 0)
+      (while (lt32 p (dbuf_len pargs))
+        (assign cv (core_app (inout c) cv (dbuf_get pargs p)))
+        (assign p (add32 p 1)))
+      (var f U32 0)
+      (while (lt32 f nf)
+        (let (w pn) (dbuf_get (field c vals) (core_force (inout c) fty)))
+        (var x U32 0)
+        (if pat_list
+          (then
+            (assign x (check_name (inout c) (sexp_list_get (read c) pat (add32 f 1))))
+            (if (get c has_err) (then (break))))
+          (else (assign x (pool_intern_str (inout c) "_"))))
+        (let (w lvl) (get cc depth))
+        (var c2 Ctx (ctx_bind (inout c) cc x (get pn c)))
+        (if (ne32 (and32 (shr32 (get ct recmask) f) 1) 0)
+          (then (assign c2 (add_decr_for (inout c) ctx c2 svar lvl))))
+        (assign cc c2)
+        (let (w xv) (vl_var (inout c) lvl))
+        (assign cv (core_app (inout c) cv xv))
+        (assign fty (core_apply_clos1 (inout c) (get pn d) xv))
+        (assign f (add32 f 1)))
+      (if (get c has_err) (then (assign bad true) (break)))
+      (let (w rr) (elab_refine (inout c) cc svar cv none 0 goal))
+      (let (w bt) (elab_check (inout c) (get rr ctx) body (get rr goal)))
+      (if (get c has_err) (then (assign bad true) (break)))
+      (assign first (mk_term (inout c) TmIndClause j nf bt first)))
+    (dbuf_free pargs)
+    (dbuf_free cls)
+    (if bad (then (return 0)))
+    (return (mk_term (inout c) TmIndCase st ii first 0))))
+
+; Checks an application of a global with implicit parameters against the
+; expected type `ty`, solving the unknowns from the expected type first and
+; then from the arguments; none_id if `e` is not such an application.
+(fn elab_check_app_imp (params (inout c Comp) (w ctx Ctx) (w e U32) (w ty U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (var head U32 e)
+    (var nargs U32 0)
+    (if (sexp_is_list (read c) e)
+      (then
+        (if (lt32 (sexp_list_len (read c) e) 2) (then (return none)))
+        (assign head (sexp_list_get (read c) e 0))
+        (assign nargs (sub32 (sexp_list_len (read c) e) 1))))
+    (let (w hsp) (sexp_atom_span (read c) head))
+    (if (eq32 hsp none) (then (return none)))
+    (if (ne32 (ctx_lookup (read c) ctx hsp) none) (then (return none)))
+    (if (get c has_cur_def) (then (if (span_eq (read c) hsp (get c cur_def_name)) (then (return none)))))
+    (let (w gi) (find_gdef (read c) hsp))
+    (if (eq32 gi none) (then (return none)))
+    (let (w gty) (core_force (inout c) (get (dbuf_get (field c gdefs) gi) ty)))
+    (let (w gn) (dbuf_get (field c vals) gty))
+    (var has_imp Bool false)
+    (match (get gn tag) (VlPi (assign has_imp (eq32 (get gn a) 5))) (_))
+    (if (notb has_imp) (then (return none)))
+    (let (w mstart) (dbuf_len (field c metas)))
+    (let (1 kinds) (dbuf_new U32 8))
+    (let (1 ids) (dbuf_new U32 8))
+    (var fty U32 gty)
+    (var used U32 0)
+    (var ok Bool true)
+    (while true
+      (assign fty (core_force (inout c) fty))
+      (let (w fnd) (dbuf_get (field c vals) fty))
+      (var is_pi Bool false)
+      (match (get fnd tag) (VlPi (assign is_pi true)) (_))
+      (if (notb is_pi) (then (if (lt32 used nargs) (then (assign ok false))) (break)))
+      (let (w mult) (get fnd a))
+      (if (ge32 mult 10) (then (assign ok false) (break)))
+      (if (andb (ne32 mult 5) (ge32 used nargs)) (then (break)))
+      (let (w id) (dbuf_len (field c metas)))
+      (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get fnd c) false 0 e (get fnd b)))
+      (if (eq32 mult 5) (then (dbuf_push kinds 0)) (else (dbuf_push kinds 1) (assign used (add32 used 1))))
+      (dbuf_push ids id)
+      (let (w mv) (mk_val (inout c) VlNeu 2 id 0 0))
+      (assign fty (core_apply_clos1 (inout c) (get fnd d) mv)))
+    (if (notb ok)
+      (then
+        (dbuf_trunc (field c metas) mstart)
+        (dbuf_free kinds)
+        (dbuf_free ids)
+        (return none)))
+    (let (w pre) (core_sub (inout c) (get ctx depth) fty ty))
+    (var t U32 (mk_term (inout c) TmGlobal hsp 0 0 0))
+    (var ai U32 1)
+    (var k U32 0)
+    (while (lt32 k (dbuf_len kinds))
+      (let (w id) (dbuf_get ids k))
+      (if (eq32 (dbuf_get kinds k) 0)
+        (then (assign t (mk_term (inout c) TmApp t (mk_term (inout c) TmMeta id 0 0 0) 0 0)))
+        (else
+          (let (w arg) (sexp_list_get (read c) e ai))
+          (assign ai (add32 ai 1))
+          (let (w at) (elab_check (inout c) ctx arg (get (dbuf_get (field c metas) id) ty)))
+          (if (get c has_err) (then (break)))
+          (let (w av) (core_eval (inout c) (get ctx env) at))
+          (let (w mv) (mk_val (inout c) VlNeu 2 id 0 0))
+          (if (notb (core_conv (inout c) (get ctx depth) mv av))
+            (then
+              (if (err_at_start (inout c) arg)
+                (then
+                  (err_append_str (inout c) "type mismatch in '")
+                  (err_append_sexp (inout c) arg)
+                  (err_append_str (inout c) "': the expected type requires this argument to be ")
+                  (err_append_val (inout c) ctx mv)))
+              (break)))
+          (assign t (mk_term (inout c) TmApp t at 0 0))))
+      (assign k (add32 k 1)))
+    (dbuf_free kinds)
+    (dbuf_free ids)
+    (if (get c has_err) (then (return 0)))
+    (if (notb (core_sub (inout c) (get ctx depth) fty ty))
+      (then (elab_type_mismatch (inout c) ctx e ty fty) (return 0)))
+    (return t)))
+
 (fn elab_check_match (params (inout c Comp) (w ctx Ctx) (w e U32) (w goal U32)) (ret U32)
   (body
     (let (w len) (sexp_list_len (read c) e))
@@ -1682,9 +2429,16 @@
     (let (w _a162) (get c has_err))
     (if _a162 (then (return 0)) (else))
     (let (w st) (get sir term))
-    (let (w sty) (get sir ty))
+    (let (w sty) (core_force (inout c) (get sir ty)))
     (let (w sty_nd) (dbuf_get (field c vals) sty))
     (let (w sty_tg) (get sty_nd tag))
+    (match sty_tg
+      (VlNeu
+        (if (eq32 (get sty_nd a) 1)
+          (then
+            (let (w ii) (find_ind (read c) (get sty_nd b)))
+            (if (ne32 ii none) (then (return (elab_match_ind (inout c) ctx e st sty svar goal ii)))))))
+      (_))
     (var has_c1 Bool false)
     (var c1_body U32 0)
     (var c1_nvars U32 0)
@@ -1921,6 +2675,7 @@
     (var ctx Ctx ctx_in)
     (let (w len) (sexp_list_len (read c) ps))
     (var i U32 1)
+    (var seen_explicit Bool false)
     (while true
       (let (w done) (ge32 i len))
       (if done (then (break)) (else))
@@ -1952,6 +2707,17 @@
           (err_at (inout c) p0 "inout/read parameters are only allowed in fn (runtime code)")
           (return ctx))
         (else))
+      (if (eq32 m 5)
+        (then
+          (if allow_borrow
+            (then
+              (err_at (inout c) p0 "expected 0, 1, w, inout or read: implicit (imp) parameters are only allowed in def, theorem, Pi and inductive (logic), not in fn")
+              (return ctx)))
+          (if seen_explicit
+            (then
+              (err_at (inout c) p0 "expected every (imp x T) parameter before the explicit ones")
+              (return ctx))))
+        (else (assign seen_explicit true)))
       (let (w x) (check_name (inout c) p1))
       (let (w _a181) (get c has_err))
       (if _a181 (then (return ctx)) (else))
@@ -2029,10 +2795,16 @@
     (set! c has_cur_def true)
     (set! c cur_def_name name)
     (set! c cur_def_arity nps)
+    (var nimp U32 0)
+    (while (lt32 nimp nps)
+      (if (ne32 (get (dbuf_get ps nimp) mode) 5) (then (break)))
+      (assign nimp (add32 nimp 1)))
+    (set! c cur_def_nimp nimp)
     (let (w _a190) (get ctx env))
     (let (w rv) (core_eval (inout c) _a190 rt))
     (let (w body0) (elab_check (inout c) ctx s_body rv))
     (set! c has_cur_def false)
+    (set! c cur_def_nimp 0)
     (let (w _a191) (get c has_err))
     (if _a191
       (then

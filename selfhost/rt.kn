@@ -4081,6 +4081,8 @@
         (if is_auto (then) (else (let (w pm) (parse_pmode (inout c) b0)) (assign m pm)))
         (let (w _a409) (get c has_err))
         (if _a409 (then (return false)) (else))
+        (if (eq32 m 5)
+          (then (err_at (inout c) b0 "expected 0, 1, w or ~: imp is a parameter mode of def/theorem/Pi, not a let binder") (return false)))
         (let (w x) (check_name (inout c) b1))
         (let (w _a410) (get c has_err))
         (if _a410 (then (return false)) (else))

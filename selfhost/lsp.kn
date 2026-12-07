@@ -660,7 +660,8 @@
         (return (sexp_list_get (read c) nm 0))))
     (return nm)))
 
-; The declaration named `word`, or the enum declaring a variant `word`.
+; The declaration named `word`, or the enum/inductive declaring a variant
+; or constructor `word`.
 (fn lsp_find_def (params (read c Comp) (read forms (DynBuf U32)) (read word (DynBuf U8))) (ret LspHit)
   (body
     (var i U32 0)
@@ -671,9 +672,11 @@
         (then
           (let (w nm) (lsp_decl_name (read c) d))
           (if (lsp_node_is (read c) nm (read word)) (then (return (LspHit d nm))))
-          (if (sexp_head_is (read c) d "enum")
+          (let (w is_ind) (sexp_head_is (read c) d "inductive"))
+          (if (orb is_ind (sexp_head_is (read c) d "enum"))
             (then
               (var k U32 2)
+              (if is_ind (then (assign k 4)))
               (while (lt32 k (sexp_list_len (read c) d))
                 (var v U32 (sexp_list_get (read c) d k))
                 (if (sexp_is_list (read c) v)
