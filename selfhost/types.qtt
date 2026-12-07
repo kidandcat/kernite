@@ -311,6 +311,10 @@
   (used_net_send Bool)
   (used_net_recv Bool)
   (used_net_close Bool)
+  (used_net_udp_bind Bool)
+  (used_net_udp_send Bool)
+  (used_net_udp_recv Bool)
+  (used_net_timeout Bool)
   (used_open_rw Bool)
   (used_seek Bool)
   (used_file_size Bool)
@@ -402,6 +406,7 @@
       false false false false false false false false false
       false false false false false false false false false
       false false false false false false false false
+      false false false false
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str))
     (return c)))
@@ -420,6 +425,7 @@
       _ _ _ _ _ _ _ _ _
       _ _ _ _ _ _ _ _ _
       _ _ _ _ _ _ _ _
+      _ _ _ _
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str))
     (dbuf_free pool)

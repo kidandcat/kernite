@@ -505,7 +505,7 @@
     (if _a127 (then (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n")) (else))
     (let (w _need_time) (orb _u_tunix_hdr _u_tmono_hdr))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
-    (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))
+    (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))
     (let (w _un_1) (orb _u_fsync_hdr _u_trunc_hdr))
     (let (w _need_unistd) (orb _u_net_hdr _un_1))
     (if _need_unistd (then (buf_push_str (inout (field c out_c)) "#include <unistd.h>\n")) (else))
@@ -598,6 +598,26 @@
     (if _u_nr
       (then
         (buf_push_str (inout (field c out_c)) "static inline uint32_t qtt_net_recv_buf(QttSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes) {\n    if (s.fd < 0) return 4294967295u;\n    if (max_bytes == 0u) return 0u;\n    uint8_t chunk[4096];\n    size_t want = max_bytes < 4096u ? (size_t)max_bytes : (size_t)4096u;\n    ssize_t n = 0;\n    do {\n        n = recv(s.fd, chunk, want, 0);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) return 4294967295u;\n    if (n == 0) return 0u;\n    for (size_t i = 0u; i < (size_t)n; i++) {\n        DynBuf_uint8_t_push(out, chunk[i]);\n    }\n    return (uint32_t)n;\n}\n\n"))
+      (else))
+    (let (w _u_nub) (get c used_net_udp_bind))
+    (if _u_nub
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline QttSocket qtt_net_udp_bind_ipv4(uint32_t ipv4_be, uint32_t port) {\n    QttSocket bad = { -1 };\n    if (port > 65535u) return bad;\n    int fd = socket(AF_INET, SOCK_DGRAM, 0);\n    if (fd < 0) return bad;\n    int yes = 1;\n    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, (socklen_t)sizeof(yes));\n    struct sockaddr_in addr;\n    memset(&addr, 0, sizeof(addr));\n    addr.sin_family = AF_INET;\n    addr.sin_addr.s_addr = htonl(ipv4_be);\n    addr.sin_port = htons((uint16_t)port);\n    if (bind(fd, (const struct sockaddr*)&addr, (socklen_t)sizeof(addr)) != 0) {\n        (void)close(fd);\n        return bad;\n    }\n    QttSocket ok = { fd };\n    return ok;\n}\n\n"))
+      (else))
+    (let (w _u_nus) (get c used_net_udp_send))
+    (if _u_nus
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool qtt_net_udp_send_to(QttSocket s, uint32_t ipv4_be, uint32_t port, const DynBuf_uint8_t* restrict b) {\n    if (s.fd < 0 || port > 65535u) return false;\n    struct sockaddr_in addr;\n    memset(&addr, 0, sizeof(addr));\n    addr.sin_family = AF_INET;\n    addr.sin_addr.s_addr = htonl(ipv4_be);\n    addr.sin_port = htons((uint16_t)port);\n    const void* ptr = b->len == 0u ? (const void*)\"\" : (const void*)b->data;\n    ssize_t n = 0;\n    do {\n        n = sendto(s.fd, ptr, (size_t)b->len, 0, (const struct sockaddr*)&addr, (socklen_t)sizeof(addr));\n    } while (n < 0 && errno == EINTR);\n    return n >= 0 && (size_t)n == (size_t)b->len;\n}\n\n"))
+      (else))
+    (let (w _u_nur) (get c used_net_udp_recv))
+    (if _u_nur
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t qtt_net_udp_recv_from(QttSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes, DynBuf_uint32_t* restrict meta) {\n    meta->len = 0u;\n    if (s.fd < 0) return 4294967295u;\n    size_t want = max_bytes == 0u ? (size_t)1u : (max_bytes > 65535u ? (size_t)65535u : (size_t)max_bytes);\n    uint8_t* tmp = (uint8_t*)malloc(want);\n    if (!tmp) return 4294967295u;\n    struct sockaddr_in from;\n    socklen_t flen = (socklen_t)sizeof(from);\n    memset(&from, 0, sizeof(from));\n    ssize_t n = 0;\n    do {\n        flen = (socklen_t)sizeof(from);\n        n = recvfrom(s.fd, tmp, want, 0, (struct sockaddr*)&from, &flen);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) {\n        free(tmp);\n        return 4294967295u;\n    }\n    uint32_t copy_n = (uint32_t)n;\n    if (copy_n > max_bytes) copy_n = max_bytes;\n    for (uint32_t i = 0u; i < copy_n; i++) {\n        DynBuf_uint8_t_push(out, tmp[i]);\n    }\n    free(tmp);\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohl(from.sin_addr.s_addr));\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohs(from.sin_port));\n    return copy_n;\n}\n\n"))
+      (else))
+    (let (w _u_nto) (get c used_net_timeout))
+    (if _u_nto
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool qtt_net_set_recv_timeout(QttSocket s, uint32_t timeout_ms) {\n    if (s.fd < 0) return false;\n    struct timeval tv;\n    tv.tv_sec = (time_t)(timeout_ms / 1000u);\n    tv.tv_usec = (suseconds_t)((timeout_ms % 1000u) * 1000u);\n    return setsockopt(s.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof(tv)) == 0;\n}\n\n"))
       (else))
     (let (w _u_orw) (get c used_open_rw))
     (if _u_orw

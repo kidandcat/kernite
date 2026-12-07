@@ -459,6 +459,10 @@ typedef struct {
     bool used_net_send;
     bool used_net_recv;
     bool used_net_close;
+    bool used_net_udp_bind;
+    bool used_net_udp_send;
+    bool used_net_udp_recv;
+    bool used_net_timeout;
     bool used_open_rw;
     bool used_seek;
     bool used_file_size;
@@ -1164,7 +1168,7 @@ Comp comp_new(void) {
     DynBuf_TermNode_push(&terms, tm0);
     ValNode vl0 = (ValNode){(ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u};
     DynBuf_ValNode_push(&vals, vl0);
-    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str};
+    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str};
     return c;
 }
 
@@ -12055,377 +12059,758 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         return r_138;
     } else {
     }
-    bool is_iorw = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_open_rw", 10u});
-    if (is_iorw) {
-        bool aok_31 = rt_check_arity(c, e, nargs, 1u);
+    bool is_nubind = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"net_udp_bind", 12u});
+    if (is_nubind) {
+        bool aok_31 = rt_check_arity(c, e, nargs, 2u);
         bool na_31 = (!(aok_31));
         if (na_31) {
             ExprRes r_139 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             return r_139;
         } else {
         }
-        c->used_file = true;
-        c->used_open_rw = true;
-        uint32_t u8s_12 = pool_intern_str(c, (QttStr){(const uint8_t*)"uint8_t", 7u});
-        uint32_t __13 = record_dbuf(c, u8s_12);
+        c->used_net = true;
+        c->used_net_udp_bind = true;
         uint32_t a0_29 = sexp_list_get(c, e, arg_off);
-        PlaceRes pl_7 = rt_resolve_place(c, a0_29, 2u);
-        bool _rw1 = c->has_err;
-        if (_rw1) {
+        uint32_t _nub1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_17 = sexp_list_get(c, e, _nub1);
+        uint32_t vu32_15 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        AtomRes ipr_1 = rt_typed_atom(c, a0_29, vu32_15, 1u);
+        bool _nub2 = c->has_err;
+        if (_nub2) {
             ExprRes r_140 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__13;
-            (void)pl_7;
+            (void)a1_17;
+            (void)ipr_1;
             return r_140;
         } else {
         }
-        uint32_t vu8_10 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
-        uint32_t vdb8_8 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, vu8_10, 0u, 0u, 0u);
-        uint32_t _rw2 = pl_7.ty;
-        bool ok_10 = rt_expect(c, a0_29, vdb8_8, _rw2);
-        bool _rw3 = (!(ok_10));
-        if (_rw3) {
+        AtomRes pr_2 = rt_typed_atom(c, a1_17, vu32_15, 1u);
+        bool _nub3 = c->has_err;
+        if (_nub3) {
             ExprRes r_141 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__13;
+            (void)ipr_1;
+            (void)pr_2;
             return r_141;
         } else {
         }
         DynBuf_uint8_t tmp_29 = DynBuf_uint8_t_new(48u);
-        buf_push_str(&tmp_29, (QttStr){(const uint8_t*)"qtt_open_file_rw(", 17u});
-        uint32_t _rw4 = pl_7.c_addr;
-        span_push_to(c, &tmp_29, _rw4);
+        buf_push_str(&tmp_29, (QttStr){(const uint8_t*)"qtt_net_udp_bind_ipv4(", 22u});
+        uint32_t _nub4 = ipr_1.c_span;
+        span_push_to(c, &tmp_29, _nub4);
+        buf_push_str(&tmp_29, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nub5 = pr_2.c_span;
+        span_push_to(c, &tmp_29, _nub5);
         DynBuf_uint8_t_push(&tmp_29, (uint8_t)41u);
         uint32_t csp_30 = pool_intern_buf(c, &tmp_29);
         free(tmp_29.data);
-        uint32_t vf_4 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-        ExprRes r_142 = (ExprRes){false, 0u, vf_4, csp_30, false, 0u};
-        (void)__13;
+        uint32_t vsock_7 = mk_val(c, (ValTag){ .tag = ValTag_VlSocket }, 0u, 0u, 0u, 0u);
+        ExprRes r_142 = (ExprRes){false, 0u, vsock_7, csp_30, false, 0u};
         return r_142;
     } else {
     }
-    bool is_iseek = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_seek", 7u});
-    if (is_iseek) {
-        bool aok_32 = rt_check_arity(c, e, nargs, 2u);
+    bool is_nusend = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"net_udp_send_to", 15u});
+    if (is_nusend) {
+        bool aok_32 = rt_check_arity(c, e, nargs, 4u);
         bool na_32 = (!(aok_32));
         if (na_32) {
             ExprRes r_143 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             return r_143;
         } else {
         }
-        c->used_file = true;
-        c->used_seek = true;
+        c->used_net = true;
+        c->used_net_udp_send = true;
+        uint32_t u8s_12 = pool_intern_str(c, (QttStr){(const uint8_t*)"uint8_t", 7u});
+        uint32_t _nud = record_dbuf(c, u8s_12);
         uint32_t a0_30 = sexp_list_get(c, e, arg_off);
-        uint32_t _sk1 = (uint32_t)(arg_off + 1u);
-        uint32_t a1_17 = sexp_list_get(c, e, _sk1);
-        PlaceRes fpl_1 = rt_resolve_place(c, a0_30, 3u);
-        bool _sk2 = c->has_err;
-        if (_sk2) {
+        uint32_t _nus1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_18 = sexp_list_get(c, e, _nus1);
+        uint32_t _nus2 = (uint32_t)(arg_off + 2u);
+        uint32_t a2_1 = sexp_list_get(c, e, _nus2);
+        uint32_t _nus3 = (uint32_t)(arg_off + 3u);
+        uint32_t a3 = sexp_list_get(c, e, _nus3);
+        bool dok_3 = rt_check_two_disjoint(c, e, a0_30, 2u, a3, 1u);
+        bool _nus4 = (!(dok_3));
+        if (_nus4) {
             ExprRes r_144 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_17;
-            (void)fpl_1;
+            (void)_nud;
+            (void)a1_18;
+            (void)a2_1;
             return r_144;
         } else {
         }
-        uint32_t vf_5 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-        uint32_t _sk3 = fpl_1.ty;
-        bool ok1_3 = rt_expect(c, a0_30, vf_5, _sk3);
-        bool _sk4 = (!(ok1_3));
-        if (_sk4) {
+        PlaceRes spl_5 = rt_resolve_place(c, a0_30, 3u);
+        bool _nus5 = c->has_err;
+        if (_nus5) {
             ExprRes r_145 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_17;
+            (void)_nud;
+            (void)a1_18;
+            (void)a2_1;
+            (void)spl_5;
             return r_145;
         } else {
         }
-        uint32_t vu32_15 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        AtomRes or_at = rt_typed_atom(c, a1_17, vu32_15, 1u);
-        bool _sk5 = c->has_err;
-        if (_sk5) {
+        uint32_t vsock_8 = mk_val(c, (ValTag){ .tag = ValTag_VlSocket }, 0u, 0u, 0u, 0u);
+        uint32_t _nus6 = spl_5.ty;
+        bool ok1_3 = rt_expect(c, a0_30, vsock_8, _nus6);
+        bool _nus7 = (!(ok1_3));
+        if (_nus7) {
             ExprRes r_146 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)or_at;
+            (void)_nud;
+            (void)a1_18;
+            (void)a2_1;
             return r_146;
         } else {
         }
-        DynBuf_uint8_t tmp_30 = DynBuf_uint8_t_new(48u);
-        buf_push_str(&tmp_30, (QttStr){(const uint8_t*)"qtt_seek_file(", 14u});
-        uint32_t _sk6 = fpl_1.c_val;
-        span_push_to(c, &tmp_30, _sk6);
+        uint32_t vu32_16 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        AtomRes ipr_2 = rt_typed_atom(c, a1_18, vu32_16, 1u);
+        bool _nus8 = c->has_err;
+        if (_nus8) {
+            ExprRes r_147 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nud;
+            (void)a2_1;
+            (void)ipr_2;
+            return r_147;
+        } else {
+        }
+        AtomRes pr_3 = rt_typed_atom(c, a2_1, vu32_16, 1u);
+        bool _nus9 = c->has_err;
+        if (_nus9) {
+            ExprRes r_148 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nud;
+            (void)ipr_2;
+            (void)pr_3;
+            return r_148;
+        } else {
+        }
+        PlaceRes bpl_5 = rt_resolve_place(c, a3, 2u);
+        bool _nus10 = c->has_err;
+        if (_nus10) {
+            ExprRes r_149 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nud;
+            (void)ipr_2;
+            (void)pr_3;
+            (void)bpl_5;
+            return r_149;
+        } else {
+        }
+        uint32_t vu8_10 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
+        uint32_t vdb8_8 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, vu8_10, 0u, 0u, 0u);
+        uint32_t _nus11 = bpl_5.ty;
+        bool ok2_3 = rt_expect(c, a3, vdb8_8, _nus11);
+        bool _nus12 = (!(ok2_3));
+        if (_nus12) {
+            ExprRes r_150 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nud;
+            (void)ipr_2;
+            (void)pr_3;
+            return r_150;
+        } else {
+        }
+        DynBuf_uint8_t tmp_30 = DynBuf_uint8_t_new(64u);
+        buf_push_str(&tmp_30, (QttStr){(const uint8_t*)"qtt_net_udp_send_to(", 20u});
+        uint32_t _nus13 = spl_5.c_val;
+        span_push_to(c, &tmp_30, _nus13);
         buf_push_str(&tmp_30, (QttStr){(const uint8_t*)", ", 2u});
-        uint32_t _sk7 = or_at.c_span;
-        span_push_to(c, &tmp_30, _sk7);
+        uint32_t _nus14 = ipr_2.c_span;
+        span_push_to(c, &tmp_30, _nus14);
+        buf_push_str(&tmp_30, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nus15 = pr_3.c_span;
+        span_push_to(c, &tmp_30, _nus15);
+        buf_push_str(&tmp_30, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nus16 = bpl_5.c_addr;
+        span_push_to(c, &tmp_30, _nus16);
         DynBuf_uint8_t_push(&tmp_30, (uint8_t)41u);
         uint32_t csp_31 = pool_intern_buf(c, &tmp_30);
         free(tmp_30.data);
         uint32_t vb_12 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        ExprRes r_147 = (ExprRes){false, 0u, vb_12, csp_31, false, 0u};
-        return r_147;
-    } else {
-    }
-    bool is_ifs = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_file_size", 12u});
-    if (is_ifs) {
-        bool aok_33 = rt_check_arity(c, e, nargs, 1u);
-        bool na_33 = (!(aok_33));
-        if (na_33) {
-            ExprRes r_148 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_148;
-        } else {
-        }
-        c->used_file = true;
-        c->used_file_size = true;
-        uint32_t a0_31 = sexp_list_get(c, e, arg_off);
-        PlaceRes fpl_2 = rt_resolve_place(c, a0_31, 3u);
-        bool _fs1 = c->has_err;
-        if (_fs1) {
-            ExprRes r_149 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)fpl_2;
-            return r_149;
-        } else {
-        }
-        uint32_t vf_6 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-        uint32_t _fs2 = fpl_2.ty;
-        bool ok1_4 = rt_expect(c, a0_31, vf_6, _fs2);
-        bool _fs3 = (!(ok1_4));
-        if (_fs3) {
-            ExprRes r_150 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_150;
-        } else {
-        }
-        DynBuf_uint8_t tmp_31 = DynBuf_uint8_t_new(48u);
-        buf_push_str(&tmp_31, (QttStr){(const uint8_t*)"qtt_file_size(", 14u});
-        uint32_t _fs4 = fpl_2.c_val;
-        span_push_to(c, &tmp_31, _fs4);
-        DynBuf_uint8_t_push(&tmp_31, (uint8_t)41u);
-        uint32_t csp_32 = pool_intern_buf(c, &tmp_31);
-        free(tmp_31.data);
-        uint32_t vu32_16 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        ExprRes r_151 = (ExprRes){false, 0u, vu32_16, csp_32, false, 0u};
+        ExprRes r_151 = (ExprRes){false, 0u, vb_12, csp_31, false, 0u};
+        (void)_nud;
         return r_151;
     } else {
     }
-    bool is_irb = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_read_buf", 11u});
-    if (is_irb) {
-        bool aok_34 = rt_check_arity(c, e, nargs, 3u);
-        bool na_34 = (!(aok_34));
-        if (na_34) {
+    bool is_nurecv = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"net_udp_recv_from", 17u});
+    if (is_nurecv) {
+        bool aok_33 = rt_check_arity(c, e, nargs, 4u);
+        bool na_33 = (!(aok_33));
+        if (na_33) {
             ExprRes r_152 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             return r_152;
         } else {
         }
-        c->used_file = true;
-        c->used_read_buf = true;
+        c->used_net = true;
+        c->used_net_udp_recv = true;
         uint32_t u8s_13 = pool_intern_str(c, (QttStr){(const uint8_t*)"uint8_t", 7u});
-        uint32_t __14 = record_dbuf_push(c, u8s_13);
-        uint32_t a0_32 = sexp_list_get(c, e, arg_off);
-        uint32_t _rb1 = (uint32_t)(arg_off + 1u);
-        uint32_t a1_18 = sexp_list_get(c, e, _rb1);
-        uint32_t _rb2 = (uint32_t)(arg_off + 2u);
-        uint32_t a2_1 = sexp_list_get(c, e, _rb2);
-        bool dok_3 = rt_check_two_disjoint(c, e, a0_32, 2u, a1_18, 2u);
-        bool _rb3 = (!(dok_3));
-        if (_rb3) {
+        uint32_t _nur_p1 = record_dbuf_push(c, u8s_13);
+        uint32_t u32s = pool_intern_str(c, (QttStr){(const uint8_t*)"uint32_t", 8u});
+        uint32_t _nur_p2 = record_dbuf_push(c, u32s);
+        uint32_t a0_31 = sexp_list_get(c, e, arg_off);
+        uint32_t _nur1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_19 = sexp_list_get(c, e, _nur1);
+        uint32_t _nur2 = (uint32_t)(arg_off + 2u);
+        uint32_t a2_2 = sexp_list_get(c, e, _nur2);
+        uint32_t _nur3 = (uint32_t)(arg_off + 3u);
+        uint32_t a3_1 = sexp_list_get(c, e, _nur3);
+        bool d01 = rt_check_two_disjoint(c, e, a0_31, 2u, a1_19, 2u);
+        bool _nur4 = (!(d01));
+        if (_nur4) {
             ExprRes r_153 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__14;
-            (void)a2_1;
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
+            (void)a3_1;
             return r_153;
         } else {
         }
-        PlaceRes fpl_3 = rt_resolve_place(c, a0_32, 3u);
-        bool _rb4 = c->has_err;
-        if (_rb4) {
+        bool d03 = rt_check_two_disjoint(c, e, a0_31, 2u, a3_1, 2u);
+        bool _nur5 = (!(d03));
+        if (_nur5) {
             ExprRes r_154 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__14;
-            (void)a2_1;
-            (void)fpl_3;
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
             return r_154;
         } else {
         }
-        uint32_t vf_7 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-        uint32_t _rb5 = fpl_3.ty;
-        bool ok1_5 = rt_expect(c, a0_32, vf_7, _rb5);
-        bool _rb6 = (!(ok1_5));
-        if (_rb6) {
+        bool d13 = rt_check_two_disjoint(c, e, a1_19, 2u, a3_1, 2u);
+        bool _nur6 = (!(d13));
+        if (_nur6) {
             ExprRes r_155 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__14;
-            (void)a2_1;
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
             return r_155;
         } else {
         }
-        PlaceRes bpl_5 = rt_resolve_place(c, a1_18, 3u);
-        bool _rb7 = c->has_err;
-        if (_rb7) {
+        PlaceRes spl_6 = rt_resolve_place(c, a0_31, 3u);
+        bool _nur7 = c->has_err;
+        if (_nur7) {
             ExprRes r_156 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__14;
-            (void)a2_1;
-            (void)bpl_5;
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
+            (void)spl_6;
             return r_156;
+        } else {
+        }
+        uint32_t vsock_9 = mk_val(c, (ValTag){ .tag = ValTag_VlSocket }, 0u, 0u, 0u, 0u);
+        uint32_t _nur8 = spl_6.ty;
+        bool ok1_4 = rt_expect(c, a0_31, vsock_9, _nur8);
+        bool _nur9 = (!(ok1_4));
+        if (_nur9) {
+            ExprRes r_157 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
+            return r_157;
+        } else {
+        }
+        PlaceRes bpl_6 = rt_resolve_place(c, a1_19, 3u);
+        bool _nur10 = c->has_err;
+        if (_nur10) {
+            ExprRes r_158 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
+            (void)bpl_6;
+            return r_158;
         } else {
         }
         uint32_t vu8_11 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
         uint32_t vdb8_9 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, vu8_11, 0u, 0u, 0u);
-        uint32_t _rb8 = bpl_5.ty;
-        bool ok2_3 = rt_expect(c, a1_18, vdb8_9, _rb8);
-        bool _rb9 = (!(ok2_3));
-        if (_rb9) {
-            ExprRes r_157 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__14;
-            (void)a2_1;
-            return r_157;
+        uint32_t _nur11 = bpl_6.ty;
+        bool ok2_4 = rt_expect(c, a1_19, vdb8_9, _nur11);
+        bool _nur12 = (!(ok2_4));
+        if (_nur12) {
+            ExprRes r_159 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)a2_2;
+            return r_159;
         } else {
         }
         uint32_t vu32_17 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        AtomRes nr_at = rt_typed_atom(c, a2_1, vu32_17, 1u);
-        bool _rb10 = c->has_err;
-        if (_rb10) {
-            ExprRes r_158 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)__14;
-            (void)nr_at;
-            return r_158;
-        } else {
-        }
-        DynBuf_uint8_t tmp_32 = DynBuf_uint8_t_new(64u);
-        buf_push_str(&tmp_32, (QttStr){(const uint8_t*)"qtt_read_buf(", 13u});
-        uint32_t _rb11 = fpl_3.c_val;
-        span_push_to(c, &tmp_32, _rb11);
-        buf_push_str(&tmp_32, (QttStr){(const uint8_t*)", ", 2u});
-        uint32_t _rb12 = bpl_5.c_addr;
-        span_push_to(c, &tmp_32, _rb12);
-        buf_push_str(&tmp_32, (QttStr){(const uint8_t*)", ", 2u});
-        uint32_t _rb13 = nr_at.c_span;
-        span_push_to(c, &tmp_32, _rb13);
-        DynBuf_uint8_t_push(&tmp_32, (uint8_t)41u);
-        uint32_t csp_33 = pool_intern_buf(c, &tmp_32);
-        free(tmp_32.data);
-        ExprRes r_159 = (ExprRes){false, 0u, vu32_17, csp_33, false, 0u};
-        (void)__14;
-        return r_159;
-    } else {
-    }
-    bool is_ifsync = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_fsync", 8u});
-    if (is_ifsync) {
-        bool aok_35 = rt_check_arity(c, e, nargs, 1u);
-        bool na_35 = (!(aok_35));
-        if (na_35) {
+        AtomRes mr_1 = rt_typed_atom(c, a2_2, vu32_17, 1u);
+        bool _nur13 = c->has_err;
+        if (_nur13) {
             ExprRes r_160 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)mr_1;
             return r_160;
         } else {
         }
-        c->used_file = true;
-        c->used_fsync = true;
-        uint32_t a0_33 = sexp_list_get(c, e, arg_off);
-        PlaceRes fpl_4 = rt_resolve_place(c, a0_33, 3u);
-        bool _sy1 = c->has_err;
-        if (_sy1) {
+        PlaceRes mpl = rt_resolve_place(c, a3_1, 3u);
+        bool _nur14 = c->has_err;
+        if (_nur14) {
             ExprRes r_161 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)fpl_4;
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)mr_1;
+            (void)mpl;
             return r_161;
         } else {
         }
-        uint32_t vf_8 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-        uint32_t _sy2 = fpl_4.ty;
-        bool ok1_6 = rt_expect(c, a0_33, vf_8, _sy2);
-        bool _sy3 = (!(ok1_6));
-        if (_sy3) {
+        uint32_t vdb32 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, vu32_17, 0u, 0u, 0u);
+        uint32_t _nur15 = mpl.ty;
+        bool ok3 = rt_expect(c, a3_1, vdb32, _nur15);
+        bool _nur16 = (!(ok3));
+        if (_nur16) {
             ExprRes r_162 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)_nur_p1;
+            (void)_nur_p2;
+            (void)mr_1;
             return r_162;
         } else {
         }
-        DynBuf_uint8_t tmp_33 = DynBuf_uint8_t_new(48u);
-        buf_push_str(&tmp_33, (QttStr){(const uint8_t*)"qtt_fsync_file(", 15u});
-        uint32_t _sy4 = fpl_4.c_val;
-        span_push_to(c, &tmp_33, _sy4);
-        DynBuf_uint8_t_push(&tmp_33, (uint8_t)41u);
-        uint32_t csp_34 = pool_intern_buf(c, &tmp_33);
-        free(tmp_33.data);
-        uint32_t vb_13 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        ExprRes r_163 = (ExprRes){false, 0u, vb_13, csp_34, false, 0u};
+        DynBuf_uint8_t tmp_31 = DynBuf_uint8_t_new(80u);
+        buf_push_str(&tmp_31, (QttStr){(const uint8_t*)"qtt_net_udp_recv_from(", 22u});
+        uint32_t _nur17 = spl_6.c_val;
+        span_push_to(c, &tmp_31, _nur17);
+        buf_push_str(&tmp_31, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nur18 = bpl_6.c_addr;
+        span_push_to(c, &tmp_31, _nur18);
+        buf_push_str(&tmp_31, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nur19 = mr_1.c_span;
+        span_push_to(c, &tmp_31, _nur19);
+        buf_push_str(&tmp_31, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nur20 = mpl.c_addr;
+        span_push_to(c, &tmp_31, _nur20);
+        DynBuf_uint8_t_push(&tmp_31, (uint8_t)41u);
+        uint32_t csp_32 = pool_intern_buf(c, &tmp_31);
+        free(tmp_31.data);
+        ExprRes r_163 = (ExprRes){false, 0u, vu32_17, csp_32, false, 0u};
+        (void)_nur_p1;
+        (void)_nur_p2;
         return r_163;
     } else {
     }
-    bool is_itrunc = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_truncate", 11u});
-    if (is_itrunc) {
-        bool aok_36 = rt_check_arity(c, e, nargs, 2u);
-        bool na_36 = (!(aok_36));
-        if (na_36) {
+    bool is_nto = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"net_set_recv_timeout", 20u});
+    if (is_nto) {
+        bool aok_34 = rt_check_arity(c, e, nargs, 2u);
+        bool na_34 = (!(aok_34));
+        if (na_34) {
             ExprRes r_164 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             return r_164;
         } else {
         }
-        c->used_file = true;
-        c->used_truncate = true;
-        uint32_t a0_34 = sexp_list_get(c, e, arg_off);
-        uint32_t _tr1 = (uint32_t)(arg_off + 1u);
-        uint32_t a1_19 = sexp_list_get(c, e, _tr1);
-        PlaceRes fpl_5 = rt_resolve_place(c, a0_34, 3u);
-        bool _tr2 = c->has_err;
-        if (_tr2) {
+        c->used_net = true;
+        c->used_net_timeout = true;
+        uint32_t a0_32 = sexp_list_get(c, e, arg_off);
+        uint32_t _nto1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_20 = sexp_list_get(c, e, _nto1);
+        PlaceRes spl_7 = rt_resolve_place(c, a0_32, 3u);
+        bool _nto2 = c->has_err;
+        if (_nto2) {
             ExprRes r_165 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_19;
-            (void)fpl_5;
+            (void)a1_20;
+            (void)spl_7;
             return r_165;
         } else {
         }
-        uint32_t vf_9 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
-        uint32_t _tr3 = fpl_5.ty;
-        bool ok1_7 = rt_expect(c, a0_34, vf_9, _tr3);
-        bool _tr4 = (!(ok1_7));
-        if (_tr4) {
+        uint32_t vsock_10 = mk_val(c, (ValTag){ .tag = ValTag_VlSocket }, 0u, 0u, 0u, 0u);
+        uint32_t _nto3 = spl_7.ty;
+        bool ok1_5 = rt_expect(c, a0_32, vsock_10, _nto3);
+        bool _nto4 = (!(ok1_5));
+        if (_nto4) {
             ExprRes r_166 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_19;
+            (void)a1_20;
             return r_166;
         } else {
         }
         uint32_t vu32_18 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        AtomRes sz_at = rt_typed_atom(c, a1_19, vu32_18, 1u);
-        bool _tr5 = c->has_err;
-        if (_tr5) {
+        AtomRes tr = rt_typed_atom(c, a1_20, vu32_18, 1u);
+        bool _nto5 = c->has_err;
+        if (_nto5) {
             ExprRes r_167 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)sz_at;
+            (void)tr;
             return r_167;
         } else {
         }
-        DynBuf_uint8_t tmp_34 = DynBuf_uint8_t_new(48u);
-        buf_push_str(&tmp_34, (QttStr){(const uint8_t*)"qtt_truncate_file(", 18u});
-        uint32_t _tr6 = fpl_5.c_val;
-        span_push_to(c, &tmp_34, _tr6);
-        buf_push_str(&tmp_34, (QttStr){(const uint8_t*)", ", 2u});
-        uint32_t _tr7 = sz_at.c_span;
-        span_push_to(c, &tmp_34, _tr7);
-        DynBuf_uint8_t_push(&tmp_34, (uint8_t)41u);
-        uint32_t csp_35 = pool_intern_buf(c, &tmp_34);
-        free(tmp_34.data);
-        uint32_t vb_14 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
-        ExprRes r_168 = (ExprRes){false, 0u, vb_14, csp_35, false, 0u};
+        DynBuf_uint8_t tmp_32 = DynBuf_uint8_t_new(48u);
+        buf_push_str(&tmp_32, (QttStr){(const uint8_t*)"qtt_net_set_recv_timeout(", 25u});
+        uint32_t _nto6 = spl_7.c_val;
+        span_push_to(c, &tmp_32, _nto6);
+        buf_push_str(&tmp_32, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _nto7 = tr.c_span;
+        span_push_to(c, &tmp_32, _nto7);
+        DynBuf_uint8_t_push(&tmp_32, (uint8_t)41u);
+        uint32_t csp_33 = pool_intern_buf(c, &tmp_32);
+        free(tmp_32.data);
+        uint32_t vb_13 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+        ExprRes r_168 = (ExprRes){false, 0u, vb_13, csp_33, false, 0u};
         return r_168;
     } else {
     }
-    bool is_tunix = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"time_now_unix_sec", 17u});
-    if (is_tunix) {
-        bool aok_37 = rt_check_arity(c, e, nargs, 0u);
-        bool na_37 = (!(aok_37));
-        if (na_37) {
+    bool is_iorw = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_open_rw", 10u});
+    if (is_iorw) {
+        bool aok_35 = rt_check_arity(c, e, nargs, 1u);
+        bool na_35 = (!(aok_35));
+        if (na_35) {
             ExprRes r_169 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             return r_169;
         } else {
         }
-        c->used_time_unix = true;
-        uint32_t csp_36 = pool_intern_str(c, (QttStr){(const uint8_t*)"qtt_time_unix_sec()", 19u});
+        c->used_file = true;
+        c->used_open_rw = true;
+        uint32_t u8s_14 = pool_intern_str(c, (QttStr){(const uint8_t*)"uint8_t", 7u});
+        uint32_t __13 = record_dbuf(c, u8s_14);
+        uint32_t a0_33 = sexp_list_get(c, e, arg_off);
+        PlaceRes pl_7 = rt_resolve_place(c, a0_33, 2u);
+        bool _rw1 = c->has_err;
+        if (_rw1) {
+            ExprRes r_170 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__13;
+            (void)pl_7;
+            return r_170;
+        } else {
+        }
+        uint32_t vu8_12 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
+        uint32_t vdb8_10 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, vu8_12, 0u, 0u, 0u);
+        uint32_t _rw2 = pl_7.ty;
+        bool ok_10 = rt_expect(c, a0_33, vdb8_10, _rw2);
+        bool _rw3 = (!(ok_10));
+        if (_rw3) {
+            ExprRes r_171 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__13;
+            return r_171;
+        } else {
+        }
+        DynBuf_uint8_t tmp_33 = DynBuf_uint8_t_new(48u);
+        buf_push_str(&tmp_33, (QttStr){(const uint8_t*)"qtt_open_file_rw(", 17u});
+        uint32_t _rw4 = pl_7.c_addr;
+        span_push_to(c, &tmp_33, _rw4);
+        DynBuf_uint8_t_push(&tmp_33, (uint8_t)41u);
+        uint32_t csp_34 = pool_intern_buf(c, &tmp_33);
+        free(tmp_33.data);
+        uint32_t vf_4 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+        ExprRes r_172 = (ExprRes){false, 0u, vf_4, csp_34, false, 0u};
+        (void)__13;
+        return r_172;
+    } else {
+    }
+    bool is_iseek = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_seek", 7u});
+    if (is_iseek) {
+        bool aok_36 = rt_check_arity(c, e, nargs, 2u);
+        bool na_36 = (!(aok_36));
+        if (na_36) {
+            ExprRes r_173 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_173;
+        } else {
+        }
+        c->used_file = true;
+        c->used_seek = true;
+        uint32_t a0_34 = sexp_list_get(c, e, arg_off);
+        uint32_t _sk1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_21 = sexp_list_get(c, e, _sk1);
+        PlaceRes fpl_1 = rt_resolve_place(c, a0_34, 3u);
+        bool _sk2 = c->has_err;
+        if (_sk2) {
+            ExprRes r_174 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_21;
+            (void)fpl_1;
+            return r_174;
+        } else {
+        }
+        uint32_t vf_5 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+        uint32_t _sk3 = fpl_1.ty;
+        bool ok1_6 = rt_expect(c, a0_34, vf_5, _sk3);
+        bool _sk4 = (!(ok1_6));
+        if (_sk4) {
+            ExprRes r_175 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_21;
+            return r_175;
+        } else {
+        }
         uint32_t vu32_19 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        ExprRes r_170 = (ExprRes){false, 0u, vu32_19, csp_36, false, 0u};
-        return r_170;
+        AtomRes or_at = rt_typed_atom(c, a1_21, vu32_19, 1u);
+        bool _sk5 = c->has_err;
+        if (_sk5) {
+            ExprRes r_176 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)or_at;
+            return r_176;
+        } else {
+        }
+        DynBuf_uint8_t tmp_34 = DynBuf_uint8_t_new(48u);
+        buf_push_str(&tmp_34, (QttStr){(const uint8_t*)"qtt_seek_file(", 14u});
+        uint32_t _sk6 = fpl_1.c_val;
+        span_push_to(c, &tmp_34, _sk6);
+        buf_push_str(&tmp_34, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _sk7 = or_at.c_span;
+        span_push_to(c, &tmp_34, _sk7);
+        DynBuf_uint8_t_push(&tmp_34, (uint8_t)41u);
+        uint32_t csp_35 = pool_intern_buf(c, &tmp_34);
+        free(tmp_34.data);
+        uint32_t vb_14 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+        ExprRes r_177 = (ExprRes){false, 0u, vb_14, csp_35, false, 0u};
+        return r_177;
+    } else {
+    }
+    bool is_ifs = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_file_size", 12u});
+    if (is_ifs) {
+        bool aok_37 = rt_check_arity(c, e, nargs, 1u);
+        bool na_37 = (!(aok_37));
+        if (na_37) {
+            ExprRes r_178 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_178;
+        } else {
+        }
+        c->used_file = true;
+        c->used_file_size = true;
+        uint32_t a0_35 = sexp_list_get(c, e, arg_off);
+        PlaceRes fpl_2 = rt_resolve_place(c, a0_35, 3u);
+        bool _fs1 = c->has_err;
+        if (_fs1) {
+            ExprRes r_179 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)fpl_2;
+            return r_179;
+        } else {
+        }
+        uint32_t vf_6 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+        uint32_t _fs2 = fpl_2.ty;
+        bool ok1_7 = rt_expect(c, a0_35, vf_6, _fs2);
+        bool _fs3 = (!(ok1_7));
+        if (_fs3) {
+            ExprRes r_180 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_180;
+        } else {
+        }
+        DynBuf_uint8_t tmp_35 = DynBuf_uint8_t_new(48u);
+        buf_push_str(&tmp_35, (QttStr){(const uint8_t*)"qtt_file_size(", 14u});
+        uint32_t _fs4 = fpl_2.c_val;
+        span_push_to(c, &tmp_35, _fs4);
+        DynBuf_uint8_t_push(&tmp_35, (uint8_t)41u);
+        uint32_t csp_36 = pool_intern_buf(c, &tmp_35);
+        free(tmp_35.data);
+        uint32_t vu32_20 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        ExprRes r_181 = (ExprRes){false, 0u, vu32_20, csp_36, false, 0u};
+        return r_181;
+    } else {
+    }
+    bool is_irb = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_read_buf", 11u});
+    if (is_irb) {
+        bool aok_38 = rt_check_arity(c, e, nargs, 3u);
+        bool na_38 = (!(aok_38));
+        if (na_38) {
+            ExprRes r_182 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_182;
+        } else {
+        }
+        c->used_file = true;
+        c->used_read_buf = true;
+        uint32_t u8s_15 = pool_intern_str(c, (QttStr){(const uint8_t*)"uint8_t", 7u});
+        uint32_t __14 = record_dbuf_push(c, u8s_15);
+        uint32_t a0_36 = sexp_list_get(c, e, arg_off);
+        uint32_t _rb1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_22 = sexp_list_get(c, e, _rb1);
+        uint32_t _rb2 = (uint32_t)(arg_off + 2u);
+        uint32_t a2_3 = sexp_list_get(c, e, _rb2);
+        bool dok_4 = rt_check_two_disjoint(c, e, a0_36, 2u, a1_22, 2u);
+        bool _rb3 = (!(dok_4));
+        if (_rb3) {
+            ExprRes r_183 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__14;
+            (void)a2_3;
+            return r_183;
+        } else {
+        }
+        PlaceRes fpl_3 = rt_resolve_place(c, a0_36, 3u);
+        bool _rb4 = c->has_err;
+        if (_rb4) {
+            ExprRes r_184 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__14;
+            (void)a2_3;
+            (void)fpl_3;
+            return r_184;
+        } else {
+        }
+        uint32_t vf_7 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+        uint32_t _rb5 = fpl_3.ty;
+        bool ok1_8 = rt_expect(c, a0_36, vf_7, _rb5);
+        bool _rb6 = (!(ok1_8));
+        if (_rb6) {
+            ExprRes r_185 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__14;
+            (void)a2_3;
+            return r_185;
+        } else {
+        }
+        PlaceRes bpl_7 = rt_resolve_place(c, a1_22, 3u);
+        bool _rb7 = c->has_err;
+        if (_rb7) {
+            ExprRes r_186 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__14;
+            (void)a2_3;
+            (void)bpl_7;
+            return r_186;
+        } else {
+        }
+        uint32_t vu8_13 = mk_val(c, (ValTag){ .tag = ValTag_VlU8 }, 0u, 0u, 0u, 0u);
+        uint32_t vdb8_11 = mk_val(c, (ValTag){ .tag = ValTag_VlDynBuf }, vu8_13, 0u, 0u, 0u);
+        uint32_t _rb8 = bpl_7.ty;
+        bool ok2_5 = rt_expect(c, a1_22, vdb8_11, _rb8);
+        bool _rb9 = (!(ok2_5));
+        if (_rb9) {
+            ExprRes r_187 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__14;
+            (void)a2_3;
+            return r_187;
+        } else {
+        }
+        uint32_t vu32_21 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        AtomRes nr_at = rt_typed_atom(c, a2_3, vu32_21, 1u);
+        bool _rb10 = c->has_err;
+        if (_rb10) {
+            ExprRes r_188 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)__14;
+            (void)nr_at;
+            return r_188;
+        } else {
+        }
+        DynBuf_uint8_t tmp_36 = DynBuf_uint8_t_new(64u);
+        buf_push_str(&tmp_36, (QttStr){(const uint8_t*)"qtt_read_buf(", 13u});
+        uint32_t _rb11 = fpl_3.c_val;
+        span_push_to(c, &tmp_36, _rb11);
+        buf_push_str(&tmp_36, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _rb12 = bpl_7.c_addr;
+        span_push_to(c, &tmp_36, _rb12);
+        buf_push_str(&tmp_36, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _rb13 = nr_at.c_span;
+        span_push_to(c, &tmp_36, _rb13);
+        DynBuf_uint8_t_push(&tmp_36, (uint8_t)41u);
+        uint32_t csp_37 = pool_intern_buf(c, &tmp_36);
+        free(tmp_36.data);
+        ExprRes r_189 = (ExprRes){false, 0u, vu32_21, csp_37, false, 0u};
+        (void)__14;
+        return r_189;
+    } else {
+    }
+    bool is_ifsync = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_fsync", 8u});
+    if (is_ifsync) {
+        bool aok_39 = rt_check_arity(c, e, nargs, 1u);
+        bool na_39 = (!(aok_39));
+        if (na_39) {
+            ExprRes r_190 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_190;
+        } else {
+        }
+        c->used_file = true;
+        c->used_fsync = true;
+        uint32_t a0_37 = sexp_list_get(c, e, arg_off);
+        PlaceRes fpl_4 = rt_resolve_place(c, a0_37, 3u);
+        bool _sy1 = c->has_err;
+        if (_sy1) {
+            ExprRes r_191 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)fpl_4;
+            return r_191;
+        } else {
+        }
+        uint32_t vf_8 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+        uint32_t _sy2 = fpl_4.ty;
+        bool ok1_9 = rt_expect(c, a0_37, vf_8, _sy2);
+        bool _sy3 = (!(ok1_9));
+        if (_sy3) {
+            ExprRes r_192 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_192;
+        } else {
+        }
+        DynBuf_uint8_t tmp_37 = DynBuf_uint8_t_new(48u);
+        buf_push_str(&tmp_37, (QttStr){(const uint8_t*)"qtt_fsync_file(", 15u});
+        uint32_t _sy4 = fpl_4.c_val;
+        span_push_to(c, &tmp_37, _sy4);
+        DynBuf_uint8_t_push(&tmp_37, (uint8_t)41u);
+        uint32_t csp_38 = pool_intern_buf(c, &tmp_37);
+        free(tmp_37.data);
+        uint32_t vb_15 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+        ExprRes r_193 = (ExprRes){false, 0u, vb_15, csp_38, false, 0u};
+        return r_193;
+    } else {
+    }
+    bool is_itrunc = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"io_truncate", 11u});
+    if (is_itrunc) {
+        bool aok_40 = rt_check_arity(c, e, nargs, 2u);
+        bool na_40 = (!(aok_40));
+        if (na_40) {
+            ExprRes r_194 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_194;
+        } else {
+        }
+        c->used_file = true;
+        c->used_truncate = true;
+        uint32_t a0_38 = sexp_list_get(c, e, arg_off);
+        uint32_t _tr1 = (uint32_t)(arg_off + 1u);
+        uint32_t a1_23 = sexp_list_get(c, e, _tr1);
+        PlaceRes fpl_5 = rt_resolve_place(c, a0_38, 3u);
+        bool _tr2 = c->has_err;
+        if (_tr2) {
+            ExprRes r_195 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_23;
+            (void)fpl_5;
+            return r_195;
+        } else {
+        }
+        uint32_t vf_9 = mk_val(c, (ValTag){ .tag = ValTag_VlFile }, 0u, 0u, 0u, 0u);
+        uint32_t _tr3 = fpl_5.ty;
+        bool ok1_10 = rt_expect(c, a0_38, vf_9, _tr3);
+        bool _tr4 = (!(ok1_10));
+        if (_tr4) {
+            ExprRes r_196 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_23;
+            return r_196;
+        } else {
+        }
+        uint32_t vu32_22 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        AtomRes sz_at = rt_typed_atom(c, a1_23, vu32_22, 1u);
+        bool _tr5 = c->has_err;
+        if (_tr5) {
+            ExprRes r_197 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)sz_at;
+            return r_197;
+        } else {
+        }
+        DynBuf_uint8_t tmp_38 = DynBuf_uint8_t_new(48u);
+        buf_push_str(&tmp_38, (QttStr){(const uint8_t*)"qtt_truncate_file(", 18u});
+        uint32_t _tr6 = fpl_5.c_val;
+        span_push_to(c, &tmp_38, _tr6);
+        buf_push_str(&tmp_38, (QttStr){(const uint8_t*)", ", 2u});
+        uint32_t _tr7 = sz_at.c_span;
+        span_push_to(c, &tmp_38, _tr7);
+        DynBuf_uint8_t_push(&tmp_38, (uint8_t)41u);
+        uint32_t csp_39 = pool_intern_buf(c, &tmp_38);
+        free(tmp_38.data);
+        uint32_t vb_16 = mk_val(c, (ValTag){ .tag = ValTag_VlBool }, 0u, 0u, 0u, 0u);
+        ExprRes r_198 = (ExprRes){false, 0u, vb_16, csp_39, false, 0u};
+        return r_198;
+    } else {
+    }
+    bool is_tunix = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"time_now_unix_sec", 17u});
+    if (is_tunix) {
+        bool aok_41 = rt_check_arity(c, e, nargs, 0u);
+        bool na_41 = (!(aok_41));
+        if (na_41) {
+            ExprRes r_199 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_199;
+        } else {
+        }
+        c->used_time_unix = true;
+        uint32_t csp_40 = pool_intern_str(c, (QttStr){(const uint8_t*)"qtt_time_unix_sec()", 19u});
+        uint32_t vu32_23 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        ExprRes r_200 = (ExprRes){false, 0u, vu32_23, csp_40, false, 0u};
+        return r_200;
     } else {
     }
     bool is_tmono = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"time_now_mono_ms", 16u});
     if (is_tmono) {
-        bool aok_38 = rt_check_arity(c, e, nargs, 0u);
-        bool na_38 = (!(aok_38));
-        if (na_38) {
-            ExprRes r_171 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_171;
+        bool aok_42 = rt_check_arity(c, e, nargs, 0u);
+        bool na_42 = (!(aok_42));
+        if (na_42) {
+            ExprRes r_201 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_201;
         } else {
         }
         c->used_time_mono = true;
-        uint32_t csp_37 = pool_intern_str(c, (QttStr){(const uint8_t*)"qtt_time_mono_ms()", 18u});
-        uint32_t vu32_20 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
-        ExprRes r_172 = (ExprRes){false, 0u, vu32_20, csp_37, false, 0u};
-        return r_172;
+        uint32_t csp_41 = pool_intern_str(c, (QttStr){(const uint8_t*)"qtt_time_mono_ms()", 18u});
+        uint32_t vu32_24 = mk_val(c, (ValTag){ .tag = ValTag_VlU32 }, 0u, 0u, 0u, 0u);
+        ExprRes r_202 = (ExprRes){false, 0u, vu32_24, csp_41, false, 0u};
+        return r_202;
     } else {
     }
     bool is_aget = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"arr_get", 7u});
@@ -12436,38 +12821,38 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         bool _a133 = (!(ok_n));
         if (_a133) {
             err_at(c, e, (QttStr){(const uint8_t*)"expected (arr_get xs i) or (arr_get xs i proof)", 47u});
-            ExprRes r_173 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_173;
+            ExprRes r_203 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_203;
         } else {
         }
-        uint32_t a0_35 = sexp_list_get(c, e, arg_off);
+        uint32_t a0_39 = sexp_list_get(c, e, arg_off);
         uint32_t _a134 = (uint32_t)(arg_off + 1u);
-        uint32_t a1_20 = sexp_list_get(c, e, _a134);
-        uint32_t xsp = sexp_atom_span(c, a0_35);
+        uint32_t a1_24 = sexp_list_get(c, e, _a134);
+        uint32_t xsp = sexp_atom_span(c, a0_39);
         bool _a135 = (xsp == none);
         if (_a135) {
-            err_at(c, a0_35, (QttStr){(const uint8_t*)"expected an array variable", 26u});
-            ExprRes r_174 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_20;
-            return r_174;
+            err_at(c, a0_39, (QttStr){(const uint8_t*)"expected an array variable", 26u});
+            ExprRes r_204 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_24;
+            return r_204;
         } else {
         }
-        uint32_t i = rt_use_var(c, a0_35, xsp, 2u);
+        uint32_t i = rt_use_var(c, a0_39, xsp, 2u);
         bool _a136 = c->has_err;
         if (_a136) {
-            ExprRes r_175 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_20;
+            ExprRes r_205 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_24;
             (void)i;
-            return r_175;
+            return r_205;
         } else {
         }
-        ArrayInfoRes ai = rt_array_of(c, a0_35, i);
+        ArrayInfoRes ai = rt_array_of(c, a0_39, i);
         bool _a137 = c->has_err;
         if (_a137) {
-            ExprRes r_176 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_20;
+            ExprRes r_206 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_24;
             (void)ai;
-            return r_176;
+            return r_206;
         } else {
         }
         bool has_p = false;
@@ -12481,64 +12866,64 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         } else {
         }
         uint32_t _a140 = ai.n_val;
-        uint32_t ic = rt_index(c, e, _a140, a1_20, has_p, ps);
+        uint32_t ic = rt_index(c, e, _a140, a1_24, has_p, ps);
         bool _a141 = c->has_err;
         if (_a141) {
-            ExprRes r_177 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            ExprRes r_207 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             (void)ic;
-            return r_177;
+            return r_207;
         } else {
         }
         LocalNode l = (&c->locals)->data[i];
-        DynBuf_uint8_t tmp_35 = DynBuf_uint8_t_new(32u);
+        DynBuf_uint8_t tmp_39 = DynBuf_uint8_t_new(32u);
         uint32_t _a142 = l.cname;
-        span_push_to(c, &tmp_35, _a142);
-        DynBuf_uint8_t_push(&tmp_35, (uint8_t)91u);
-        span_push_to(c, &tmp_35, ic);
-        DynBuf_uint8_t_push(&tmp_35, (uint8_t)93u);
-        uint32_t csp_38 = pool_intern_buf(c, &tmp_35);
-        free(tmp_35.data);
+        span_push_to(c, &tmp_39, _a142);
+        DynBuf_uint8_t_push(&tmp_39, (uint8_t)91u);
+        span_push_to(c, &tmp_39, ic);
+        DynBuf_uint8_t_push(&tmp_39, (uint8_t)93u);
+        uint32_t csp_42 = pool_intern_buf(c, &tmp_39);
+        free(tmp_39.data);
         uint32_t _a143 = ai.elem_val;
-        ExprRes r_178 = (ExprRes){false, 0u, _a143, csp_38, false, 0u};
-        return r_178;
+        ExprRes r_208 = (ExprRes){false, 0u, _a143, csp_42, false, 0u};
+        return r_208;
     } else {
     }
     bool is_get = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"get", 3u});
     if (is_get) {
-        bool aok_39 = rt_check_arity(c, e, nargs, 2u);
-        bool na_39 = (!(aok_39));
-        if (na_39) {
-            ExprRes r_179 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_179;
+        bool aok_43 = rt_check_arity(c, e, nargs, 2u);
+        bool na_43 = (!(aok_43));
+        if (na_43) {
+            ExprRes r_209 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_209;
         } else {
         }
-        uint32_t a0_36 = sexp_list_get(c, e, arg_off);
+        uint32_t a0_40 = sexp_list_get(c, e, arg_off);
         uint32_t _a144 = (uint32_t)(arg_off + 1u);
-        uint32_t a1_21 = sexp_list_get(c, e, _a144);
-        PlaceRes pl_8 = rt_resolve_place(c, a0_36, 2u);
+        uint32_t a1_25 = sexp_list_get(c, e, _a144);
+        PlaceRes pl_8 = rt_resolve_place(c, a0_40, 2u);
         bool _a145 = c->has_err;
         if (_a145) {
-            ExprRes r_180 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_21;
+            ExprRes r_210 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_25;
             (void)pl_8;
-            return r_180;
+            return r_210;
         } else {
         }
         uint32_t _a146 = pl_8.ty;
-        StructFieldRes sf = rt_struct_field_of(c, e, _a146, a1_21);
+        StructFieldRes sf = rt_struct_field_of(c, e, _a146, a1_25);
         bool _a147 = c->has_err;
         if (_a147) {
-            ExprRes r_181 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            ExprRes r_211 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             (void)sf;
-            return r_181;
+            return r_211;
         } else {
         }
         uint32_t _a148 = sf.ty;
         bool _a149 = rt_is_linear_ty(c, _a148);
         if (_a149) {
             err_at(c, e, (QttStr){(const uint8_t*)"cannot copy linear field with get; borrow with (field ...) or unpack", 68u});
-            ExprRes r_182 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_182;
+            ExprRes r_212 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_212;
         } else {
         }
         uint32_t _a150 = pl_8.root_idx;
@@ -12549,86 +12934,86 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         bool use_arrow = (_a152 && _a153);
         uint32_t _a154 = sf.name;
         uint32_t fc = c_ident_span(c, _a154);
-        DynBuf_uint8_t tmp_36 = DynBuf_uint8_t_new(48u);
+        DynBuf_uint8_t tmp_40 = DynBuf_uint8_t_new(48u);
         if (use_arrow) {
             uint32_t _a155 = rl.cname;
-            span_push_to(c, &tmp_36, _a155);
-            buf_push_str(&tmp_36, (QttStr){(const uint8_t*)"->", 2u});
+            span_push_to(c, &tmp_40, _a155);
+            buf_push_str(&tmp_40, (QttStr){(const uint8_t*)"->", 2u});
         } else {
             uint32_t _a156 = pl_8.c_val;
-            span_push_to(c, &tmp_36, _a156);
-            DynBuf_uint8_t_push(&tmp_36, (uint8_t)46u);
+            span_push_to(c, &tmp_40, _a156);
+            DynBuf_uint8_t_push(&tmp_40, (uint8_t)46u);
         }
-        span_push_to(c, &tmp_36, fc);
-        uint32_t csp_39 = pool_intern_buf(c, &tmp_36);
-        free(tmp_36.data);
+        span_push_to(c, &tmp_40, fc);
+        uint32_t csp_43 = pool_intern_buf(c, &tmp_40);
+        free(tmp_40.data);
         uint32_t _a157 = sf.ty;
-        ExprRes r_183 = (ExprRes){false, 0u, _a157, csp_39, false, 0u};
-        return r_183;
+        ExprRes r_213 = (ExprRes){false, 0u, _a157, csp_43, false, 0u};
+        return r_213;
     } else {
     }
     bool is_setf = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"setf", 4u});
     if (is_setf) {
-        bool aok_40 = rt_check_arity(c, e, nargs, 3u);
-        bool na_40 = (!(aok_40));
-        if (na_40) {
-            ExprRes r_184 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_184;
+        bool aok_44 = rt_check_arity(c, e, nargs, 3u);
+        bool na_44 = (!(aok_44));
+        if (na_44) {
+            ExprRes r_214 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_214;
         } else {
         }
-        uint32_t a0_37 = sexp_list_get(c, e, arg_off);
+        uint32_t a0_41 = sexp_list_get(c, e, arg_off);
         uint32_t _a158 = (uint32_t)(arg_off + 1u);
-        uint32_t a1_22 = sexp_list_get(c, e, _a158);
+        uint32_t a1_26 = sexp_list_get(c, e, _a158);
         uint32_t _a159 = (uint32_t)(arg_off + 2u);
-        uint32_t a2_2 = sexp_list_get(c, e, _a159);
-        uint32_t xsp_1 = sexp_atom_span(c, a0_37);
+        uint32_t a2_4 = sexp_list_get(c, e, _a159);
+        uint32_t xsp_1 = sexp_atom_span(c, a0_41);
         bool _a160 = (xsp_1 == none);
         if (_a160) {
-            err_at(c, a0_37, (QttStr){(const uint8_t*)"expected a struct variable", 26u});
-            ExprRes r_185 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_22;
-            (void)a2_2;
-            return r_185;
+            err_at(c, a0_41, (QttStr){(const uint8_t*)"expected a struct variable", 26u});
+            ExprRes r_215 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_26;
+            (void)a2_4;
+            return r_215;
         } else {
         }
-        uint32_t i_1 = rt_use_var(c, a0_37, xsp_1, 0u);
+        uint32_t i_1 = rt_use_var(c, a0_41, xsp_1, 0u);
         bool _a161 = c->has_err;
         if (_a161) {
-            ExprRes r_186 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a1_22;
-            (void)a2_2;
+            ExprRes r_216 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a1_26;
+            (void)a2_4;
             (void)i_1;
-            return r_186;
+            return r_216;
         } else {
         }
         LocalNode l_1 = (&c->locals)->data[i_1];
         uint32_t _a162 = l_1.level;
         uint32_t ty = (&c->rt_types)->data[_a162];
-        StructFieldRes sf_1 = rt_struct_field_of(c, e, ty, a1_22);
+        StructFieldRes sf_1 = rt_struct_field_of(c, e, ty, a1_26);
         bool _a163 = c->has_err;
         if (_a163) {
-            ExprRes r_187 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a2_2;
+            ExprRes r_217 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a2_4;
             (void)sf_1;
-            return r_187;
+            return r_217;
         } else {
         }
         uint32_t _a164 = sf_1.ty;
         bool _a165 = rt_is_linear_ty(c, _a164);
         if (_a165) {
             err_at(c, e, (QttStr){(const uint8_t*)"cannot overwrite linear field with setf; unpack the struct instead", 66u});
-            ExprRes r_188 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            (void)a2_2;
-            return r_188;
+            ExprRes r_218 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            (void)a2_4;
+            return r_218;
         } else {
         }
         uint32_t _a166 = sf_1.ty;
-        AtomRes vr = rt_typed_atom(c, a2_2, _a166, 1u);
+        AtomRes vr = rt_typed_atom(c, a2_4, _a166, 1u);
         bool _a167 = c->has_err;
         if (_a167) {
-            ExprRes r_189 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            ExprRes r_219 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             (void)vr;
-            return r_189;
+            return r_219;
         } else {
         }
         uint32_t _a168 = l_1.mode;
@@ -12639,18 +13024,18 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         if (in_place) {
             uint32_t _a172 = sf_1.name;
             uint32_t lhs = rt_cfield(c, i_1, _a172);
-            DynBuf_uint8_t tmp_37 = DynBuf_uint8_t_new(64u);
-            span_push_to(c, &tmp_37, lhs);
-            buf_push_str(&tmp_37, (QttStr){(const uint8_t*)" = ", 3u});
+            DynBuf_uint8_t tmp_41 = DynBuf_uint8_t_new(64u);
+            span_push_to(c, &tmp_41, lhs);
+            buf_push_str(&tmp_41, (QttStr){(const uint8_t*)" = ", 3u});
             uint32_t _a173 = vr.c_span;
-            span_push_to(c, &tmp_37, _a173);
-            buf_push_str(&tmp_37, (QttStr){(const uint8_t*)"; /* in-place update of linear '", 32u});
-            span_push_to(c, &tmp_37, xsp_1);
-            buf_push_str(&tmp_37, (QttStr){(const uint8_t*)"' */", 4u});
-            rt_emit_line_buf(c, &tmp_37);
-            free(tmp_37.data);
-            ExprRes r_190 = (ExprRes){false, 0u, ty, 0u, true, i_1};
-            return r_190;
+            span_push_to(c, &tmp_41, _a173);
+            buf_push_str(&tmp_41, (QttStr){(const uint8_t*)"; /* in-place update of linear '", 32u});
+            span_push_to(c, &tmp_41, xsp_1);
+            buf_push_str(&tmp_41, (QttStr){(const uint8_t*)"' */", 4u});
+            rt_emit_line_buf(c, &tmp_41);
+            free(tmp_41.data);
+            ExprRes r_220 = (ExprRes){false, 0u, ty, 0u, true, i_1};
+            return r_220;
         } else {
         }
         ValNode tnd_1 = (&c->vals)->data[ty];
@@ -12658,10 +13043,10 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         uint32_t si = find_struct(c, sn);
         StructDefNode sd = (&c->structs)->data[si];
         uint32_t snc = c_ident_span(c, sn);
-        DynBuf_uint8_t tmp_38 = DynBuf_uint8_t_new(64u);
-        DynBuf_uint8_t_push(&tmp_38, (uint8_t)40u);
-        span_push_to(c, &tmp_38, snc);
-        buf_push_str(&tmp_38, (QttStr){(const uint8_t*)"){", 2u});
+        DynBuf_uint8_t tmp_42 = DynBuf_uint8_t_new(64u);
+        DynBuf_uint8_t_push(&tmp_42, (uint8_t)40u);
+        span_push_to(c, &tmp_42, snc);
+        buf_push_str(&tmp_42, (QttStr){(const uint8_t*)"){", 2u});
         uint32_t fs = sd.fstart;
         uint32_t fl = sd.flen;
         uint32_t k = 0u;
@@ -12673,7 +13058,7 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
             }
             bool _a174 = (k > 0u);
             if (_a174) {
-                buf_push_str(&tmp_38, (QttStr){(const uint8_t*)", ", 2u});
+                buf_push_str(&tmp_42, (QttStr){(const uint8_t*)", ", 2u});
             } else {
             }
             uint32_t _a175 = (uint32_t)(fs + k);
@@ -12683,20 +13068,20 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
             bool _a178 = span_eq(c, _a176, _a177);
             if (_a178) {
                 uint32_t _a179 = vr.c_span;
-                span_push_to(c, &tmp_38, _a179);
+                span_push_to(c, &tmp_42, _a179);
             } else {
                 uint32_t _a180 = fd.name;
                 uint32_t cf = rt_cfield(c, i_1, _a180);
-                span_push_to(c, &tmp_38, cf);
+                span_push_to(c, &tmp_42, cf);
             }
             uint32_t k2 = (uint32_t)(k + 1u);
             k = k2;
         }
-        DynBuf_uint8_t_push(&tmp_38, (uint8_t)125u);
-        uint32_t csp_40 = pool_intern_buf(c, &tmp_38);
-        free(tmp_38.data);
-        ExprRes r_191 = (ExprRes){false, 0u, ty, csp_40, false, 0u};
-        return r_191;
+        DynBuf_uint8_t_push(&tmp_42, (uint8_t)125u);
+        uint32_t csp_44 = pool_intern_buf(c, &tmp_42);
+        free(tmp_42.data);
+        ExprRes r_221 = (ExprRes){false, 0u, ty, csp_44, false, 0u};
+        return r_221;
     } else {
     }
     uint32_t si_1 = find_struct(c, hsp);
@@ -12708,16 +13093,16 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         bool _a182 = (nargs != fl_1);
         if (_a182) {
             err_at(c, e, (QttStr){(const uint8_t*)"wrong number of fields for struct constructor", 45u});
-            ExprRes r_192 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            ExprRes r_222 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             (void)fs_1;
-            return r_192;
+            return r_222;
         } else {
         }
         uint32_t snc_1 = c_ident_span(c, hsp);
-        DynBuf_uint8_t tmp_39 = DynBuf_uint8_t_new(64u);
-        DynBuf_uint8_t_push(&tmp_39, (uint8_t)40u);
-        span_push_to(c, &tmp_39, snc_1);
-        buf_push_str(&tmp_39, (QttStr){(const uint8_t*)"){", 2u});
+        DynBuf_uint8_t tmp_43 = DynBuf_uint8_t_new(64u);
+        DynBuf_uint8_t_push(&tmp_43, (uint8_t)40u);
+        span_push_to(c, &tmp_43, snc_1);
+        buf_push_str(&tmp_43, (QttStr){(const uint8_t*)"){", 2u});
         bool ok_11 = true;
         uint32_t k_1 = 0u;
         while (true) {
@@ -12728,7 +13113,7 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
             }
             bool _a183 = (k_1 > 0u);
             if (_a183) {
-                buf_push_str(&tmp_39, (QttStr){(const uint8_t*)", ", 2u});
+                buf_push_str(&tmp_43, (QttStr){(const uint8_t*)", ", 2u});
             } else {
             }
             uint32_t _a184 = (uint32_t)(fs_1 + k_1);
@@ -12751,23 +13136,23 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
             } else {
             }
             uint32_t _a188 = ar_3.c_span;
-            span_push_to(c, &tmp_39, _a188);
+            span_push_to(c, &tmp_43, _a188);
             uint32_t k2_1 = (uint32_t)(k_1 + 1u);
             k_1 = k2_1;
         }
-        DynBuf_uint8_t_push(&tmp_39, (uint8_t)125u);
+        DynBuf_uint8_t_push(&tmp_43, (uint8_t)125u);
         bool _a189 = (!(ok_11));
         if (_a189) {
-            free(tmp_39.data);
-            ExprRes r_193 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_193;
+            free(tmp_43.data);
+            ExprRes r_223 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_223;
         } else {
         }
-        uint32_t csp_41 = pool_intern_buf(c, &tmp_39);
-        free(tmp_39.data);
+        uint32_t csp_45 = pool_intern_buf(c, &tmp_43);
+        free(tmp_43.data);
         uint32_t ty_1 = mk_val(c, (ValTag){ .tag = ValTag_VlStruct }, hsp, 0u, 0u, 0u);
-        ExprRes r_194 = (ExprRes){false, 0u, ty_1, csp_41, false, 0u};
-        return r_194;
+        ExprRes r_224 = (ExprRes){false, 0u, ty_1, csp_45, false, 0u};
+        return r_224;
     } else {
     }
     uint32_t vi = find_variant(c, hsp);
@@ -12779,9 +13164,9 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         bool _a191 = (nargs != tl);
         if (_a191) {
             err_at(c, e, (QttStr){(const uint8_t*)"wrong number of fields for enum variant", 39u});
-            ExprRes r_195 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            ExprRes r_225 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
             (void)ts;
-            return r_195;
+            return r_225;
         } else {
         }
         uint32_t _a192 = vd.enum_idx;
@@ -12790,19 +13175,19 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         uint32_t enc = c_ident_span(c, en);
         uint32_t _a193 = vd.name;
         uint32_t vnc = c_ident_span(c, _a193);
-        DynBuf_uint8_t tmp_40 = DynBuf_uint8_t_new(64u);
-        DynBuf_uint8_t_push(&tmp_40, (uint8_t)40u);
-        span_push_to(c, &tmp_40, enc);
-        buf_push_str(&tmp_40, (QttStr){(const uint8_t*)"){ .tag = ", 10u});
-        span_push_to(c, &tmp_40, enc);
-        DynBuf_uint8_t_push(&tmp_40, (uint8_t)95u);
-        span_push_to(c, &tmp_40, vnc);
+        DynBuf_uint8_t tmp_44 = DynBuf_uint8_t_new(64u);
+        DynBuf_uint8_t_push(&tmp_44, (uint8_t)40u);
+        span_push_to(c, &tmp_44, enc);
+        buf_push_str(&tmp_44, (QttStr){(const uint8_t*)"){ .tag = ", 10u});
+        span_push_to(c, &tmp_44, enc);
+        DynBuf_uint8_t_push(&tmp_44, (uint8_t)95u);
+        span_push_to(c, &tmp_44, vnc);
         bool ok_12 = true;
         bool _a194 = (tl > 0u);
         if (_a194) {
-            buf_push_str(&tmp_40, (QttStr){(const uint8_t*)", .data = { .", 13u});
-            span_push_to(c, &tmp_40, vnc);
-            buf_push_str(&tmp_40, (QttStr){(const uint8_t*)" = { ", 5u});
+            buf_push_str(&tmp_44, (QttStr){(const uint8_t*)", .data = { .", 13u});
+            span_push_to(c, &tmp_44, vnc);
+            buf_push_str(&tmp_44, (QttStr){(const uint8_t*)" = { ", 5u});
             uint32_t k_2 = 0u;
             while (true) {
                 bool done_2 = (k_2 >= tl);
@@ -12812,7 +13197,7 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
                 }
                 bool _a195 = (k_2 > 0u);
                 if (_a195) {
-                    buf_push_str(&tmp_40, (QttStr){(const uint8_t*)", ", 2u});
+                    buf_push_str(&tmp_44, (QttStr){(const uint8_t*)", ", 2u});
                 } else {
                 }
                 uint32_t _a196 = (uint32_t)(ts + k_2);
@@ -12834,33 +13219,33 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
                 } else {
                 }
                 uint32_t _a200 = ar_4.c_span;
-                span_push_to(c, &tmp_40, _a200);
+                span_push_to(c, &tmp_44, _a200);
                 uint32_t k2_2 = (uint32_t)(k_2 + 1u);
                 k_2 = k2_2;
             }
-            buf_push_str(&tmp_40, (QttStr){(const uint8_t*)" } }", 4u});
+            buf_push_str(&tmp_44, (QttStr){(const uint8_t*)" } }", 4u});
         } else {
         }
-        buf_push_str(&tmp_40, (QttStr){(const uint8_t*)" }", 2u});
+        buf_push_str(&tmp_44, (QttStr){(const uint8_t*)" }", 2u});
         bool _a201 = (!(ok_12));
         if (_a201) {
-            free(tmp_40.data);
-            ExprRes r_196 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-            return r_196;
+            free(tmp_44.data);
+            ExprRes r_226 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+            return r_226;
         } else {
         }
-        uint32_t csp_42 = pool_intern_buf(c, &tmp_40);
-        free(tmp_40.data);
+        uint32_t csp_46 = pool_intern_buf(c, &tmp_44);
+        free(tmp_44.data);
         uint32_t ty_2 = mk_val(c, (ValTag){ .tag = ValTag_VlEnum }, en, 0u, 0u, 0u);
-        ExprRes r_197 = (ExprRes){false, 0u, ty_2, csp_42, false, 0u};
-        return r_197;
+        ExprRes r_227 = (ExprRes){false, 0u, ty_2, csp_46, false, 0u};
+        return r_227;
     } else {
     }
     uint32_t fi = find_fn(c, hsp);
     bool _a202 = (fi != none);
     if (_a202) {
-        ExprRes r_198 = rt_call(c, e, fi, arg_off, nargs);
-        return r_198;
+        ExprRes r_228 = rt_call(c, e, fi, arg_off, nargs);
+        return r_228;
     } else {
     }
     uint32_t gi = find_gdef(c, hsp);
@@ -12876,13 +13261,13 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
             err_append_str(c, (QttStr){(const uint8_t*)"' is a def (erased, compile-time only) and cannot be called at runtime; use it only in 0 positions", 98u});
         } else {
         }
-        ExprRes r_199 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-        return r_199;
+        ExprRes r_229 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+        return r_229;
     } else {
     }
     err_at(c, e, (QttStr){(const uint8_t*)"unknown function or operation", 29u});
-    ExprRes r_200 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-    return r_200;
+    ExprRes r_230 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
+    return r_230;
 }
 
 void rt_void_unused(Comp* restrict c, uint32_t from) {
@@ -16601,7 +16986,7 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     } else {
     }
     if (_u_net_hdr) {
-        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n", 152u});
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n", 174u});
     } else {
     }
     bool _un_1 = (_u_fsync_hdr || _u_trunc_hdr);
@@ -16698,6 +17083,26 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     bool _u_nr = c->used_net_recv;
     if (_u_nr) {
         buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline uint32_t qtt_net_recv_buf(QttSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes) {\n    if (s.fd < 0) return 4294967295u;\n    if (max_bytes == 0u) return 0u;\n    uint8_t chunk[4096];\n    size_t want = max_bytes < 4096u ? (size_t)max_bytes : (size_t)4096u;\n    ssize_t n = 0;\n    do {\n        n = recv(s.fd, chunk, want, 0);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) return 4294967295u;\n    if (n == 0) return 0u;\n    for (size_t i = 0u; i < (size_t)n; i++) {\n        DynBuf_uint8_t_push(out, chunk[i]);\n    }\n    return (uint32_t)n;\n}\n\n", 569u});
+    } else {
+    }
+    bool _u_nub = c->used_net_udp_bind;
+    if (_u_nub) {
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline QttSocket qtt_net_udp_bind_ipv4(uint32_t ipv4_be, uint32_t port) {\n    QttSocket bad = { -1 };\n    if (port > 65535u) return bad;\n    int fd = socket(AF_INET, SOCK_DGRAM, 0);\n    if (fd < 0) return bad;\n    int yes = 1;\n    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, (socklen_t)sizeof(yes));\n    struct sockaddr_in addr;\n    memset(&addr, 0, sizeof(addr));\n    addr.sin_family = AF_INET;\n    addr.sin_addr.s_addr = htonl(ipv4_be);\n    addr.sin_port = htons((uint16_t)port);\n    if (bind(fd, (const struct sockaddr*)&addr, (socklen_t)sizeof(addr)) != 0) {\n        (void)close(fd);\n        return bad;\n    }\n    QttSocket ok = { fd };\n    return ok;\n}\n\n", 675u});
+    } else {
+    }
+    bool _u_nus = c->used_net_udp_send;
+    if (_u_nus) {
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline bool qtt_net_udp_send_to(QttSocket s, uint32_t ipv4_be, uint32_t port, const DynBuf_uint8_t* restrict b) {\n    if (s.fd < 0 || port > 65535u) return false;\n    struct sockaddr_in addr;\n    memset(&addr, 0, sizeof(addr));\n    addr.sin_family = AF_INET;\n    addr.sin_addr.s_addr = htonl(ipv4_be);\n    addr.sin_port = htons((uint16_t)port);\n    const void* ptr = b->len == 0u ? (const void*)\"\" : (const void*)b->data;\n    ssize_t n = 0;\n    do {\n        n = sendto(s.fd, ptr, (size_t)b->len, 0, (const struct sockaddr*)&addr, (socklen_t)sizeof(addr));\n    } while (n < 0 && errno == EINTR);\n    return n >= 0 && (size_t)n == (size_t)b->len;\n}\n\n", 655u});
+    } else {
+    }
+    bool _u_nur = c->used_net_udp_recv;
+    if (_u_nur) {
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline uint32_t qtt_net_udp_recv_from(QttSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes, DynBuf_uint32_t* restrict meta) {\n    meta->len = 0u;\n    if (s.fd < 0) return 4294967295u;\n    size_t want = max_bytes == 0u ? (size_t)1u : (max_bytes > 65535u ? (size_t)65535u : (size_t)max_bytes);\n    uint8_t* tmp = (uint8_t*)malloc(want);\n    if (!tmp) return 4294967295u;\n    struct sockaddr_in from;\n    socklen_t flen = (socklen_t)sizeof(from);\n    memset(&from, 0, sizeof(from));\n    ssize_t n = 0;\n    do {\n        flen = (socklen_t)sizeof(from);\n        n = recvfrom(s.fd, tmp, want, 0, (struct sockaddr*)&from, &flen);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) {\n        free(tmp);\n        return 4294967295u;\n    }\n    uint32_t copy_n = (uint32_t)n;\n    if (copy_n > max_bytes) copy_n = max_bytes;\n    for (uint32_t i = 0u; i < copy_n; i++) {\n        DynBuf_uint8_t_push(out, tmp[i]);\n    }\n    free(tmp);\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohl(from.sin_addr.s_addr));\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohs(from.sin_port));\n    return copy_n;\n}\n\n", 1095u});
+    } else {
+    }
+    bool _u_nto = c->used_net_timeout;
+    if (_u_nto) {
+        buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"static inline bool qtt_net_set_recv_timeout(QttSocket s, uint32_t timeout_ms) {\n    if (s.fd < 0) return false;\n    struct timeval tv;\n    tv.tv_sec = (time_t)(timeout_ms / 1000u);\n    tv.tv_usec = (suseconds_t)((timeout_ms % 1000u) * 1000u);\n    return setsockopt(s.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof(tv)) == 0;\n}\n\n", 333u});
     } else {
     }
     bool _u_orw = c->used_open_rw;
