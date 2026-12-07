@@ -1,0 +1,1364 @@
+; std/x509.kn - X.509 v3 certificates and PKI (RFC 5280): base64/PEM, DER,
+; certificate parsing, certificate pools and server-certificate chain
+; validation: path building against trust anchors, validity periods,
+; basicConstraints (cA, pathLenConstraint), keyUsage, extendedKeyUsage,
+; dNSName nameConstraints, unknown critical extensions and hostname matching
+; (subjectAltName dNSName with a leftmost wildcard, iPAddress for IPv4).
+; Signatures: RSA PKCS#1 v1.5 (2048..8192-bit keys, from 1024), ECDSA P-256 /
+; P-384 and Ed25519, with SHA-256/384/512. Also used by std/tls.kn for
+; CertificateVerify (adds RSA-PSS).
+; Zero extern, zero POSIX, zero GC/RC, strict C99 without UB (<stdio.h> only
+; through the std/crypto.kn CSPRNG it imports).
+;
+; Not supported (fail closed): CRL/OCSP revocation, P-521 and RSA-PSS
+; certificate signatures, nameConstraints on name forms other than dNSName,
+; policy processing (a critical certificatePolicies is accepted and ignored).
+; Names are compared byte for byte (DER), as Go's crypto/x509 does.
+
+(import "result.kn")
+(import "str.kn")
+(import "crypto.kn")
+(import "sha512.kn")
+(import "bignum.kn")
+(import "rsa.kn")
+(import "ecdsa.kn")
+(import "curve25519.kn")
+
+; ---- base64 (RFC 4648) -----------------------------------------------------
+
+; 0..63 for an alphabet byte, 64 for '=', 65 for whitespace, 66 otherwise.
+(fn base64_val (params (w c U8)) (ret U32)
+  (body
+    (let (w v) (cast U32 c))
+    (if (andb (ge32 v 65) (le32 v 90)) (then (return (sub32 v 65))))
+    (if (andb (ge32 v 97) (le32 v 122)) (then (return (sub32 v 71))))
+    (if (andb (ge32 v 48) (le32 v 57)) (then (return (add32 v 4))))
+    (if (eq32 v 43) (then (return 62)))
+    (if (eq32 v 47) (then (return 63)))
+    (if (eq32 v 61) (then (return 64)))
+    (if (byte_is_space c) (then (return 65)))
+    (return 66)))
+
+; Decodes standard base64 from b[off..+len) and appends the bytes to out.
+; Whitespace is skipped; padding is required. False on malformed input.
+(fn base64_decode_span (params (read b (DynBuf U8)) (w off U32) (w len U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (if (notb (x509_span_ok (read b) off len)) (then (return false)))
+    (var acc U32 0)
+    (var nb U32 0)
+    (var pad U32 0)
+    (var i U32 0)
+    (while (lt32 i len)
+      (let (w v) (base64_val (dbuf_get b (add32 off i))))
+      (assign i (add32 i 1))
+      (if (eq32 v 66) (then (return false)))
+      (if (ne32 v 65)
+        (then
+          (if (eq32 v 64)
+            (then (assign pad (add32 pad 1)))
+            (else (if (ne32 pad 0) (then (return false)))))
+          (assign acc (or32 (shl32 acc 6) (and32 v 63)))
+          (assign nb (add32 nb 1))
+          (if (eq32 nb 4)
+            (then
+              (if (gt32 pad 2) (then (return false)))
+              (dbuf_push out (cast U8 (shr32 acc 16)))
+              (if (lt32 pad 2) (then (dbuf_push out (cast U8 (shr32 acc 8)))))
+              (if (lt32 pad 1) (then (dbuf_push out (cast U8 acc))))
+              (assign acc 0)
+              (assign nb 0))))))
+    (return (eq32 nb 0))))
+
+(fn base64_decode (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Bool)
+  (body (return (base64_decode_span (read b) 0 (dbuf_len b) (inout out)))))
+
+(fn base64_char (params (w v U32)) (ret U8)
+  (body
+    (if (lt32 v 26) (then (return (cast U8 (add32 v 65)))))
+    (if (lt32 v 52) (then (return (cast U8 (add32 v 71)))))
+    (if (lt32 v 62) (then (return (cast U8 (sub32 v 4)))))
+    (if (eq32 v 62) (then (return '+')))
+    (return '/')))
+
+; Appends the padded base64 encoding of b (no line breaks).
+(fn base64_encode (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len b))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w left) (sub32 n i))
+      (var acc U32 (shl32 (cast U32 (dbuf_get b i)) 16))
+      (if (gt32 left 1) (then (assign acc (or32 acc (shl32 (cast U32 (dbuf_get b (add32 i 1))) 8)))))
+      (if (gt32 left 2) (then (assign acc (or32 acc (cast U32 (dbuf_get b (add32 i 2)))))))
+      (dbuf_push out (base64_char (shr32 acc 18)))
+      (dbuf_push out (base64_char (and32 (shr32 acc 12) 63)))
+      (if (gt32 left 1) (then (dbuf_push out (base64_char (and32 (shr32 acc 6) 63)))) (else (dbuf_push out '=')))
+      (if (gt32 left 2) (then (dbuf_push out (base64_char (and32 acc 63)))) (else (dbuf_push out '=')))
+      (assign i (add32 i 3)))))
+
+; ---- DER ---------------------------------------------------------------------
+
+; A TLV: tag, start of the header, content span and the offset after it.
+(struct DerItem (tag U8) (hdr U32) (off U32) (len U32) (next U32))
+
+; True when b[off..+len) lies inside b.
+(fn x509_span_ok (params (read b (DynBuf U8)) (w off U32) (w len U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len b))
+    (if (gt32 off n) (then (return false)))
+    (return (le32 len (sub32 n off)))))
+
+; b[p] as a U32 when p < end, else 256.
+(fn x509_peek (params (read b (DynBuf U8)) (w p U32) (w end U32)) (ret U32)
+  (body
+    (if (orb (ge32 p end) (ge32 p (dbuf_len b))) (then (return 256)))
+    (return (cast U32 (dbuf_get b p)))))
+
+; Reads the TLV at b[p], which must end by `end`. Single-byte tags and
+; definite lengths only (DER).
+(fn der_read (params (read b (DynBuf U8)) (w p U32) (w end U32)) (ret (Res DerItem))
+  (body
+    (if (orb (ge32 p end) (gt32 end (dbuf_len b))) (then (return (Err ErrSyntax))))
+    (let (w tag) (dbuf_get b p))
+    (if (eq8 (and8 tag 0x1F) 0x1F) (then (return (Err ErrSyntax))))
+    (try sp (rsa_der_hdr (read b) (add32 p 1) end))
+    (return (Ok (DerItem tag p (get sp off) (get sp len) (add32 (get sp off) (get sp len)))))))
+
+; Like der_read, but the tag must be `want`.
+(fn der_expect (params (read b (DynBuf U8)) (w p U32) (w end U32) (w want U8)) (ret (Res DerItem))
+  (body
+    (try it (der_read (read b) p end))
+    (if (ne8 (get it tag) want) (then (return (Err ErrSyntax))))
+    (return (Ok it))))
+
+(fn der_end (params (w it DerItem)) (ret U32)
+  (body (return (add32 (get it off) (get it len)))))
+
+; Length of the whole TLV, header included.
+(fn der_tlv_len (params (w it DerItem)) (ret U32)
+  (body (return (sub32 (get it next) (get it hdr)))))
+
+(fn x509_hex_nib (params (w c U8)) (ret U32)
+  (body
+    (match (byte_hex_val c)
+      ((Some v) (return (cast U32 v)))
+      ((None) (return 0)))))
+
+; True when the content of `it` equals the bytes spelled in hex.
+(fn der_is_hex (params (read b (DynBuf U8)) (w it DerItem) (w hex Str)) (ret Bool)
+  (body
+    (let (w n) (get it len))
+    (if (ne32 (mul32 n 2) (str_len hex)) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w hi) (x509_hex_nib (str_get hex (mul32 i 2))))
+      (let (w lo) (x509_hex_nib (str_get hex (add32 (mul32 i 2) 1))))
+      (if (ne32 (cast U32 (dbuf_get b (add32 (get it off) i))) (or32 (shl32 hi 4) lo)) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; Byte equality of a[ao..+al) and b[bo..+bl) (spans already checked).
+(fn x509_bytes_eq (params (read a (DynBuf U8)) (w ao U32) (w al U32) (read b (DynBuf U8)) (w bo U32) (w bl U32)) (ret Bool)
+  (body
+    (if (ne32 al bl) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i al)
+      (if (ne8 (dbuf_get a (add32 ao i)) (dbuf_get b (add32 bo i))) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; ASCII case-insensitive equality of a[ao..+n) and b[bo..+n).
+(fn x509_ieq (params (read a (DynBuf U8)) (w ao U32) (read b (DynBuf U8)) (w bo U32) (w n U32)) (ret Bool)
+  (body
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (ne8 (byte_to_lower (dbuf_get a (add32 ao i))) (byte_to_lower (dbuf_get b (add32 bo i)))) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; Appends tag, DER length and body.
+(fn der_push (params (w tag U8) (read body_b (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len body_b))
+    (dbuf_push out tag)
+    (if (lt32 n 0x80)
+      (then (dbuf_push out (cast U8 n)))
+      (else
+        (if (lt32 n 0x100)
+          (then (dbuf_push out 0x81))
+          (else
+            (if (lt32 n 0x10000)
+              (then (dbuf_push out 0x82))
+              (else
+                (dbuf_push out 0x83)
+                (dbuf_push out (cast U8 (shr32 n 16)))))
+            (dbuf_push out (cast U8 (shr32 n 8)))))
+        (dbuf_push out (cast U8 n))))
+    (buf_push_buf (inout out) (read body_b))))
+
+; ---- Time --------------------------------------------------------------------
+
+(fn x509_year_days (params (w y U32)) (ret U32)
+  (body
+    (if (eq32 (x509_month_days y 2) 29) (then (return 366)))
+    (return 365)))
+
+(fn x509_month_days (params (w y U32) (w m U32)) (ret U32)
+  (body
+    (if (eq32 m 2)
+      (then
+        (let (w leap) (andb (eq32 (mod32 y 4) 0) (orb (ne32 (mod32 y 100) 0) (eq32 (mod32 y 400) 0))))
+        (if leap (then (return 29)))
+        (return 28)))
+    (if (orb (orb (eq32 m 4) (eq32 m 6)) (orb (eq32 m 9) (eq32 m 11))) (then (return 30)))
+    (return 31)))
+
+; Days from 1970-01-01 to y-m-d (y >= 1970).
+(fn x509_days (params (w y U32) (w m U32) (w d U32)) (ret U32)
+  (body
+    (let (w py) (sub32 y 1))
+    (let (w leaps) (sub32 (add32 (sub32 (div32 py 4) (div32 py 100)) (div32 py 400)) 477))
+    (var days U32 (add32 (mul32 365 (sub32 y 1970)) leaps))
+    (var i U32 1)
+    (while (lt32 i m)
+      (assign days (add32 days (x509_month_days y i)))
+      (assign i (add32 i 1)))
+    (return (add32 days (sub32 d 1)))))
+
+; n decimal digits at b[p..+n).
+(fn x509_digits (params (read b (DynBuf U8)) (w p U32) (w n U32)) (ret (Res U32))
+  (body
+    (var v U32 0)
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w c) (dbuf_get b (add32 p i)))
+      (if (notb (byte_is_digit c)) (then (return (Err ErrSyntax))))
+      (assign v (add32 (mul32 v 10) (sub32 (cast U32 c) 48)))
+      (assign i (add32 i 1)))
+    (return (Ok v))))
+
+; UTCTime (YYMMDDHHMMSSZ, 1950..2049) or GeneralizedTime (YYYYMMDDHHMMSSZ)
+; as seconds since 1970-01-01 UTC; earlier times clamp to 0.
+(fn x509_parse_time (params (read b (DynBuf U8)) (w it DerItem)) (ret (Res U64))
+  (body
+    (let (w p) (get it off))
+    (var y U32 0)
+    (var q U32 0)
+    (if (eq8 (get it tag) 0x17)
+      (then
+        (if (ne32 (get it len) 13) (then (return (Err ErrSyntax))))
+        (try yy (x509_digits (read b) p 2))
+        (if (ge32 yy 50) (then (assign y (add32 1900 yy))) (else (assign y (add32 2000 yy))))
+        (assign q (add32 p 2)))
+      (else
+        (if (orb (ne8 (get it tag) 0x18) (ne32 (get it len) 15)) (then (return (Err ErrSyntax))))
+        (try yyyy (x509_digits (read b) p 4))
+        (assign y yyyy)
+        (assign q (add32 p 4))))
+    (try mo (x509_digits (read b) q 2))
+    (try dd (x509_digits (read b) (add32 q 2) 2))
+    (try hh (x509_digits (read b) (add32 q 4) 2))
+    (try mi (x509_digits (read b) (add32 q 6) 2))
+    (try ss (x509_digits (read b) (add32 q 8) 2))
+    (if (ne8 (dbuf_get b (add32 q 10)) 'Z') (then (return (Err ErrSyntax))))
+    (if (orb (eq32 mo 0) (gt32 mo 12)) (then (return (Err ErrSyntax))))
+    (if (orb (eq32 dd 0) (gt32 dd (x509_month_days y mo))) (then (return (Err ErrSyntax))))
+    (if (orb (orb (gt32 hh 23) (gt32 mi 59)) (gt32 ss 59)) (then (return (Err ErrSyntax))))
+    (let (w zero U64) 0)
+    (if (lt32 y 1970) (then (return (Ok zero))))
+    (let (w days) (cast U64 (x509_days y mo dd)))
+    (let (w secs) (cast U64 (add32 (mul32 hh 3600) (add32 (mul32 mi 60) ss))))
+    (return (Ok (add64 (mul64 days 86400) secs)))))
+
+(fn x509_push_2d (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push out (cast U8 (add32 48 (mod32 (div32 v 10) 10))))
+    (dbuf_push out (cast U8 (add32 48 (mod32 v 10))))))
+
+; Appends seconds-since-1970 t as UTCTime before 2050, else GeneralizedTime
+; (clamped to 9999-12-31).
+(fn x509_push_time (params (w t U64) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var tt U64 t)
+    (let (w maxt U64) 253402300799)
+    (if (gt64 tt maxt) (then (assign tt maxt)))
+    (var days U32 (cast U32 (div64 tt 86400)))
+    (let (w rem) (cast U32 (mod64 tt 86400)))
+    (var y U32 1970)
+    (while (ge32 days (x509_year_days y))
+      (assign days (sub32 days (x509_year_days y)))
+      (assign y (add32 y 1)))
+    (var m U32 1)
+    (while (ge32 days (x509_month_days y m))
+      (assign days (sub32 days (x509_month_days y m)))
+      (assign m (add32 m 1)))
+    (let (1 s) (dbuf_new U8 16))
+    (if (ge32 y 2050) (then (x509_push_2d (inout s) (div32 y 100))))
+    (x509_push_2d (inout s) (mod32 y 100))
+    (x509_push_2d (inout s) m)
+    (x509_push_2d (inout s) (add32 days 1))
+    (x509_push_2d (inout s) (div32 rem 3600))
+    (x509_push_2d (inout s) (mod32 (div32 rem 60) 60))
+    (x509_push_2d (inout s) (mod32 rem 60))
+    (dbuf_push s 'Z')
+    (if (ge32 y 2050) (then (der_push 0x18 (read s) (inout out))) (else (der_push 0x17 (read s) (inout out))))
+    (dbuf_free s)))
+
+; ---- Algorithms and keys -------------------------------------------------------
+
+; Key kinds of X509Cert.key_kind (0 = unsupported algorithm).
+(fn x509_key_rsa (params) (ret U32) (body (return 1)))
+(fn x509_key_ec (params) (ret U32) (body (return 2)))
+(fn x509_key_ed25519 (params) (ret U32) (body (return 3)))
+
+; True when b[p..end) is empty or a DER NULL.
+(fn x509_null_or_absent (params (read b (DynBuf U8)) (w p U32) (w end U32)) (ret Bool)
+  (body
+    (if (eq32 p end) (then (return true)))
+    (if (ne32 (add32 p 2) end) (then (return false)))
+    (return (andb (eq32 (x509_peek (read b) p end) 5) (eq32 (x509_peek (read b) (add32 p 1) end) 0)))))
+
+; The signature AlgorithmIdentifier `alg` as a TLS SignatureScheme code:
+; 0x0401/0x0501/0x0601 sha256/384/512WithRSAEncryption, 0x0403/0x0503/0x0603
+; ecdsa-with-SHA256/384/512, 0x0807 Ed25519; 0 = unsupported (RSA-PSS, SHA-1...).
+(fn x509_sig_alg (params (read b (DynBuf U8)) (w alg DerItem)) (ret U32)
+  (body
+    (let (w end) (der_end alg))
+    (match (der_expect (read b) (get alg off) end 0x06)
+      ((Err _) (return 0))
+      ((Ok oid)
+        (let (w p) (get oid next))
+        (let (w none) (eq32 p end))
+        (let (w nul) (x509_null_or_absent (read b) p end))
+        (if (andb nul (der_is_hex (read b) oid "2a864886f70d01010b")) (then (return 0x0401)))
+        (if (andb nul (der_is_hex (read b) oid "2a864886f70d01010c")) (then (return 0x0501)))
+        (if (andb nul (der_is_hex (read b) oid "2a864886f70d01010d")) (then (return 0x0601)))
+        (if (andb none (der_is_hex (read b) oid "2a8648ce3d040302")) (then (return 0x0403)))
+        (if (andb none (der_is_hex (read b) oid "2a8648ce3d040303")) (then (return 0x0503)))
+        (if (andb none (der_is_hex (read b) oid "2a8648ce3d040304")) (then (return 0x0603)))
+        (if (andb none (der_is_hex (read b) oid "2b6570")) (then (return 0x0807)))
+        (return 0)))))
+
+; Hash id (pki_sha256...) of a SignatureScheme, 0 if unknown.
+(fn x509_scheme_hash (params (w scheme U32)) (ret U32)
+  (body
+    (if (orb (orb (eq32 scheme 0x0401) (eq32 scheme 0x0403)) (eq32 scheme 0x0804)) (then (return 1)))
+    (if (orb (orb (eq32 scheme 0x0501) (eq32 scheme 0x0503)) (eq32 scheme 0x0805)) (then (return 2)))
+    (if (orb (orb (eq32 scheme 0x0601) (eq32 scheme 0x0603)) (eq32 scheme 0x0806)) (then (return 3)))
+    (return 0)))
+
+; Public key: kind, curve (ec_p256/ec_p384) and the key bytes: RSAPublicKey
+; DER, the SEC 1 uncompressed point or the 32-byte Ed25519 key.
+(struct X509Key (kind U32) (curve U32) (off U32) (len U32))
+
+(fn x509_parse_spki (params (read b (DynBuf U8)) (w spki DerItem)) (ret (Res X509Key))
+  (body
+    (let (w end) (der_end spki))
+    (try alg (der_expect (read b) (get spki off) end 0x30))
+    (try bits (der_expect (read b) (get alg next) end 0x03))
+    (if (ne32 (get bits next) end) (then (return (Err ErrSyntax))))
+    (if (ne32 (x509_peek (read b) (get bits off) end) 0) (then (return (Err ErrSyntax))))
+    (let (w koff) (add32 (get bits off) 1))
+    (let (w klen) (sub32 (get bits len) 1))
+    (let (w aend) (der_end alg))
+    (try oid (der_expect (read b) (get alg off) aend 0x06))
+    (let (w p) (get oid next))
+    (if (der_is_hex (read b) oid "2a864886f70d010101")
+      (then
+        (if (notb (x509_null_or_absent (read b) p aend)) (then (return (Err ErrSyntax))))
+        (return (Ok (X509Key 1 0 koff klen)))))
+    (if (der_is_hex (read b) oid "2a8648ce3d0201")
+      (then
+        (var curve U32 0)
+        (match (der_expect (read b) p aend 0x06)
+          ((Err _))
+          ((Ok crv)
+            (if (eq32 (get crv next) aend)
+              (then
+                (if (der_is_hex (read b) crv "2a8648ce3d030107") (then (assign curve 1)))
+                (if (der_is_hex (read b) crv "2b81040022") (then (assign curve 2)))))))
+        (if (eq32 curve 0) (then (return (Ok (X509Key 0 0 koff klen)))))
+        (if (orb (ne32 klen (add32 (mul32 (ec_coord_len curve) 2) 1)) (ne32 (x509_peek (read b) koff end) 4))
+          (then (return (Ok (X509Key 0 0 koff klen)))))
+        (return (Ok (X509Key 2 curve koff klen)))))
+    (if (der_is_hex (read b) oid "2b6570")
+      (then
+        (if (orb (ne32 p aend) (ne32 klen 32)) (then (return (Err ErrSyntax))))
+        (return (Ok (X509Key 3 0 koff klen)))))
+    (return (Ok (X509Key 0 0 koff klen)))))
+
+; ---- Certificates ----------------------------------------------------------------
+
+; A parsed certificate. Every *_off/*_len is a span of the buffer it was
+; parsed from; the struct holds no memory.
+(struct X509Cert
+  (off U32)
+  (len U32)
+  (version U32)
+  (tbs_off U32)
+  (tbs_len U32)
+  (sig_scheme U32)
+  (sig_off U32)
+  (sig_len U32)
+  (issuer_off U32)
+  (issuer_len U32)
+  (subject_off U32)
+  (subject_len U32)
+  (not_before U64)
+  (not_after U64)
+  (key_kind U32)
+  (key_curve U32)
+  (key_off U32)
+  (key_len U32)
+  (is_ca Bool)
+  (path_len U32)
+  (key_usage U32)
+  (eku U32)
+  (has_san Bool)
+  (san_off U32)
+  (san_len U32)
+  (has_nc Bool)
+  (nc_off U32)
+  (nc_len U32)
+  (bad_crit Bool))
+
+; key_usage bits (0xFFFFFFFF when the extension is absent).
+(fn x509_ku_digital_signature (params) (ret U32) (body (return 0x8000)))
+(fn x509_ku_key_cert_sign (params) (ret U32) (body (return 0x0400)))
+; eku bits (0 when the extension is absent).
+(fn x509_eku_present (params) (ret U32) (body (return 1)))
+(fn x509_eku_server_auth (params) (ret U32) (body (return 2)))
+(fn x509_eku_any (params) (ret U32) (body (return 4)))
+(fn x509_eku_client_auth (params) (ret U32) (body (return 8)))
+
+; Extension state slots used while parsing.
+; 0 is_ca, 1 path_len, 2 key_usage, 3 eku, 4 has_san, 5 san_off, 6 san_len,
+; 7 has_nc, 8 nc_off, 9 nc_len, 10 bad_crit, 11 seen-extension mask.
+(fn x509_ext_state (params) (ret (DynBuf U32))
+  (body
+    (let (1 st) (dbuf_new U32 12))
+    (var i U32 0)
+    (while (lt32 i 12)
+      (dbuf_push st 0)
+      (assign i (add32 i 1)))
+    (dbuf_set st 1 0xFFFFFFFF)
+    (dbuf_set st 2 0xFFFFFFFF)
+    (return st)))
+
+(fn x509_parse_bc (params (read b (DynBuf U8)) (w p U32) (w end U32) (inout st (DynBuf U32))) (ret ResUnit)
+  (body
+    (try sq (der_expect (read b) p end 0x30))
+    (if (ne32 (get sq next) end) (then (return (ErrUnit ErrSyntax))))
+    (let (w send) (der_end sq))
+    (var q U32 (get sq off))
+    (if (eq32 (x509_peek (read b) q send) 0x01)
+      (then
+        (try bo (der_expect (read b) q send 0x01))
+        (if (ne32 (get bo len) 1) (then (return (ErrUnit ErrSyntax))))
+        (if (ne8 (dbuf_get b (get bo off)) 0) (then (dbuf_set st 0 1)))
+        (assign q (get bo next))))
+    (if (eq32 (x509_peek (read b) q send) 0x02)
+      (then
+        (try iv (der_expect (read b) q send 0x02))
+        (let (w n) (get iv len))
+        (if (orb (eq32 n 0) (gt32 n 4)) (then (return (ErrUnit ErrSyntax))))
+        (if (ge8 (dbuf_get b (get iv off)) 0x80) (then (return (ErrUnit ErrSyntax))))
+        (var v U32 0)
+        (var i U32 0)
+        (while (lt32 i n)
+          (assign v (or32 (shl32 v 8) (cast U32 (dbuf_get b (add32 (get iv off) i)))))
+          (assign i (add32 i 1)))
+        (dbuf_set st 1 v)
+        (assign q (get iv next))))
+    (if (ne32 q send) (then (return (ErrUnit ErrSyntax))))
+    (return OkUnit)))
+
+(fn x509_parse_ku (params (read b (DynBuf U8)) (w p U32) (w end U32) (inout st (DynBuf U32))) (ret ResUnit)
+  (body
+    (try bs (der_expect (read b) p end 0x03))
+    (if (orb (ne32 (get bs next) end) (lt32 (get bs len) 2)) (then (return (ErrUnit ErrSyntax))))
+    (let (w o) (get bs off))
+    (var v U32 (shl32 (cast U32 (dbuf_get b (add32 o 1))) 8))
+    (if (ge32 (get bs len) 3) (then (assign v (or32 v (cast U32 (dbuf_get b (add32 o 2)))))))
+    (dbuf_set st 2 v)
+    (return OkUnit)))
+
+(fn x509_parse_eku (params (read b (DynBuf U8)) (w p U32) (w end U32) (inout st (DynBuf U32))) (ret ResUnit)
+  (body
+    (try sq (der_expect (read b) p end 0x30))
+    (if (ne32 (get sq next) end) (then (return (ErrUnit ErrSyntax))))
+    (let (w send) (der_end sq))
+    (var flags U32 1)
+    (var q U32 (get sq off))
+    (while (lt32 q send)
+      (try oid (der_expect (read b) q send 0x06))
+      (if (der_is_hex (read b) oid "2b06010505070301") (then (assign flags (or32 flags 2))))
+      (if (der_is_hex (read b) oid "551d2500") (then (assign flags (or32 flags 4))))
+      (if (der_is_hex (read b) oid "2b06010505070302") (then (assign flags (or32 flags 8))))
+      (assign q (get oid next)))
+    (dbuf_set st 3 flags)
+    (return OkUnit)))
+
+; SEQUENCE whose elements are well-formed TLVs; stores its content span at
+; slots slot+1, slot+2 and sets slot to 1.
+(fn x509_parse_seq_span (params (read b (DynBuf U8)) (w p U32) (w end U32) (w slot U32) (inout st (DynBuf U32))) (ret ResUnit)
+  (body
+    (try sq (der_expect (read b) p end 0x30))
+    (if (ne32 (get sq next) end) (then (return (ErrUnit ErrSyntax))))
+    (let (w send) (der_end sq))
+    (var q U32 (get sq off))
+    (while (lt32 q send)
+      (try el (der_read (read b) q send))
+      (assign q (get el next)))
+    (dbuf_set st slot 1)
+    (dbuf_set st (add32 slot 1) (get sq off))
+    (dbuf_set st (add32 slot 2) (get sq len))
+    (return OkUnit)))
+
+; Extensions ::= SEQUENCE OF Extension, the content of the [3] wrapper.
+(fn x509_parse_exts (params (read b (DynBuf U8)) (w p0 U32) (w end U32) (inout st (DynBuf U32))) (ret ResUnit)
+  (body
+    (try all (der_expect (read b) p0 end 0x30))
+    (if (ne32 (get all next) end) (then (return (ErrUnit ErrSyntax))))
+    (let (w aend) (der_end all))
+    (var p U32 (get all off))
+    (while (lt32 p aend)
+      (try ext (der_expect (read b) p aend 0x30))
+      (assign p (get ext next))
+      (let (w eend) (der_end ext))
+      (try oid (der_expect (read b) (get ext off) eend 0x06))
+      (var q U32 (get oid next))
+      (var crit Bool false)
+      (if (eq32 (x509_peek (read b) q eend) 0x01)
+        (then
+          (try bo (der_expect (read b) q eend 0x01))
+          (if (ne32 (get bo len) 1) (then (return (ErrUnit ErrSyntax))))
+          (assign crit (ne8 (dbuf_get b (get bo off)) 0))
+          (assign q (get bo next))))
+      (try val (der_expect (read b) q eend 0x04))
+      (if (ne32 (get val next) eend) (then (return (ErrUnit ErrSyntax))))
+      (let (w vo) (get val off))
+      (let (w vend) (der_end val))
+      (var kind U32 0)
+      (if (der_is_hex (read b) oid "551d13") (then (assign kind 1)))
+      (if (der_is_hex (read b) oid "551d0f") (then (assign kind 2)))
+      (if (der_is_hex (read b) oid "551d25") (then (assign kind 3)))
+      (if (der_is_hex (read b) oid "551d11") (then (assign kind 4)))
+      (if (der_is_hex (read b) oid "551d1e") (then (assign kind 5)))
+      (if (der_is_hex (read b) oid "551d20") (then (assign kind 6)))
+      (if (der_is_hex (read b) oid "551d0e") (then (assign kind 7)))
+      (if (der_is_hex (read b) oid "551d23") (then (assign kind 8)))
+      (if (eq32 kind 0)
+        (then (if crit (then (dbuf_set st 10 1))))
+        (else
+          (let (w bit) (shl32 1 kind))
+          (if (ne32 (and32 (dbuf_get st 11) bit) 0) (then (return (ErrUnit ErrSyntax))))
+          (dbuf_set st 11 (or32 (dbuf_get st 11) bit))))
+      (if (eq32 kind 1) (then (try _ (x509_parse_bc (read b) vo vend (inout st)))))
+      (if (eq32 kind 2) (then (try _ (x509_parse_ku (read b) vo vend (inout st)))))
+      (if (eq32 kind 3) (then (try _ (x509_parse_eku (read b) vo vend (inout st)))))
+      (if (eq32 kind 4) (then (try _ (x509_parse_seq_span (read b) vo vend 4 (inout st)))))
+      (if (eq32 kind 5) (then (try _ (x509_parse_seq_span (read b) vo vend 7 (inout st))))))
+    (return OkUnit)))
+
+; Parses the DER certificate at b[off..+len) (exactly one Certificate).
+; ErrSyntax for malformed DER; unsupported key or signature algorithms parse
+; (key_kind 0, sig_scheme 0) and fail later in verification.
+(fn x509_parse (params (read b (DynBuf U8)) (w off U32) (w len U32)) (ret (Res X509Cert))
+  (body
+    (if (notb (x509_span_ok (read b) off len)) (then (return (Err ErrSyntax))))
+    (let (w end) (add32 off len))
+    (try cert (der_expect (read b) off end 0x30))
+    (if (ne32 (get cert next) end) (then (return (Err ErrSyntax))))
+    (try tbs (der_expect (read b) (get cert off) end 0x30))
+    (try salg (der_expect (read b) (get tbs next) end 0x30))
+    (try sig (der_expect (read b) (get salg next) end 0x03))
+    (if (ne32 (get sig next) end) (then (return (Err ErrSyntax))))
+    (if (ne32 (x509_peek (read b) (get sig off) end) 0) (then (return (Err ErrSyntax))))
+    (let (w tend) (der_end tbs))
+    (var p U32 (get tbs off))
+    (var version U32 1)
+    (if (eq32 (x509_peek (read b) p tend) 0xA0)
+      (then
+        (try vw (der_expect (read b) p tend 0xA0))
+        (try vi (der_expect (read b) (get vw off) (der_end vw) 0x02))
+        (if (orb (ne32 (get vi len) 1) (ne32 (get vi next) (der_end vw))) (then (return (Err ErrSyntax))))
+        (let (w v) (cast U32 (dbuf_get b (get vi off))))
+        (if (gt32 v 2) (then (return (Err ErrSyntax))))
+        (assign version (add32 v 1))
+        (assign p (get vw next))))
+    (try serial (der_expect (read b) p tend 0x02))
+    (try alg2 (der_expect (read b) (get serial next) tend 0x30))
+    (if (notb (x509_bytes_eq (read b) (get alg2 hdr) (der_tlv_len alg2) (read b) (get salg hdr) (der_tlv_len salg)))
+      (then (return (Err ErrSyntax))))
+    (try issuer (der_expect (read b) (get alg2 next) tend 0x30))
+    (try validity (der_expect (read b) (get issuer next) tend 0x30))
+    (let (w vend) (der_end validity))
+    (try t1 (der_read (read b) (get validity off) vend))
+    (try t2 (der_read (read b) (get t1 next) vend))
+    (if (ne32 (get t2 next) vend) (then (return (Err ErrSyntax))))
+    (try nb (x509_parse_time (read b) t1))
+    (try na (x509_parse_time (read b) t2))
+    (try subject (der_expect (read b) (get validity next) tend 0x30))
+    (try spki (der_expect (read b) (get subject next) tend 0x30))
+    (try key (x509_parse_spki (read b) spki))
+    (assign p (get spki next))
+    (if (eq32 (x509_peek (read b) p tend) 0x81)
+      (then
+        (try u1 (der_read (read b) p tend))
+        (assign p (get u1 next))))
+    (if (eq32 (x509_peek (read b) p tend) 0x82)
+      (then
+        (try u2 (der_read (read b) p tend))
+        (assign p (get u2 next))))
+    (let (1 st) (x509_ext_state))
+    (if (eq32 (x509_peek (read b) p tend) 0xA3)
+      (then
+        (if (lt32 version 3) (then (dbuf_free st) (return (Err ErrSyntax))))
+        (try ew (der_expect (read b) p tend 0xA3) (dbuf_free st))
+        (try _ (x509_parse_exts (read b) (get ew off) (der_end ew) (inout st)) (dbuf_free st))
+        (assign p (get ew next))))
+    (if (ne32 p tend) (then (dbuf_free st) (return (Err ErrSyntax))))
+    (let (w c)
+      (X509Cert
+        off
+        len
+        version
+        (get tbs hdr)
+        (der_tlv_len tbs)
+        (x509_sig_alg (read b) salg)
+        (add32 (get sig off) 1)
+        (sub32 (get sig len) 1)
+        (get issuer hdr)
+        (der_tlv_len issuer)
+        (get subject hdr)
+        (der_tlv_len subject)
+        nb
+        na
+        (get key kind)
+        (get key curve)
+        (get key off)
+        (get key len)
+        (ne32 (dbuf_get st 0) 0)
+        (dbuf_get st 1)
+        (dbuf_get st 2)
+        (dbuf_get st 3)
+        (ne32 (dbuf_get st 4) 0)
+        (dbuf_get st 5)
+        (dbuf_get st 6)
+        (ne32 (dbuf_get st 7) 0)
+        (dbuf_get st 8)
+        (dbuf_get st 9)
+        (ne32 (dbuf_get st 10) 0)))
+    (dbuf_free st)
+    (return (Ok c))))
+
+; True when the certificate is self-issued (subject == issuer).
+(fn x509_is_self_issued (params (read b (DynBuf U8)) (w c X509Cert)) (ret Bool)
+  (body (return (x509_bytes_eq (read b) (get c issuer_off) (get c issuer_len) (read b) (get c subject_off) (get c subject_len)))))
+
+; Appends the value of the first commonName (2.5.4.3) of the subject.
+; False when there is none.
+(fn x509_subject_cn (params (read b (DynBuf U8)) (w c X509Cert) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w nend) (add32 (get c subject_off) (get c subject_len)))
+    (match (der_expect (read b) (get c subject_off) nend 0x30)
+      ((Err _) (return false))
+      ((Ok name)
+        (var p U32 (get name off))
+        (while (lt32 p (der_end name))
+          (match (der_expect (read b) p (der_end name) 0x31)
+            ((Err _) (return false))
+            ((Ok rdn)
+              (var q U32 (get rdn off))
+              (while (lt32 q (der_end rdn))
+                (match (der_expect (read b) q (der_end rdn) 0x30)
+                  ((Err _) (return false))
+                  ((Ok atv)
+                    (match (der_expect (read b) (get atv off) (der_end atv) 0x06)
+                      ((Err _) (return false))
+                      ((Ok oid)
+                        (if (der_is_hex (read b) oid "550403")
+                          (then
+                            (match (der_read (read b) (get oid next) (der_end atv))
+                              ((Err _) (return false))
+                              ((Ok v)
+                                (buf_push_span (inout out) (read b) (StrSpan (get v off) (get v len)))
+                                (return true)))))))
+                    (assign q (get atv next)))))
+              (assign p (get rdn next)))))
+        (return false)))))
+
+; ---- Signatures --------------------------------------------------------------------
+
+; Verifies sig[soff..+slen) over msg[moff..+mlen) with the public key of
+; certificate c (whose spans index cb) under TLS SignatureScheme `scheme`:
+; 0x0401/0x0501/0x0601 RSA PKCS#1 v1.5, 0x0804/0x0805/0x0806 RSA-PSS (rsae,
+; salt = hash length), 0x0403/0x0503/0x0603 ECDSA (DER signature), 0x0807
+; Ed25519. The scheme's hash may differ from the curve (as in certificates);
+; TLS 1.3 callers check the curve themselves.
+(fn x509_verify_sig (params (read cb (DynBuf U8)) (w c X509Cert) (w scheme U32) (read msg (DynBuf U8)) (w moff U32) (w mlen U32) (read sig (DynBuf U8)) (w soff U32) (w slen U32)) (ret Bool)
+  (body
+    (if (notb (andb (x509_span_ok (read msg) moff mlen) (x509_span_ok (read sig) soff slen))) (then (return false)))
+    (let (w kind) (get c key_kind))
+    (if (eq32 scheme 0x0807)
+      (then
+        (if (orb (ne32 kind 3) (ne32 slen 64)) (then (return false)))
+        (let (1 pk) (dbuf_new U8 32))
+        (buf_push_span (inout pk) (read cb) (StrSpan (get c key_off) 32))
+        (let (1 m) (dbuf_new U8 mlen))
+        (buf_push_span (inout m) (read msg) (StrSpan moff mlen))
+        (let (1 s) (dbuf_new U8 64))
+        (buf_push_span (inout s) (read sig) (StrSpan soff 64))
+        (let (w r) (ed25519_verify (read pk) (read m) (read s)))
+        (dbuf_free pk)
+        (dbuf_free m)
+        (dbuf_free s)
+        (match r
+          ((Ok v) (return v))
+          ((Err _) (return false)))))
+    (let (w hid) (x509_scheme_hash scheme))
+    (if (eq32 hid 0) (then (return false)))
+    (let (1 dg) (dbuf_new U8 64))
+    (pki_hash_span hid (read msg) moff mlen (inout dg))
+    (var ok Bool false)
+    (let (w lo) (and32 scheme 0xFF))
+    (if (andb (eq32 kind 2) (eq32 lo 0x03))
+      (then (assign ok (ecdsa_verify (get c key_curve) (read cb) (get c key_off) (get c key_len) (read dg) (read sig) soff slen))))
+    (if (andb (eq32 kind 1) (orb (eq32 lo 0x01) (eq32 (shr32 scheme 8) 0x08)))
+      (then
+        (let (1 rk) (rsa_key_from_der (read cb) (get c key_off) (get c key_len)))
+        (match rk
+          ((Err _))
+          ((Ok key)
+            (if (eq32 lo 0x01)
+              (then (assign ok (rsa_verify_pkcs1v15 (read key) hid (read dg) (read sig) soff slen)))
+              (else (assign ok (rsa_verify_pss (read key) hid (read dg) (read sig) soff slen))))
+            (rsa_key_free key)))))
+    (dbuf_free dg)
+    (return ok)))
+
+; True when certificate `child` (in cb) carries a valid signature by the key
+; of `parent` (in pb).
+(fn x509_signed_by (params (read cb (DynBuf U8)) (w child X509Cert) (read pb (DynBuf U8)) (w parent X509Cert)) (ret Bool)
+  (body
+    (return
+      (x509_verify_sig (read pb) parent (get child sig_scheme) (read cb) (get child tbs_off) (get child tbs_len) (read cb) (get child sig_off) (get child sig_len)))))
+
+; ---- Certificate pools -----------------------------------------------------------
+
+; An ordered list of DER certificates (a chain, leaf first, or a set of
+; trust anchors). Every certificate in it has parsed.
+(struct CertPool linear (der (DynBuf U8)) (offs (DynBuf U32)) (lens (DynBuf U32)))
+
+(fn certpool_new (params) (ret CertPool)
+  (body
+    (let (1 d) (dbuf_new U8 2048))
+    (let (1 o) (dbuf_new U32 8))
+    (let (1 l) (dbuf_new U32 8))
+    (return (CertPool d o l))))
+
+(fn certpool_free (params (1 p CertPool)) (ret Unit)
+  (body
+    (unpack p (der offs lens))
+    (dbuf_free der)
+    (dbuf_free offs)
+    (dbuf_free lens)))
+
+(fn res_certpool_free (params (1 r (Res CertPool))) (ret Unit)
+  (body
+    (match r
+      ((Ok p) (certpool_free p))
+      ((Err _)))))
+
+(fn certpool_count (params (read p CertPool)) (ret U32)
+  (body (return (dbuf_len (field p offs)))))
+
+; Appends the DER certificate b[off..+len) if it parses (ErrSyntax otherwise).
+(fn certpool_add_der (params (inout p CertPool) (read b (DynBuf U8)) (w off U32) (w len U32)) (ret ResUnit)
+  (body
+    (try c (x509_parse (read b) off len))
+    (let (w base) (dbuf_len (field p der)))
+    (buf_push_span (inout (field p der)) (read b) (StrSpan off len))
+    (dbuf_push (field p offs) base)
+    (dbuf_push (field p lens) len)
+    (return OkUnit)))
+
+; Adds every "-----BEGIN CERTIFICATE-----" block of pem that decodes and
+; parses, skipping the others; returns how many were added.
+(fn certpool_add_pem (params (inout p CertPool) (read pem (DynBuf U8))) (ret U32)
+  (body
+    (var n U32 0)
+    (var pos U32 0)
+    (let (1 der) (dbuf_new U8 2048))
+    (while true
+      (match (buf_find_str (read pem) "-----BEGIN CERTIFICATE-----" pos)
+        ((None) (break))
+        ((Some b0)
+          (let (w s) (add32 b0 27))
+          (match (buf_find_str (read pem) "-----END CERTIFICATE-----" s)
+            ((None) (break))
+            ((Some e0)
+              (dbuf_clear der)
+              (if (base64_decode_span (read pem) s (sub32 e0 s) (inout der))
+                (then
+                  (if (res_unit_is_ok (certpool_add_der (inout p) (read der) 0 (dbuf_len der)))
+                    (then (assign n (add32 n 1))))))
+              (assign pos (add32 e0 25)))))))
+    (dbuf_free der)
+    (return n)))
+
+; Certificate i of the pool (spans index the pool's der buffer, see
+; certpool_der_span and the (field p der) borrow).
+(fn certpool_cert (params (read p CertPool) (w i U32)) (ret (Res X509Cert))
+  (body
+    (if (ge32 i (dbuf_len (field p offs))) (then (return (Err ErrOutOfBounds))))
+    (return (x509_parse (read (field p der)) (dbuf_get (field p offs) i) (dbuf_get (field p lens) i)))))
+
+; Appends the DER bytes of certificate i (nothing if out of range).
+(fn certpool_push_der (params (read p CertPool) (w i U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (if (ge32 i (dbuf_len (field p offs))) (then (return)))
+    (buf_push_span (inout out) (read (field p der)) (StrSpan (dbuf_get (field p offs) i) (dbuf_get (field p lens) i)))))
+
+; True when the pool holds a certificate byte-identical to b[off..+len).
+(fn certpool_contains (params (read p CertPool) (read b (DynBuf U8)) (w off U32) (w len U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field p offs)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (x509_bytes_eq (read (field p der)) (dbuf_get (field p offs) i) (dbuf_get (field p lens) i) (read b) off len)
+        (then (return true)))
+      (assign i (add32 i 1)))
+    (return false)))
+
+; ---- Hostname and name constraints -----------------------------------------------
+
+; True when a[off..+len) contains a '.'.
+(fn x509_has_dot (params (read a (DynBuf U8)) (w off U32) (w len U32)) (ret Bool)
+  (body
+    (var i U32 0)
+    (while (lt32 i len)
+      (if (eq8 (dbuf_get a (add32 off i)) '.') (then (return true)))
+      (assign i (add32 i 1)))
+    (return false)))
+
+; RFC 6125 match of host h (lower or mixed case, no trailing dot) against the
+; dNSName pattern pb[po..+pl): exact, or "*.rest" matching one non-empty
+; leftmost label when rest has at least two labels.
+(fn x509_dns_match (params (read pb (DynBuf U8)) (w po U32) (w pl U32) (read h (DynBuf U8))) (ret Bool)
+  (body
+    (let (w hl) (dbuf_len h))
+    (if (orb (eq32 pl 0) (eq32 hl 0)) (then (return false)))
+    (var wild Bool false)
+    (if (ge32 pl 3) (then (assign wild (andb (eq8 (dbuf_get pb po) '*') (eq8 (dbuf_get pb (add32 po 1)) '.')))))
+    (if wild
+      (then
+        (let (w rl) (sub32 pl 1))
+        (if (notb (x509_has_dot (read pb) (add32 po 2) (sub32 pl 2))) (then (return false)))
+        (if (le32 hl rl) (then (return false)))
+        (let (w ll) (sub32 hl rl))
+        (if (x509_has_dot (read h) 0 ll) (then (return false)))
+        (return (x509_ieq (read h) ll (read pb) (add32 po 1) rl))))
+    (if (ne32 pl hl) (then (return false)))
+    (return (x509_ieq (read h) 0 (read pb) po pl))))
+
+; Parses a dotted-quad IPv4 address into 4 bytes.
+(fn x509_parse_ipv4 (params (read h (DynBuf U8)) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len h))
+    (var parts U32 0)
+    (var v U32 0)
+    (var digits U32 0)
+    (var i U32 0)
+    (while (le32 i n)
+      (var c U8 '.')
+      (if (lt32 i n) (then (assign c (dbuf_get h i))))
+      (if (eq8 c '.')
+        (then
+          (if (orb (eq32 digits 0) (gt32 v 255)) (then (return false)))
+          (dbuf_push out (cast U8 v))
+          (assign parts (add32 parts 1))
+          (assign v 0)
+          (assign digits 0))
+        (else
+          (if (notb (byte_is_digit c)) (then (return false)))
+          (if (ge32 digits 3) (then (return false)))
+          (assign v (add32 (mul32 v 10) (sub32 (cast U32 c) 48)))
+          (assign digits (add32 digits 1))))
+      (assign i (add32 i 1)))
+    (return (eq32 parts 4))))
+
+; True when the leaf's subjectAltName covers host (dNSName, or iPAddress for
+; an IPv4 literal). The subject commonName is not consulted.
+(fn x509_match_host (params (read lb (DynBuf U8)) (w leaf X509Cert) (read host (DynBuf U8))) (ret Bool)
+  (body
+    (if (notb (get leaf has_san)) (then (return false)))
+    (let (1 h) (buf_clone (read host)))
+    (if (gt32 (dbuf_len h) 1)
+      (then (if (eq8 (dbuf_get h (sub32 (dbuf_len h) 1)) '.') (then (let (w _d) (dbuf_pop h))))))
+    (let (1 ip) (dbuf_new U8 4))
+    (let (w is_ip) (x509_parse_ipv4 (read h) (inout ip)))
+    (let (w end) (add32 (get leaf san_off) (get leaf san_len)))
+    (var p U32 (get leaf san_off))
+    (var found Bool false)
+    (while (lt32 p end)
+      (match (der_read (read lb) p end)
+        ((Err _) (assign p end))
+        ((Ok gn)
+          (if (andb is_ip (andb (eq8 (get gn tag) 0x87) (eq32 (get gn len) 4)))
+            (then (if (x509_bytes_eq (read lb) (get gn off) 4 (read ip) 0 4) (then (assign found true)))))
+          (if (andb (notb is_ip) (eq8 (get gn tag) 0x82))
+            (then (if (x509_dns_match (read lb) (get gn off) (get gn len) (read h)) (then (assign found true)))))
+          (assign p (get gn next)))))
+    (dbuf_free ip)
+    (dbuf_free h)
+    (return found)))
+
+; True when the DNS name nb[no..+nl) lies in the dNSName subtree cb[co..+cl)
+; (RFC 5280 4.2.1.10: "example.com" covers itself and its subdomains,
+; ".example.com" only the subdomains, "" everything).
+(fn x509_dns_in_subtree (params (read nb (DynBuf U8)) (w no U32) (w nl U32) (read cb (DynBuf U8)) (w co U32) (w cl U32)) (ret Bool)
+  (body
+    (if (eq32 cl 0) (then (return true)))
+    (if (gt32 cl nl) (then (return false)))
+    (let (w start) (sub32 (add32 no nl) cl))
+    (if (notb (x509_ieq (read nb) start (read cb) co cl)) (then (return false)))
+    (let (w dot) (eq8 (dbuf_get cb co) '.'))
+    (if (eq32 cl nl) (then (return (notb dot))))
+    (if dot (then (return true)))
+    (return (eq8 (dbuf_get nb (sub32 start 1)) '.'))))
+
+; 0 when the DNS name nb[no..+nl) satisfies the nameConstraints of ca (in
+; pb), 11 otherwise. Subtrees of other name forms, or with minimum/maximum,
+; reject every name (fail closed).
+(fn x509_nc_name (params (read pb (DynBuf U8)) (w ca X509Cert) (read nb (DynBuf U8)) (w no U32) (w nl U32)) (ret U32)
+  (body
+    (let (w end) (add32 (get ca nc_off) (get ca nc_len)))
+    (var p U32 (get ca nc_off))
+    (var has_perm Bool false)
+    (var perm_ok Bool false)
+    (while (lt32 p end)
+      (match (der_read (read pb) p end)
+        ((Err _) (return 11))
+        ((Ok sub)
+          (let (w t) (get sub tag))
+          (if (andb (ne8 t 0xA0) (ne8 t 0xA1)) (then (return 11)))
+          (let (w send) (der_end sub))
+          (var q U32 (get sub off))
+          (while (lt32 q send)
+            (match (der_expect (read pb) q send 0x30)
+              ((Err _) (return 11))
+              ((Ok gs)
+                (match (der_read (read pb) (get gs off) (der_end gs))
+                  ((Err _) (return 11))
+                  ((Ok base)
+                    (if (orb (ne8 (get base tag) 0x82) (ne32 (get base next) (der_end gs))) (then (return 11)))
+                    (let (w m) (x509_dns_in_subtree (read nb) no nl (read pb) (get base off) (get base len)))
+                    (if (eq8 t 0xA0)
+                      (then
+                        (assign has_perm true)
+                        (if m (then (assign perm_ok true))))
+                      (else (if m (then (return 11)))))))
+                (assign q (get gs next)))))
+          (assign p (get sub next)))))
+    (if (andb has_perm (notb perm_ok)) (then (return 11)))
+    (return 0)))
+
+; Applies the nameConstraints of ca to every dNSName of the leaf's SAN and to
+; host (unless it is empty or an IPv4 literal): 0 or 11. IP addresses are
+; unconstrained, since only dNSName subtrees are accepted.
+(fn x509_check_nc (params (read pb (DynBuf U8)) (w ca X509Cert) (read lb (DynBuf U8)) (w leaf X509Cert) (read host (DynBuf U8))) (ret U32)
+  (body
+    (if (notb (get ca has_nc)) (then (return 0)))
+    (if (get leaf has_san)
+      (then
+        (let (w end) (add32 (get leaf san_off) (get leaf san_len)))
+        (var p U32 (get leaf san_off))
+        (while (lt32 p end)
+          (match (der_read (read lb) p end)
+            ((Err _) (return 11))
+            ((Ok gn)
+              (if (eq8 (get gn tag) 0x82)
+                (then (if (ne32 (x509_nc_name (read pb) ca (read lb) (get gn off) (get gn len)) 0) (then (return 11)))))
+              (assign p (get gn next)))))))
+    (let (1 h) (buf_clone (read host)))
+    (let (1 ip) (dbuf_new U8 4))
+    (var st U32 0)
+    (if (andb (gt32 (dbuf_len h) 0) (notb (x509_parse_ipv4 (read h) (inout ip))))
+      (then (assign st (x509_nc_name (read pb) ca (read h) 0 (dbuf_len h)))))
+    (dbuf_free ip)
+    (dbuf_free h)
+    (return st)))
+
+; ---- Chain validation --------------------------------------------------------------
+
+(enum X509Status
+  (X509Ok)
+  (X509Empty)
+  (X509BadEncoding)
+  (X509Expired)
+  (X509UnknownIssuer)
+  (X509BadSignature)
+  (X509NotCa)
+  (X509PathLen)
+  (X509KeyUsage)
+  (X509ExtKeyUsage)
+  (X509HostMismatch)
+  (X509NameConstraint)
+  (X509UnsupportedAlg)
+  (X509CriticalExt)
+  (X509TooDeep))
+
+(fn x509_status_from_id (params (w id U32)) (ret X509Status)
+  (body
+    (if (eq32 id 0) (then (return X509Ok)))
+    (if (eq32 id 1) (then (return X509Empty)))
+    (if (eq32 id 2) (then (return X509BadEncoding)))
+    (if (eq32 id 3) (then (return X509Expired)))
+    (if (eq32 id 4) (then (return X509UnknownIssuer)))
+    (if (eq32 id 5) (then (return X509BadSignature)))
+    (if (eq32 id 6) (then (return X509NotCa)))
+    (if (eq32 id 7) (then (return X509PathLen)))
+    (if (eq32 id 8) (then (return X509KeyUsage)))
+    (if (eq32 id 9) (then (return X509ExtKeyUsage)))
+    (if (eq32 id 10) (then (return X509HostMismatch)))
+    (if (eq32 id 11) (then (return X509NameConstraint)))
+    (if (eq32 id 12) (then (return X509UnsupportedAlg)))
+    (if (eq32 id 13) (then (return X509CriticalExt)))
+    (return X509TooDeep)))
+
+(fn x509_status_id (params (w s X509Status)) (ret U32)
+  (body
+    (match s
+      ((X509Ok) (return 0))
+      ((X509Empty) (return 1))
+      ((X509BadEncoding) (return 2))
+      ((X509Expired) (return 3))
+      ((X509UnknownIssuer) (return 4))
+      ((X509BadSignature) (return 5))
+      ((X509NotCa) (return 6))
+      ((X509PathLen) (return 7))
+      ((X509KeyUsage) (return 8))
+      ((X509ExtKeyUsage) (return 9))
+      ((X509HostMismatch) (return 10))
+      ((X509NameConstraint) (return 11))
+      ((X509UnsupportedAlg) (return 12))
+      ((X509CriticalExt) (return 13))
+      ((X509TooDeep) (return 14)))))
+
+(fn x509_status_is_ok (params (w s X509Status)) (ret Bool)
+  (body (return (eq32 (x509_status_id s) 0))))
+
+(fn x509_status_str (params (w s X509Status)) (ret Str)
+  (body
+    (match s
+      ((X509Ok) (return "ok"))
+      ((X509Empty) (return "empty certificate chain"))
+      ((X509BadEncoding) (return "malformed certificate"))
+      ((X509Expired) (return "certificate expired or not yet valid"))
+      ((X509UnknownIssuer) (return "certificate signed by unknown authority"))
+      ((X509BadSignature) (return "bad certificate signature"))
+      ((X509NotCa) (return "issuer is not a CA"))
+      ((X509PathLen) (return "path length constraint exceeded"))
+      ((X509KeyUsage) (return "key usage does not allow this use"))
+      ((X509ExtKeyUsage) (return "extended key usage does not allow serverAuth"))
+      ((X509HostMismatch) (return "certificate is not valid for this host"))
+      ((X509NameConstraint) (return "name constraints violated"))
+      ((X509UnsupportedAlg) (return "unsupported signature or key algorithm"))
+      ((X509CriticalExt) (return "unhandled critical extension"))
+      ((X509TooDeep) (return "certificate chain too long")))))
+
+(fn x509_time_ok (params (w c X509Cert) (w now U64)) (ret Bool)
+  (body (return (andb (le64 (get c not_before) now) (le64 now (get c not_after))))))
+
+; Status id of `parent` (in pb) as the issuer of `child` (in cb), the
+; certificate at path position pos (leaf = 0): 0 when acceptable. A trust
+; anchor without extensions (v1/v2) counts as a CA.
+(fn x509_check_issuer (params (read pb (DynBuf U8)) (w parent X509Cert) (w anchor Bool) (read cb (DynBuf U8)) (w child X509Cert) (w pos U32) (w now U64)) (ret U32)
+  (body
+    (if (notb (x509_bytes_eq (read pb) (get parent subject_off) (get parent subject_len) (read cb) (get child issuer_off) (get child issuer_len)))
+      (then (return 4)))
+    (if (get parent bad_crit) (then (return 13)))
+    (if (notb (x509_time_ok parent now)) (then (return 3)))
+    (if (notb (orb (get parent is_ca) (andb anchor (lt32 (get parent version) 3)))) (then (return 6)))
+    (if (ne32 (and32 (get parent key_usage) 0x0400) 0x0400) (then (return 8)))
+    (if (gt32 pos (get parent path_len)) (then (return 7)))
+    (let (w eku) (get parent eku))
+    (if (andb (ne32 eku 0) (eq32 (and32 eku 6) 0)) (then (return 9)))
+    (if (orb (eq32 (get child sig_scheme) 0) (eq32 (get parent key_kind) 0)) (then (return 12)))
+    (if (notb (x509_signed_by (read cb) child (read pb) parent)) (then (return 5)))
+    (return 0)))
+
+; Depth-first path building from chain certificate ci (at position pos) to a
+; trust anchor; `used` marks chain certificates already on the path and
+; work[0] counts issuer checks (at most 256). Returns a status id.
+(fn x509_dfs (params (read chain CertPool) (read roots CertPool) (w leaf X509Cert) (read host (DynBuf U8)) (w ci U32) (w pos U32) (w used U32) (w now U64) (inout work (DynBuf U32))) (ret U32)
+  (body
+    (match (certpool_cert (read chain) ci)
+      ((Err _) (return 2))
+      ((Ok cur)
+        (if (certpool_contains (read roots) (read (field chain der)) (get cur off) (get cur len)) (then (return 0)))
+        (if (ge32 pos 9) (then (return 14)))
+        (var best U32 4)
+        (let (w nr) (certpool_count (read roots)))
+        (var i U32 0)
+        (while (lt32 i nr)
+          (match (certpool_cert (read roots) i)
+            ((Err _))
+            ((Ok rc)
+              (var st U32 (x509_check_issuer (read (field roots der)) rc true (read (field chain der)) cur pos now))
+              (if (eq32 st 0) (then (assign st (x509_check_nc (read (field roots der)) rc (read (field chain der)) leaf (read host)))))
+              (if (eq32 st 0) (then (return 0)))
+              (if (ne32 st 4) (then (assign best st)))))
+          (assign i (add32 i 1)))
+        (let (w nc) (certpool_count (read chain)))
+        (assign i 1)
+        (while (lt32 i nc)
+          (if (eq32 (and32 used (shl32 1 i)) 0)
+            (then
+              (match (certpool_cert (read chain) i)
+                ((Err _))
+                ((Ok ic)
+                  (dbuf_set work 0 (add32 (dbuf_get work 0) 1))
+                  (if (gt32 (dbuf_get work 0) 256) (then (return 14)))
+                  (var st U32 (x509_check_issuer (read (field chain der)) ic false (read (field chain der)) cur pos now))
+                  (if (eq32 st 0) (then (assign st (x509_check_nc (read (field chain der)) ic (read (field chain der)) leaf (read host)))))
+                  (if (eq32 st 0)
+                    (then (assign st (x509_dfs (read chain) (read roots) leaf (read host) i (add32 pos 1) (or32 used (shl32 1 i)) now (inout work)))))
+                  (if (eq32 st 0) (then (return 0)))
+                  (if (ne32 st 4) (then (assign best st)))))))
+          (assign i (add32 i 1)))
+        (return best)))))
+
+; Validates a server certificate chain (leaf first, then intermediates in any
+; order, at most 16) against the trust anchors in roots at time now (seconds
+; since 1970), for host (a DNS name or IPv4 literal; empty skips the name
+; check; x509_verify_chain_str takes a Str). Checks validity periods,
+; signatures, basicConstraints cA and pathLenConstraint, keyCertSign,
+; serverAuth EKU (leaf and CAs that carry an EKU), the leaf's
+; digitalSignature key usage, dNSName nameConstraints and unknown critical
+; extensions. A leaf that is itself in roots is accepted.
+(fn x509_verify_chain (params (read chain CertPool) (read roots CertPool) (read host (DynBuf U8)) (w now U64)) (ret X509Status)
+  (body
+    (let (w n) (certpool_count (read chain)))
+    (if (eq32 n 0) (then (return X509Empty)))
+    (if (gt32 n 16) (then (return X509TooDeep)))
+    (match (certpool_cert (read chain) 0)
+      ((Err _) (return X509BadEncoding))
+      ((Ok leaf)
+        (if (get leaf bad_crit) (then (return X509CriticalExt)))
+        (if (notb (x509_time_ok leaf now)) (then (return X509Expired)))
+        (let (w eku) (get leaf eku))
+        (if (andb (ne32 eku 0) (eq32 (and32 eku 6) 0)) (then (return X509ExtKeyUsage)))
+        (if (ne32 (and32 (get leaf key_usage) 0x8000) 0x8000) (then (return X509KeyUsage)))
+        (if (gt32 (dbuf_len host) 0)
+          (then (if (notb (x509_match_host (read (field chain der)) leaf (read host))) (then (return X509HostMismatch)))))
+        (let (1 work) (dbuf_new U32 1))
+        (dbuf_push work 0)
+        (let (w st) (x509_dfs (read chain) (read roots) leaf (read host) 0 0 1 now (inout work)))
+        (dbuf_free work)
+        (return (x509_status_from_id st))))))
+
+(fn x509_verify_chain_str (params (read chain CertPool) (read roots CertPool) (w host Str) (w now U64)) (ret X509Status)
+  (body
+    (let (1 h) (buf_from_str host))
+    (let (w st) (x509_verify_chain (read chain) (read roots) (read h) now))
+    (dbuf_free h)
+    (return st)))
+
+; ---- Building Ed25519 certificates (tests, private PKIs) --------------------------
+
+(fn x509_push_name (params (w cn Str) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 v) (buf_from_str cn))
+    (let (1 atv) (dbuf_new U8 80))
+    (buf_push_hex_rsa (inout atv) "0603550403")
+    (der_push 0x0C (read v) (inout atv))
+    (let (1 seq) (dbuf_new U8 96))
+    (der_push 0x30 (read atv) (inout seq))
+    (let (1 set) (dbuf_new U8 96))
+    (der_push 0x31 (read seq) (inout set))
+    (der_push 0x30 (read set) (inout out))
+    (dbuf_free set)
+    (dbuf_free seq)
+    (dbuf_free atv)
+    (dbuf_free v)))
+
+; Appends Extension { oid, critical?, OCTET STRING value }.
+(fn x509_push_ext (params (w oid_hex Str) (w crit Bool) (read value (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 e) (dbuf_new U8 64))
+    (let (1 o) (dbuf_new U8 16))
+    (buf_push_hex_rsa (inout o) oid_hex)
+    (der_push 0x06 (read o) (inout e))
+    (if crit (then (buf_push_hex_rsa (inout e) "0101ff")))
+    (der_push 0x04 (read value) (inout e))
+    (der_push 0x30 (read e) (inout out))
+    (dbuf_free o)
+    (dbuf_free e)))
+
+; Comma-separated names as GeneralName entries: dNSName ([2], tag 0x82), or
+; iPAddress (0x87) for IPv4 literals; with `subtrees`, each wrapped in a
+; GeneralSubtree SEQUENCE (nameConstraints).
+(fn x509_push_names (params (w list Str) (w subtrees Bool) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 all) (buf_from_str list))
+    (let (1 one) (dbuf_new U8 64))
+    (let (1 gn) (dbuf_new U8 64))
+    (let (1 ip) (dbuf_new U8 4))
+    (let (w n) (dbuf_len all))
+    (var i U32 0)
+    (while (le32 i n)
+      (var c U8 ',')
+      (if (lt32 i n) (then (assign c (dbuf_get all i))))
+      (if (eq8 c ',')
+        (then
+          (if (gt32 (dbuf_len one) 0)
+            (then
+              (dbuf_clear gn)
+              (dbuf_clear ip)
+              (if (x509_parse_ipv4 (read one) (inout ip))
+                (then (der_push 0x87 (read ip) (inout gn)))
+                (else (der_push 0x82 (read one) (inout gn))))
+              (if subtrees (then (der_push 0x30 (read gn) (inout out))) (else (buf_push_buf (inout out) (read gn))))))
+          (dbuf_clear one))
+        (else (dbuf_push one c)))
+      (assign i (add32 i 1)))
+    (dbuf_free ip)
+    (dbuf_free gn)
+    (dbuf_free one)
+    (dbuf_free all)))
+
+; Build flags for x509_make_ed25519_cert.
+(fn x509_mk_ca (params) (ret U32) (body (return 1)))
+(fn x509_mk_server_auth (params) (ret U32) (body (return 2)))
+(fn x509_mk_client_auth (params) (ret U32) (body (return 4)))
+(fn x509_mk_wrong_ku (params) (ret U32) (body (return 8)))
+(fn x509_mk_unknown_crit (params) (ret U32) (body (return 16)))
+(fn x509_mk_nc_permit (params) (ret U32) (body (return 32)))
+(fn x509_mk_nc_exclude (params) (ret U32) (body (return 64)))
+
+; Builds a DER X.509 v3 certificate for the Ed25519 public key subject_pk32,
+; named CN=subject_cn, issued by CN=issuer_cn and signed with the Ed25519
+; seed issuer_seed32, valid from not_before to not_after (seconds since 1970).
+; flags: x509_mk_ca (cA, keyCertSign|cRLSign, pathLen when path_len is not
+; 0xFFFFFFFF; otherwise a non-CA leaf with digitalSignature),
+; x509_mk_server_auth / x509_mk_client_auth (EKU), x509_mk_wrong_ku,
+; x509_mk_unknown_crit (test certificates). names: comma-separated dNSNames
+; and IPv4 addresses for the subjectAltName, or with x509_mk_nc_permit /
+; x509_mk_nc_exclude the permitted / excluded dNSName subtrees of a CA.
+(fn x509_make_ed25519_cert (params (read subject_pk32 (DynBuf U8)) (w subject_cn Str) (read issuer_seed32 (DynBuf U8)) (w issuer_cn Str) (w flags U32) (w path_len U32) (w names Str) (w not_before U64) (w not_after U64) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (orb (ne32 (dbuf_len subject_pk32) 32) (ne32 (dbuf_len issuer_seed32) 32)) (then (return (ErrUnit ErrInvalid))))
+    (let (w ca) (ne32 (and32 flags 1) 0))
+    (let (1 tbs) (dbuf_new U8 512))
+    (buf_push_hex_rsa (inout tbs) "a003020102")
+    (dbuf_push tbs 0x02)
+    (dbuf_push tbs 8)
+    (dbuf_push tbs (or8 (and8 (dbuf_get subject_pk32 0) 0x3F) 0x40))
+    (var i U32 1)
+    (while (lt32 i 8)
+      (dbuf_push tbs (dbuf_get subject_pk32 i))
+      (assign i (add32 i 1)))
+    (buf_push_hex_rsa (inout tbs) "300506032b6570")
+    (x509_push_name issuer_cn (inout tbs))
+    (let (1 val) (dbuf_new U8 40))
+    (x509_push_time not_before (inout val))
+    (x509_push_time not_after (inout val))
+    (der_push 0x30 (read val) (inout tbs))
+    (dbuf_free val)
+    (x509_push_name subject_cn (inout tbs))
+    (buf_push_hex_rsa (inout tbs) "302a300506032b6570032100")
+    (buf_push_buf (inout tbs) (read subject_pk32))
+    ; extensions
+    (let (1 exts) (dbuf_new U8 256))
+    (let (1 v) (dbuf_new U8 128))
+    (let (1 inner) (dbuf_new U8 128))
+    (if ca
+      (then
+        (buf_push_hex_rsa (inout inner) "0101ff")
+        (if (ne32 path_len 0xFFFFFFFF)
+          (then
+            (buf_push_hex_rsa (inout inner) "0201")
+            (dbuf_push inner (cast U8 (and32 path_len 0x7F)))))))
+    (der_push 0x30 (read inner) (inout v))
+    (x509_push_ext "551d13" true (read v) (inout exts))
+    (dbuf_clear v)
+    (let (w wrong) (ne32 (and32 flags 8) 0))
+    (if ca
+      (then (if wrong (then (buf_push_hex_rsa (inout v) "03020780")) (else (buf_push_hex_rsa (inout v) "03020106"))))
+      (else (if wrong (then (buf_push_hex_rsa (inout v) "03020520")) (else (buf_push_hex_rsa (inout v) "03020780")))))
+    (x509_push_ext "551d0f" true (read v) (inout exts))
+    (dbuf_clear v)
+    (dbuf_clear inner)
+    (if (ne32 (and32 flags 2) 0) (then (buf_push_hex_rsa (inout inner) "06082b06010505070301")))
+    (if (ne32 (and32 flags 4) 0) (then (buf_push_hex_rsa (inout inner) "06082b06010505070302")))
+    (if (gt32 (dbuf_len inner) 0)
+      (then
+        (der_push 0x30 (read inner) (inout v))
+        (x509_push_ext "551d25" false (read v) (inout exts))))
+    (dbuf_clear v)
+    (dbuf_clear inner)
+    (let (w nc) (ne32 (and32 flags 96) 0))
+    (if (gt32 (str_len names) 0)
+      (then
+        (if nc
+          (then
+            (x509_push_names names true (inout inner))
+            (let (1 tagged) (dbuf_new U8 128))
+            (if (ne32 (and32 flags 32) 0) (then (der_push 0xA0 (read inner) (inout tagged))) (else (der_push 0xA1 (read inner) (inout tagged))))
+            (der_push 0x30 (read tagged) (inout v))
+            (dbuf_free tagged)
+            (x509_push_ext "551d1e" true (read v) (inout exts)))
+          (else
+            (x509_push_names names false (inout inner))
+            (der_push 0x30 (read inner) (inout v))
+            (x509_push_ext "551d11" false (read v) (inout exts))))))
+    (dbuf_clear v)
+    (if (ne32 (and32 flags 16) 0)
+      (then
+        (buf_push_hex_rsa (inout v) "0500")
+        (x509_push_ext "2a030405" true (read v) (inout exts))))
+    (dbuf_clear inner)
+    (der_push 0x30 (read exts) (inout inner))
+    (der_push 0xA3 (read inner) (inout tbs))
+    (dbuf_free inner)
+    (dbuf_free v)
+    (dbuf_free exts)
+    (let (1 tbs_seq) (dbuf_new U8 600))
+    (der_push 0x30 (read tbs) (inout tbs_seq))
+    (dbuf_free tbs)
+    (let (1 sig) (dbuf_new U8 64))
+    (let (w rs) (ed25519_sign (read issuer_seed32) (read tbs_seq) (inout sig)))
+    (if (notb (res_unit_is_ok rs))
+      (then
+        (dbuf_free sig)
+        (dbuf_free tbs_seq)
+        (return rs)))
+    (let (1 body_b) (dbuf_new U8 700))
+    (buf_push_buf (inout body_b) (read tbs_seq))
+    (buf_push_hex_rsa (inout body_b) "300506032b6570034100")
+    (buf_push_buf (inout body_b) (read sig))
+    (dbuf_clear out)
+    (der_push 0x30 (read body_b) (inout out))
+    (dbuf_free body_b)
+    (dbuf_free sig)
+    (dbuf_free tbs_seq)
+    (return OkUnit)))
+
+; Appends the PEM encoding ("-----BEGIN CERTIFICATE-----", 64-column base64)
+; of the DER certificate der.
+(fn x509_push_pem (params (read der (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 b) (dbuf_new U8 2048))
+    (base64_encode (read der) (inout b))
+    (buf_push_str (inout out) "-----BEGIN CERTIFICATE-----\n")
+    (let (w n) (dbuf_len b))
+    (var i U32 0)
+    (while (lt32 i n)
+      (dbuf_push out (dbuf_get b i))
+      (assign i (add32 i 1))
+      (if (orb (eq32 (mod32 i 64) 0) (eq32 i n)) (then (dbuf_push out 10))))
+    (buf_push_str (inout out) "-----END CERTIFICATE-----\n")
+    (dbuf_free b)))

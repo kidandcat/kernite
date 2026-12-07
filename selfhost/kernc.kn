@@ -899,12 +899,14 @@
     (return same)))
 
 ; The declaration without its body: fn drops (body ...), def/theorem drop the
-; defining term; struct/enum/extern are printed whole.
+; defining term; struct/enum/extern are printed whole (a struct field may be
+; called body).
 (fn sig_item_to (params (read c Comp) (w d U32) (inout out (DynBuf U8))) (ret Unit)
   (body
     (let (w len) (sexp_list_len (read c) d))
     (let (w is_def) (sexp_head_is (read c) d "def"))
     (let (w is_thm) (sexp_head_is (read c) d "theorem"))
+    (let (w is_fn) (sexp_head_is (read c) d "fn"))
     (let (w drop_last) (orb is_def is_thm))
     (var n U32 len)
     (let (w has_last) (gt32 len 3))
@@ -917,7 +919,7 @@
       (if done (then (break)) (else))
       (let (w kid) (sexp_list_get (read c) d i))
       (let (w is_body) (sexp_head_is (read c) kid "body"))
-      (if is_body
+      (if (andb is_fn is_body)
         (then)
         (else
           (let (w gt0) (gt32 i 0))

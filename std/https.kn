@@ -1,0 +1,343 @@
+; std/https.kn - HTTPS (HTTP/1.1 over TLS 1.3) client and server.
+; Pure Kernite over std/tls (handshake, records), std/x509 (chain
+; validation), std/http (parsers and serializers) and std/deflate (gzip /
+; zlib Content-Encoding). Zero extern, zero GC/RC, linear connections.
+;
+; The client always validates the server: x509_verify_chain against a root
+; pool, the requested host (SAN DNS name or IPv4) and the given time, plus
+; the CertificateVerify signature. The server signs with an Ed25519 key and
+; sends a caller-provided chain (leaf first).
+
+(import "result.kn")
+(import "str.kn")
+(import "net.kn")
+(import "fs.kn")
+(import "time.kn")
+(import "x509.kn")
+(import "tls.kn")
+(import "http.kn")
+(import "deflate.kn")
+
+; ---- Roots and time ---------------------------------------------------------
+
+; Current Unix time in seconds, as the `now` argument of the verifying calls.
+(fn https_now (params) (ret U64)
+  (body (return (cast U64 (time_unix_sec)))))
+
+; Adds every certificate of the PEM file at path; Err if it cannot be read.
+(fn certpool_add_pem_file (params (inout p CertPool) (read path (DynBuf U8))) (ret (Res U32))
+  (body
+    (let (1 r) (fs_read_file_buf (read path)))
+    (match r
+      ((Err e) (return (Err e)))
+      ((Ok d)
+        (let (w n) (certpool_add_pem (inout p) (read d)))
+        (dbuf_free d)
+        (return (Ok n))))))
+
+(fn certpool_add_pem_file_str (params (inout p CertPool) (w path Str)) (ret (Res U32))
+  (body
+    (let (1 b) (buf_from_str path))
+    (let (w r) (certpool_add_pem_file (inout p) (read b)))
+    (dbuf_free b)
+    (return r)))
+
+; Adds the operating system's trust store: the first readable bundle of
+; /etc/ssl/cert.pem (macOS, BSD, Alpine), /etc/ssl/certs/ca-certificates.crt
+; (Debian/Ubuntu) and /etc/pki/tls/certs/ca-bundle.crt (Fedora/RHEL).
+; Returns the number of certificates added (0 if none was found).
+(fn certpool_add_system_roots (params (inout p CertPool)) (ret U32)
+  (body
+    (match (certpool_add_pem_file_str (inout p) "/etc/ssl/cert.pem")
+      ((Ok n) (if (gt32 n 0) (then (return n))))
+      ((Err _)))
+    (match (certpool_add_pem_file_str (inout p) "/etc/ssl/certs/ca-certificates.crt")
+      ((Ok n) (if (gt32 n 0) (then (return n))))
+      ((Err _)))
+    (match (certpool_add_pem_file_str (inout p) "/etc/pki/tls/certs/ca-bundle.crt")
+      ((Ok n) (return n))
+      ((Err _)))
+    (return 0)))
+
+; ---- URLs -------------------------------------------------------------------
+
+; Splits "https://host[:port][/path]" into host and path ("/" when absent)
+; and returns the port (443 by default). Userinfo, IPv6 literals and other
+; schemes are ErrSyntax; the fragment ("#...") is dropped.
+(fn https_parse_url (params (read url (DynBuf U8)) (inout host (DynBuf U8)) (inout path (DynBuf U8))) (ret (Res U32))
+  (body
+    (dbuf_clear host)
+    (dbuf_clear path)
+    (let (w n) (dbuf_len url))
+    (if (notb (buf_starts_with_str (read url) "https://")) (then (return (Err ErrSyntax))))
+    (var p U32 8)
+    (var port U32 443)
+    (while (lt32 p n)
+      (let (w c) (dbuf_get url p))
+      (if (orb (orb (eq8 c '/') (eq8 c ':')) (orb (eq8 c '?') (eq8 c '#'))) (then (break)))
+      (if (orb (eq8 c '@') (eq8 c '[')) (then (return (Err ErrSyntax))))
+      (dbuf_push host c)
+      (assign p (add32 p 1)))
+    (if (eq32 (dbuf_len host) 0) (then (return (Err ErrSyntax))))
+    (var has_port Bool false)
+    (if (lt32 p n) (then (assign has_port (eq8 (dbuf_get url p) ':'))))
+    (if has_port
+      (then
+        (assign p (add32 p 1))
+        (var v U32 0)
+        (var digits U32 0)
+        (while (lt32 p n)
+          (let (w c) (dbuf_get url p))
+          (if (notb (byte_is_digit c)) (then (break)))
+          (assign v (add32 (mul32 v 10) (sub32 (cast U32 c) 48)))
+          (assign digits (add32 digits 1))
+          (if (gt32 digits 5) (then (return (Err ErrSyntax))))
+          (assign p (add32 p 1)))
+        (if (orb (orb (eq32 digits 0) (eq32 v 0)) (gt32 v 65535)) (then (return (Err ErrSyntax))))
+        (assign port v)))
+    (var slash Bool false)
+    (if (lt32 p n) (then (assign slash (eq8 (dbuf_get url p) '/'))))
+    (if (notb slash) (then (dbuf_push path '/')))
+    (while (lt32 p n)
+      (let (w c) (dbuf_get url p))
+      (if (eq8 c '#') (then (break)))
+      (if (orb (le8 c 32) (eq8 c 127)) (then (return (Err ErrSyntax))))
+      (dbuf_push path c)
+      (assign p (add32 p 1)))
+    (return (Ok port))))
+
+; ---- Reading a whole HTTP message from a TLS connection ------------------------
+
+; 0: need more bytes, 1: complete, 2: malformed, 3: complete at EOF (a
+; response without Content-Length or chunked framing).
+(fn https_msg_state (params (read raw (DynBuf U8)) (w is_resp Bool)) (ret U32)
+  (body
+    (var hend U32 0)
+    (match (http_find_header_end (read raw))
+      ((None) (return 0))
+      ((Some he) (assign hend he)))
+    (let (w body_off) (add32 hend 4))
+    (let (1 h) (http_headers_new))
+    (var hstart U32 hend)
+    (match (http_find_crlf (read raw) 0)
+      ((None))
+      ((Some l0) (assign hstart (add32 l0 2))))
+    (let (w hr) (http_parse_headers_from (read raw) hstart hend (inout h)))
+    (var st U32 2)
+    (if (res_unit_is_ok hr)
+      (then
+        (if (http_headers_is_chunked (read h))
+          (then
+            (let (1 tmp) (dbuf_new U8 256))
+            (match (http_decode_chunked (read raw) body_off (inout tmp))
+              ((Ok _) (assign st 1))
+              ((Err e) (if (err_code_eq e ErrEof) (then (assign st 0)))))
+            (dbuf_free tmp))
+          (else
+            (match (http_headers_content_length (read h))
+              ((Ok cl)
+                (assign st 0)
+                (if (ge32 (sub32 (dbuf_len raw) body_off) cl) (then (assign st 1))))
+              ((Err e)
+                (if (err_code_eq e ErrNotFound)
+                  (then (if is_resp (then (assign st 3)) (else (assign st 1))))))))))
+      (else))
+    (http_headers_free h)
+    (return st)))
+
+; Appends application data to raw until it holds one complete HTTP message
+; (or EOF ends a close-delimited response). ErrOverflow past max_bytes.
+(fn https_recv_message (params (inout c TlsConn) (inout raw (DynBuf U8)) (w is_resp Bool) (w max_bytes U32)) (ret ResUnit)
+  (body
+    (while true
+      (let (w st) (https_msg_state (read raw) is_resp))
+      (if (eq32 st 1) (then (return OkUnit)))
+      (if (eq32 st 2) (then (return (ErrUnit ErrSyntax))))
+      (if (gt32 (dbuf_len raw) max_bytes) (then (return (ErrUnit ErrOverflow))))
+      (match (tls_recv_app_data (inout c) (inout raw))
+        ((Err e) (return (ErrUnit e)))
+        ((Ok more)
+          (if (notb more)
+            (then
+              (if (eq32 st 3) (then (return OkUnit)))
+              (return (ErrUnit ErrEof)))))))
+    (return (ErrUnit ErrEof))))
+
+(fn https_read_request (params (inout c TlsConn) (w max_bytes U32)) (ret (Res HttpRequest))
+  (body
+    (let (1 raw) (dbuf_new U8 1024))
+    (let (w r) (https_recv_message (inout c) (inout raw) false max_bytes))
+    (if (notb (res_unit_is_ok r)) (then (dbuf_free raw) (return (Err (res_unit_err r)))))
+    (let (1 req) (http_parse_request_buf (read raw)))
+    (dbuf_free raw)
+    (return req)))
+
+(fn https_read_response (params (inout c TlsConn) (w max_bytes U32)) (ret (Res HttpResponse))
+  (body
+    (let (1 raw) (dbuf_new U8 4096))
+    (let (w r) (https_recv_message (inout c) (inout raw) true max_bytes))
+    (if (notb (res_unit_is_ok r)) (then (dbuf_free raw) (return (Err (res_unit_err r)))))
+    (let (1 resp) (http_parse_response_buf (read raw)))
+    (dbuf_free raw)
+    (return resp)))
+
+(fn https_send_request (params (inout c TlsConn) (read req HttpRequest)) (ret ResUnit)
+  (body
+    (let (1 out) (dbuf_new U8 512))
+    (http_write_request (read req) (inout out))
+    (let (w r) (tls_send_app_data (inout c) (read out)))
+    (dbuf_free out)
+    (return r)))
+
+(fn https_send_response (params (inout c TlsConn) (read resp HttpResponse)) (ret ResUnit)
+  (body
+    (let (1 out) (dbuf_new U8 512))
+    (http_write_response (read resp) (inout out))
+    (let (w r) (tls_send_app_data (inout c) (read out)))
+    (dbuf_free out)
+    (return r)))
+
+; Decodes a "gzip", "x-gzip" or "deflate" (zlib) Content-Encoding body in
+; place (at most max_out bytes); other encodings are left untouched. Headers
+; (Content-Encoding, Content-Length) are not rewritten.
+(fn https_decode_body (params (inout resp HttpResponse) (w max_out U32)) (ret ResUnit)
+  (body
+    (let (1 enc) (dbuf_new U8 16))
+    (let (w has) (http_headers_get_str (read (field resp headers)) "Content-Encoding" (inout enc)))
+    (var kind U32 0)
+    (if has
+      (then
+        (let (w sp) (StrSpan 0 (dbuf_len enc)))
+        (if (orb (http_span_eq_ci_str (read enc) sp "gzip") (http_span_eq_ci_str (read enc) sp "x-gzip")) (then (assign kind 1)))
+        (if (http_span_eq_ci_str (read enc) sp "deflate") (then (assign kind 2)))))
+    (dbuf_free enc)
+    (if (eq32 kind 0) (then (return OkUnit)))
+    (let (1 out) (dbuf_new U8 4096))
+    (var r ResUnit OkUnit)
+    (if (eq32 kind 1)
+      (then (assign r (gzip_decompress (read (field resp body)) max_out (inout out))))
+      (else (assign r (zlib_decompress (read (field resp body)) max_out (inout out)))))
+    (if (res_unit_is_ok r)
+      (then
+        (dbuf_clear (field resp body))
+        (buf_push_buf (inout (field resp body)) (read out))))
+    (dbuf_free out)
+    (return r)))
+
+; ---- Client -------------------------------------------------------------------
+
+; Opens a verified TLS 1.3 connection (see tls_client_connect_verified);
+; status[0] := x509_status_id of the server chain.
+(fn https_connect (params (read host (DynBuf U8)) (w port U32) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res TlsConn))
+  (body
+    (let (1 r) (tls_client_connect_verified (read host) port 4865 (read roots) now (inout status)))
+    (return r)))
+
+; Sends req (Host and Connection: close added when missing) over a fresh
+; verified connection to url's host and returns the response, with a gzip
+; or deflate body decoded. max_bytes bounds the raw and the decoded size.
+(fn https_request (params (read url (DynBuf U8)) (1 req HttpRequest) (read roots CertPool) (w now U64) (w max_bytes U32) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (dbuf_clear status)
+    (dbuf_push status 1)
+    (let (1 host) (dbuf_new U8 64))
+    (let (1 path) (dbuf_new U8 64))
+    (let (w pr) (https_parse_url (read url) (inout host) (inout path)))
+    (var port U32 0)
+    (match pr
+      ((Ok v) (assign port v))
+      ((Err e) (dbuf_free host) (dbuf_free path) (http_req_free req) (return (Err e))))
+    (dbuf_clear (field req target))
+    (buf_push_buf (inout (field req target)) (read path))
+    (dbuf_free path)
+    (if (notb (http_headers_has_str (read (field req headers)) "Host"))
+      (then
+        (let (1 hn) (buf_from_str "Host"))
+        (let (1 hv) (dbuf_new U8 64))
+        (buf_push_buf (inout hv) (read host))
+        (if (ne32 port 443) (then (dbuf_push hv ':') (buf_push_u32 (inout hv) port)))
+        (http_headers_add_buf (inout (field req headers)) (read hn) (read hv))
+        (dbuf_free hn)
+        (dbuf_free hv)))
+    (if (notb (http_headers_has_str (read (field req headers)) "Connection"))
+      (then (http_req_add_header (inout req) "Connection" "close")))
+    (let (1 cr) (https_connect (read host) port (read roots) now (inout status)))
+    (dbuf_free host)
+    (match cr
+      ((Err e) (http_req_free req) (return (Err e)))
+      ((Ok c)
+        (let (w sr) (https_send_request (inout c) (read req)))
+        (http_req_free req)
+        (if (notb (res_unit_is_ok sr)) (then (tls_close c) (return (Err (res_unit_err sr)))))
+        (let (1 rr) (https_read_response (inout c) max_bytes))
+        (tls_close c)
+        (match rr
+          ((Err e) (return (Err e)))
+          ((Ok resp)
+            (let (w dr) (https_decode_body (inout resp) max_bytes))
+            (if (notb (res_unit_is_ok dr)) (then (http_resp_free resp) (return (Err (res_unit_err dr)))))
+            (return (Ok resp))))))))
+
+; GET url (with User-Agent and Accept-Encoding: gzip) and return the response
+; (up to 8 MiB). status[0] := x509_status_id of the server chain.
+(fn https_get (params (read url (DynBuf U8)) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 req) (http_req_new "GET" "/"))
+    (http_req_add_header (inout req) "User-Agent" "kernite-https/1")
+    (http_req_add_header (inout req) "Accept-Encoding" "gzip")
+    (let (1 r) (https_request (read url) req (read roots) now 8388608 (inout status)))
+    (return r)))
+
+(fn https_get_str (params (w url Str) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (let (1 r) (https_get (read u) (read roots) now (inout status)))
+    (dbuf_free u)
+    (return r)))
+
+; ---- Server -------------------------------------------------------------------
+
+; Accepts one TCP connection and runs the TLS 1.3 server handshake, sending
+; chain (leaf first; the leaf key must be the Ed25519 key of seed32).
+(fn https_accept (params (inout listener Socket) (read seed32 (DynBuf U8)) (read chain CertPool)) (ret (Res TlsConn))
+  (body
+    (let (1 ar) (tcp_accept (inout listener)))
+    (match ar
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (let (1 pr) (tls_server_respond_chain sock (read seed32) (read chain) 4865))
+        (match pr
+          ((Err e) (return (Err e)))
+          ((Ok pend)
+            (let (1 cr) (tls_server_finish pend))
+            (return cr)))))))
+
+; A request handler: fills resp (created as 200 with an empty body) from req.
+; (Fn ((read HttpRequest) (inout HttpResponse)) Unit)
+
+; Serves one request: accept, handshake, read the request (max_bytes),
+; call handler, send the response, close_notify and close.
+(fn https_serve_once (params (inout listener Socket) (read seed32 (DynBuf U8)) (read chain CertPool) (w max_bytes U32) (w handler (Fn ((read HttpRequest) (inout HttpResponse)) Unit))) (ret ResUnit)
+  (body
+    (let (1 cr) (https_accept (inout listener) (read seed32) (read chain)))
+    (match cr
+      ((Err e) (return (ErrUnit e)))
+      ((Ok c)
+        (let (1 rr) (https_read_request (inout c) max_bytes))
+        (match rr
+          ((Err e)
+            (let (1 bad) (http_resp_new 400))
+            (let (w _s) (https_send_response (inout c) (read bad)))
+            (http_resp_free bad)
+            (let (w _n) (tls_send_close_notify (inout c)))
+            (tls_close c)
+            (return (ErrUnit e)))
+          ((Ok req)
+            (let (1 resp) (http_resp_new 200))
+            (handler (read req) (inout resp))
+            (http_req_free req)
+            (let (w sr) (https_send_response (inout c) (read resp)))
+            (http_resp_free resp)
+            (let (w _n) (tls_send_close_notify (inout c)))
+            (tls_close c)
+            (return sr)))))))

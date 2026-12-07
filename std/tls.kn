@@ -9,6 +9,7 @@
 (import "aes.kn")
 (import "curve25519.kn")
 (import "net.kn")
+(import "x509.kn")
 
 ; ---- Constants & Linear Connection Types -----------------------------------
 
@@ -958,6 +959,17 @@
 
 (fn tls_client_start (params (1 sock Socket) (w sni Str) (w preferred_cs U32)) (ret (Res TlsClientPending))
   (body
+    (let (1 sb) (dbuf_new U8 64))
+    (buf_push_str (inout sb) sni)
+    (let (1 r) (tls_client_start_buf sock (read sb) preferred_cs))
+    (dbuf_free sb)
+    (return r)))
+
+; Sends the ClientHello. sni (may be empty) is a runtime host name. The
+; client offers x25519 and the signature schemes Ed25519, ECDSA P-256/P-384,
+; RSA-PSS (rsae) and RSA PKCS#1 v1.5 (the last only for certificates).
+(fn tls_client_start_buf (params (1 sock Socket) (read sni (DynBuf U8)) (w preferred_cs U32)) (ret (Res TlsClientPending))
+  (body
     (let (w kl) (tls13_key_len preferred_cs))
     (let (w bad_cs) (eq32 kl 0))
     (if bad_cs
@@ -987,7 +999,7 @@
       (else))
 
     (let (1 exts) (dbuf_new U8 128))
-    (let (w snilen) (str_len sni))
+    (let (w snilen) (dbuf_len sni))
     (let (w has_sni) (gt32 snilen 0))
     (if has_sni
       (then
@@ -998,14 +1010,18 @@
         (tls_push_be16 (inout exts) sni_entry_l)
         (dbuf_push exts 0)
         (tls_push_be16 (inout exts) snilen)
-        (buf_push_str (inout exts) sni))
+        (buf_push_buf (inout exts) (read sni)))
       (else))
     (tls_push_be16 (inout exts) 43) (tls_push_be16 (inout exts) 3)
     (dbuf_push exts 2) (dbuf_push exts 3) (dbuf_push exts 4)
     (tls_push_be16 (inout exts) 10) (tls_push_be16 (inout exts) 4)
     (tls_push_be16 (inout exts) 2) (tls_push_be16 (inout exts) 29)
-    (tls_push_be16 (inout exts) 13) (tls_push_be16 (inout exts) 4)
-    (tls_push_be16 (inout exts) 2) (tls_push_be16 (inout exts) 2055)
+    (tls_push_be16 (inout exts) 13) (tls_push_be16 (inout exts) 20)
+    (tls_push_be16 (inout exts) 18) (tls_push_be16 (inout exts) 2055)
+    (tls_push_be16 (inout exts) 0x0403) (tls_push_be16 (inout exts) 0x0503)
+    (tls_push_be16 (inout exts) 0x0804) (tls_push_be16 (inout exts) 0x0805)
+    (tls_push_be16 (inout exts) 0x0806) (tls_push_be16 (inout exts) 0x0401)
+    (tls_push_be16 (inout exts) 0x0501) (tls_push_be16 (inout exts) 0x0601)
     (tls_push_be16 (inout exts) 51) (tls_push_be16 (inout exts) 38)
     (tls_push_be16 (inout exts) 36)
     (tls_push_be16 (inout exts) 29)
@@ -1044,7 +1060,32 @@
     (let (1 pend) (TlsClientPending sock c_priv ch_msg preferred_cs))
     (return (Ok pend))))
 
-(fn tls_server_respond (params (1 sock Socket) (read server_ed_seed32 (DynBuf U8)) (w preferred_cs U32)) (ret (Res TlsServerPending))
+; Appends one CertificateEntry (24-bit length, DER, no extensions).
+(fn tls13_push_cert_entry (params (read b (DynBuf U8)) (w off U32) (w len U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (tls_push_be24 (inout out) len)
+    (buf_push_span (inout out) (read b) (StrSpan off len))
+    (tls_push_be16 (inout out) 0)))
+
+; Sends a handshake message as one or more encrypted records (<= 16384 bytes).
+(fn tls13_send_enc_hs (params (inout sock Socket) (w cs U32) (read key (DynBuf U8)) (read iv12 (DynBuf U8)) (inout seq_pair (DynBuf U32)) (read msg (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w n) (dbuf_len msg))
+    (var p U32 0)
+    (var r ResUnit OkUnit)
+    (let (1 part) (dbuf_new U8 1024))
+    (while (lt32 p n)
+      (var k U32 (sub32 n p))
+      (if (gt32 k 16384) (then (assign k 16384)))
+      (dbuf_clear part)
+      (buf_push_span (inout part) (read msg) (StrSpan p k))
+      (assign r (tls13_send_enc_record (inout sock) cs (read key) (read iv12) (inout seq_pair) 22 (read part)))
+      (if (notb (res_unit_is_ok r)) (then (break)))
+      (assign p (add32 p k)))
+    (dbuf_free part)
+    (return r)))
+
+(fn tls13_server_respond_core (params (1 sock Socket) (read server_ed_seed32 (DynBuf U8)) (read cert_list (DynBuf U8)) (w preferred_cs U32)) (ret (Res TlsServerPending))
   (body
     (let (w skl) (tls13_key_len preferred_cs))
     (let (w sl) (dbuf_len server_ed_seed32))
@@ -1369,22 +1410,16 @@
     (dbuf_free ee_msg)
 
     ; 2. Certificate
-    (let (1 cert_der) (dbuf_new U8 384))
-    (let (w r_cert_der) (tls13_build_ed25519_cert_der (read server_ed_seed32) "kernite.local" (inout cert_der)))
-    (let (w cdl) (dbuf_len cert_der))
-    (let (w list_len) (add32 5 cdl))
+    (let (w r_cert_der) OkUnit)
     (let (1 cert_body) (dbuf_new U8 400))
     (dbuf_push cert_body 0)
-    (tls_push_be24 (inout cert_body) list_len)
-    (tls_push_be24 (inout cert_body) cdl)
-    (buf_push_buf (inout cert_body) (read cert_der))
-    (dbuf_free cert_der)
-    (tls_push_be16 (inout cert_body) 0)
+    (tls_push_be24 (inout cert_body) (dbuf_len cert_list))
+    (buf_push_buf (inout cert_body) (read cert_list))
     (let (1 cert_msg) (dbuf_new U8 408))
     (tls13_wrap_hs_msg 11 (read cert_body) (inout cert_msg))
     (dbuf_free cert_body)
     (buf_push_buf (inout tr) (read cert_msg))
-    (let (w r_ct) (tls13_send_enc_record (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout s_seq) 22 (read cert_msg)))
+    (let (w r_ct) (tls13_send_enc_hs (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout s_seq) (read cert_msg)))
     (dbuf_free cert_msg)
 
     ; 3. CertificateVerify
@@ -1476,15 +1511,114 @@
         (let (1 sp) (TlsServerPending sock chosen_cs c_hs_ts c_hs_key c_hs_iv c_ap_key c_ap_iv s_ap_key s_ap_iv h_sf))
         (return (Ok sp))))))
 
-(fn tls_client_finish (params (1 pend TlsClientPending) (read expected_server_ed_pk32 (DynBuf U8))) (ret (Res TlsConn))
+; Server side of the handshake with a fresh self-signed Ed25519 certificate
+; ("kernite.local") for the key of server_ed_seed32 (clients pin the key).
+(fn tls_server_respond (params (1 sock Socket) (read server_ed_seed32 (DynBuf U8)) (w preferred_cs U32)) (ret (Res TlsServerPending))
   (body
-    (let (w pkl) (dbuf_len expected_server_ed_pk32))
-    (let (w bad_pk) (ne32 pkl 32))
-    (if bad_pk
-      (then
-        (tls_client_pending_free pend)
-        (return (Err ErrInvalid)))
-      (else))
+    (if (ne32 (dbuf_len server_ed_seed32) 32) (then (tcp_close sock) (return (Err ErrInvalid))))
+    (let (1 cert_der) (dbuf_new U8 384))
+    (let (w rc) (tls13_build_ed25519_cert_der (read server_ed_seed32) "kernite.local" (inout cert_der)))
+    (let (1 list) (dbuf_new U8 400))
+    (tls13_push_cert_entry (read cert_der) 0 (dbuf_len cert_der) (inout list))
+    (dbuf_free cert_der)
+    (if (notb (res_unit_is_ok rc)) (then (dbuf_free list) (tcp_close sock) (return (Err ErrInvalid))))
+    (let (1 r) (tls13_server_respond_core sock (read server_ed_seed32) (read list) preferred_cs))
+    (dbuf_free list)
+    (return r)))
+
+; Like tls_server_respond, but sends chain (leaf first, e.g. loaded with
+; certpool_add_pem) as the Certificate message. The leaf must carry the
+; Ed25519 public key of server_ed_seed32 (ErrInvalid otherwise).
+(fn tls_server_respond_chain (params (1 sock Socket) (read server_ed_seed32 (DynBuf U8)) (read chain CertPool) (w preferred_cs U32)) (ret (Res TlsServerPending))
+  (body
+    (if (ne32 (dbuf_len server_ed_seed32) 32) (then (tcp_close sock) (return (Err ErrInvalid))))
+    (var ok Bool false)
+    (match (certpool_cert (read chain) 0)
+      ((Err _))
+      ((Ok leaf)
+        (if (eq32 (get leaf key_kind) 3)
+          (then
+            (let (1 pk) (dbuf_new U8 32))
+            (let (w rp) (ed25519_public_key (read server_ed_seed32) (inout pk)))
+            (if (res_unit_is_ok rp)
+              (then (assign ok (x509_bytes_eq (read (field chain der)) (get leaf key_off) 32 (read pk) 0 32))))
+            (dbuf_free pk)))))
+    (if (notb ok) (then (tcp_close sock) (return (Err ErrInvalid))))
+    (let (1 list) (dbuf_new U8 2048))
+    (let (w n) (certpool_count (read chain)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (tls13_push_cert_entry (read (field chain der)) (dbuf_get (field chain offs) i) (dbuf_get (field chain lens) i) (inout list))
+      (assign i (add32 i 1)))
+    (let (1 r) (tls13_server_respond_core sock (read server_ed_seed32) (read list) preferred_cs))
+    (dbuf_free list)
+    (return r)))
+
+; True when msg is a handshake message of type t with at least min bytes.
+(fn tls13_msg_is (params (read msg (DynBuf U8)) (w t U8) (w min U32)) (ret Bool)
+  (body
+    (if (lt32 (dbuf_len msg) min) (then (return false)))
+    (return (eq8 (dbuf_get msg 0) t))))
+
+; Pinned mode: the first certificate's Ed25519 key (into srv_pk) must equal pin.
+(fn tls13_cert_pin_ok (params (read msg (DynBuf U8)) (read pin (DynBuf U8)) (inout srv_pk (DynBuf U8))) (ret Bool)
+  (body
+    (let (w ml) (dbuf_len msg))
+    (let (w lo) (add32 5 (u8_to_u32 (dbuf_get msg 4))))
+    (let (w e_start) (add32 lo 3))
+    (let (w c_hdr_end) (add32 e_start 3))
+    (if (lt32 ml c_hdr_end) (then (return false)))
+    (let (w cert_l) (tls_read_be24 (read msg) e_start))
+    (if (orb (lt32 ml (add32 c_hdr_end cert_l)) (eq32 (tls_read_be24 (read msg) lo) 0)) (then (return false)))
+    (let (1 cert_der) (dbuf_new U8 cert_l))
+    (buf_push_span (inout cert_der) (read msg) (StrSpan c_hdr_end cert_l))
+    (let (w rex) (tls13_extract_ed25519_pubkey_der (read cert_der) (inout srv_pk)))
+    (dbuf_free cert_der)
+    (if (notb (res_unit_is_ok rex)) (then (return false)))
+    (return (crypto_ct_eq (read srv_pk) (read pin)))))
+
+; Parses a Certificate message (type 11, >= 12 bytes) into chain, leaf
+; first. False on framing errors, an empty list or a leaf that does not
+; parse; later certificates that do not parse are skipped (at most 17 kept).
+(fn tls13_parse_cert_list (params (read msg (DynBuf U8)) (inout chain CertPool)) (ret Bool)
+  (body
+    (let (w ml) (dbuf_len msg))
+    (let (w lo) (add32 5 (u8_to_u32 (dbuf_get msg 4))))
+    (if (gt32 (add32 lo 3) ml) (then (return false)))
+    (var p U32 (add32 lo 3))
+    (if (ne32 (add32 p (tls_read_be24 (read msg) lo)) ml) (then (return false)))
+    (var n U32 0)
+    (while (lt32 p ml)
+      (if (gt32 (add32 p 3) ml) (then (return false)))
+      (let (w cl) (tls_read_be24 (read msg) p))
+      (let (w cstart) (add32 p 3))
+      (let (w cend) (add32 cstart cl))
+      (if (gt32 (add32 cend 2) ml) (then (return false)))
+      (let (w nxt) (add32 (add32 cend 2) (tls_read_be16 (read msg) cend)))
+      (if (gt32 nxt ml) (then (return false)))
+      (if (lt32 n 17)
+        (then
+          (let (w r) (certpool_add_der (inout chain) (read msg) cstart cl))
+          (if (andb (eq32 n 0) (notb (res_unit_is_ok r))) (then (return false)))))
+      (assign n (add32 n 1))
+      (assign p nxt))
+    (return (gt32 (certpool_count (read chain)) 0))))
+
+; TLS 1.3 CertificateVerify schemes accepted for a leaf key: Ed25519,
+; ECDSA with the scheme's own curve, RSA-PSS (rsae). PKCS#1 is refused.
+(fn tls13_cv_scheme_ok (params (w alg U32) (w leaf X509Cert)) (ret Bool)
+  (body
+    (let (w kind) (get leaf key_kind))
+    (if (eq32 alg 0x0807) (then (return (eq32 kind 3))))
+    (if (eq32 alg 0x0403) (then (return (andb (eq32 kind 2) (eq32 (get leaf key_curve) 1)))))
+    (if (eq32 alg 0x0503) (then (return (andb (eq32 kind 2) (eq32 (get leaf key_curve) 2)))))
+    (if (andb (ge32 alg 0x0804) (le32 alg 0x0806)) (then (return (eq32 kind 1))))
+    (return false)))
+
+(fn tls13_client_finish_core (params (1 pend TlsClientPending) (w verify Bool) (read expected_server_ed_pk32 (DynBuf U8)) (read roots CertPool) (read host (DynBuf U8)) (w now U64) (inout status (DynBuf U32))) (ret (Res TlsConn))
+  (body
+    (dbuf_clear status)
+    (dbuf_push status 1)
     (unpack pend (sock c_priv ch_msg _pref_cs))
     (let (1 tr) (dbuf_new U8 1024))
     (buf_push_buf (inout tr) (read ch_msg))
@@ -1668,96 +1802,64 @@
     ; Msg 2: Certificate
     (let (1 h_cert) (dbuf_new U8 32))
     (let (1 srv_pk) (dbuf_new U8 32))
+    (let (1 chain) (certpool_new))
     (if step_ok
       (then
         (let (w rm2) (tls13_next_hs_msg (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout rseq) (inout hs_buf) (inout msg)))
-        (let (w rm2ok) (res_unit_is_ok rm2))
-        (if rm2ok
+        (assign step_ok (andb (res_unit_is_ok rm2) (tls13_msg_is (read msg) 11 12)))
+        (if step_ok
           (then
-            (let (w ml2) (dbuf_len msg))
-            (let (w mt2) (dbuf_get msg 0))
-            (let (w m2a) (ge32 ml2 12))
-            (let (w m2b) (eq8 mt2 11))
-            (let (w m2ok) (andb m2a m2b))
-            (if m2ok
+            (if verify
               (then
-                (let (w rctx_b) (dbuf_get msg 4))
-                (let (w rctx_l) (u8_to_u32 rctx_b))
-                (let (w list_l_off) (add32 5 rctx_l))
-                (let (w e_start) (add32 list_l_off 3))
-                (let (w c_hdr_end) (add32 e_start 3))
-                (let (w hdr_fits) (ge32 ml2 c_hdr_end))
-                (if hdr_fits
+                (if (tls13_parse_cert_list (read msg) (inout chain))
                   (then
-                    (let (w list_l) (tls_read_be24 (read msg) list_l_off))
-                    (let (w cert_l) (tls_read_be24 (read msg) e_start))
-                    (let (w cert_end) (add32 c_hdr_end cert_l))
-                    (let (w c_fits) (ge32 ml2 cert_end))
-                    (let (w non0) (gt32 list_l 0))
-                    (let (w c_non0) (andb c_fits non0))
-                    (if c_non0
-                      (then
-                        (let (1 cert_der) (dbuf_new U8 cert_l))
-                        (let (w sp_cd) (StrSpan c_hdr_end cert_l))
-                        (buf_push_span (inout cert_der) (read msg) sp_cd)
-                        (let (w rex) (tls13_extract_ed25519_pubkey_der (read cert_der) (inout srv_pk)))
-                        (dbuf_free cert_der)
-                        (let (w rex_ok) (res_unit_is_ok rex))
-                        (let (w pk_match) (crypto_ct_eq (read srv_pk) (read expected_server_ed_pk32)))
-                        (let (w cert_good) (andb rex_ok pk_match))
-                        (assign step_ok cert_good)
-                        (if cert_good
-                          (then
-                            (buf_push_buf (inout tr) (read msg))
-                            (tls13_hash_buf (read tr) (inout h_cert)))
-                          (else)))
-                      (else (assign step_ok false))))
-                  (else (assign step_ok false))))
-              (else (assign step_ok false))))
-          (else (assign step_ok false))))
-      (else))
+                    (let (w vst) (x509_verify_chain (read chain) (read roots) (read host) now))
+                    (dbuf_set status 0 (x509_status_id vst))
+                    (assign step_ok (x509_status_is_ok vst)))
+                  (else (dbuf_set status 0 2) (assign step_ok false))))
+              (else (assign step_ok (tls13_cert_pin_ok (read msg) (read expected_server_ed_pk32) (inout srv_pk)))))
+            (if step_ok
+              (then
+                (buf_push_buf (inout tr) (read msg))
+                (tls13_hash_buf (read tr) (inout h_cert))))))))
 
     ; Msg 3: CertificateVerify
     (let (1 h_cv) (dbuf_new U8 32))
     (if step_ok
       (then
         (let (w rm3) (tls13_next_hs_msg (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout rseq) (inout hs_buf) (inout msg)))
-        (let (w rm3ok) (res_unit_is_ok rm3))
-        (if rm3ok
+        (assign step_ok (andb (res_unit_is_ok rm3) (tls13_msg_is (read msg) 15 8)))
+        (if step_ok
           (then
-            (let (w ml3) (dbuf_len msg))
-            (let (w mt3) (dbuf_get msg 0))
-            (let (w eq72) (eq32 ml3 72))
-            (let (w is15) (eq8 mt3 15))
-            (let (w cv_okh) (andb eq72 is15))
-            (if cv_okh
-              (then
-                (let (w alg) (tls_read_be16 (read msg) 4))
-                (let (w sgl) (tls_read_be16 (read msg) 6))
-                (let (w aok) (eq32 alg 2055))
-                (let (w lok) (eq32 sgl 64))
-                (let (w cv_alok) (andb aok lok))
-                (if cv_alok
+            (let (w alg) (tls_read_be16 (read msg) 4))
+            (let (w sgl) (tls_read_be16 (read msg) 6))
+            (let (1 cv_in) (dbuf_new U8 136))
+            (tls13_cert_verify_input (read h_cert) (inout cv_in))
+            (if (ne32 (dbuf_len msg) (add32 8 sgl))
+              (then (assign step_ok false))
+              (else
+                (if verify
                   (then
-                    (let (1 cv_in) (dbuf_new U8 136))
-                    (tls13_cert_verify_input (read h_cert) (inout cv_in))
-                    (let (1 sig64) (dbuf_new U8 64))
-                    (let (w sp_sg) (StrSpan 8 64))
-                    (buf_push_span (inout sig64) (read msg) sp_sg)
-                    (let (w rvf) (ed25519_verify (read srv_pk) (read cv_in) (read sig64)))
-                    (dbuf_free sig64)
-                    (dbuf_free cv_in)
-                    (let (w v_ok) (res_bool_unwrap_or rvf false))
-                    (assign step_ok v_ok)
-                    (if v_ok
+                    (match (certpool_cert (read chain) 0)
+                      ((Err _) (assign step_ok false))
+                      ((Ok leaf)
+                        (assign step_ok
+                          (andb (tls13_cv_scheme_ok alg leaf) (x509_verify_sig (read (field chain der)) leaf alg (read cv_in) 0 (dbuf_len cv_in) (read msg) 8 sgl))))))
+                  (else
+                    (if (andb (eq32 alg 2055) (eq32 sgl 64))
                       (then
-                        (buf_push_buf (inout tr) (read msg))
-                        (tls13_hash_buf (read tr) (inout h_cv)))
-                      (else)))
-                  (else (assign step_ok false))))
-              (else (assign step_ok false))))
-          (else (assign step_ok false))))
-      (else))
+                        (let (1 sig64) (dbuf_new U8 64))
+                        (buf_push_span (inout sig64) (read msg) (StrSpan 8 64))
+                        (let (w rvf) (ed25519_verify (read srv_pk) (read cv_in) (read sig64)))
+                        (dbuf_free sig64)
+                        (assign step_ok (res_bool_unwrap_or rvf false)))
+                      (else (assign step_ok false)))))))
+            (dbuf_free cv_in)
+            (if step_ok
+              (then
+                (buf_push_buf (inout tr) (read msg))
+                (tls13_hash_buf (read tr) (inout h_cv))))))))
+    (certpool_free chain)
     (dbuf_free srv_pk)
     (dbuf_free h_cert)
 
@@ -1862,6 +1964,34 @@
         (let (1 conn) (TlsConn sock chosen_cs c_ap_key c_ap_iv s_ap_key s_ap_iv 0 0 0 0 false))
         (return (Ok conn))))))
 
+; Finishes the handshake against a pinned Ed25519 server key (the first
+; certificate's key must equal expected_server_ed_pk32; no chain checks).
+(fn tls_client_finish (params (1 pend TlsClientPending) (read expected_server_ed_pk32 (DynBuf U8))) (ret (Res TlsConn))
+  (body
+    (if (ne32 (dbuf_len expected_server_ed_pk32) 32)
+      (then (tls_client_pending_free pend) (return (Err ErrInvalid))))
+    (let (1 roots) (certpool_new))
+    (let (1 host) (dbuf_new U8 0))
+    (let (1 st) (dbuf_new U32 1))
+    (let (w now0 U64) 0)
+    (let (1 r) (tls13_client_finish_core pend false (read expected_server_ed_pk32) (read roots) (read host) now0 (inout st)))
+    (dbuf_free st)
+    (dbuf_free host)
+    (certpool_free roots)
+    (return r)))
+
+; Finishes the handshake validating the server's chain with
+; x509_verify_chain (roots, host = SAN DNS name or IPv4 literal, now = Unix
+; seconds) and the CertificateVerify signature with the leaf key (Ed25519,
+; ECDSA P-256/P-384, RSA-PSS). status[0] := x509_status_id of the chain
+; check (0 = X509Ok, 1 = no certificate seen, 2 = list did not parse).
+(fn tls_client_finish_verified (params (1 pend TlsClientPending) (read roots CertPool) (read host (DynBuf U8)) (w now U64) (inout status (DynBuf U32))) (ret (Res TlsConn))
+  (body
+    (let (1 pin) (dbuf_new U8 0))
+    (let (1 r) (tls13_client_finish_core pend true (read pin) (read roots) (read host) now (inout status)))
+    (dbuf_free pin)
+    (return r)))
+
 (fn tls_server_finish (params (1 pend TlsServerPending)) (ret (Res TlsConn))
   (body
     (unpack pend (sock cs c_hs_ts c_hs_key c_hs_iv c_ap_key c_ap_iv s_ap_key s_ap_iv h_sf))
@@ -1923,6 +2053,28 @@
           ((Err ec) (return (Err ec)))
           ((Ok pend)
             (let (1 cr) (tls_client_finish pend (read expected_server_ed_pk32)))
+            (return cr)))))))
+
+; Connects to host:port (DNS name or dotted IPv4), sends SNI = host (none
+; for an IP literal) and validates the server as tls_client_finish_verified.
+(fn tls_client_connect_verified (params (read host (DynBuf U8)) (w port U32) (w preferred_cs U32) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res TlsConn))
+  (body
+    (dbuf_clear status)
+    (dbuf_push status 1)
+    (let (1 sr) (tcp_connect_buf (read host) port))
+    (match sr
+      ((Err ec) (return (Err ec)))
+      ((Ok sock)
+        (let (1 sni) (dbuf_new U8 64))
+        (let (1 ip4) (dbuf_new U8 4))
+        (if (notb (x509_parse_ipv4 (read host) (inout ip4))) (then (buf_push_buf (inout sni) (read host))))
+        (dbuf_free ip4)
+        (let (1 pr) (tls_client_start_buf sock (read sni) preferred_cs))
+        (dbuf_free sni)
+        (match pr
+          ((Err ec) (return (Err ec)))
+          ((Ok pend)
+            (let (1 cr) (tls_client_finish_verified pend (read roots) (read host) now (inout status)))
             (return cr)))))))
 
 ; ---- Encrypted Application Data & Alert Close-Notify -----------------------

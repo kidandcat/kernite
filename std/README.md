@@ -4,19 +4,19 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ## Design principles
 
-1. **Everything built in pure Kernite**: data structures, parsers, hash tables, serializers, cryptographic algorithms (SHA-256, SHA-512/384, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305 AEAD, AES-128/256 + GCM, X25519 and Ed25519), HTTP/1.1, the RFC 1035 DNS resolver, the RFC 8446 TLS 1.3 handshake and record layer, ISO-8601 calendar arithmetic (`std/time`), paging with a CRC32 Write-Ahead Log (`std/pager`) and the SQL + KV relational engine (`std/db`) are written entirely in `.kn`. Only unavoidable operating-system operations (console/file/random-access I/O, `fsync`/`truncate`, reading `/dev/urandom`, the system clock and blocking TCP/UDP sockets with timeouts) use minimal compiler primitives (`File`, `Socket`, `time_now_*`).
-2. **Leak-free linear ownership (`0 leaks` guaranteed at compile time)**: every resource that holds heap memory, a file or a descriptor (`DynBuf`, `File`, `Socket`, `IntMap`, `StrMap`, `JsonDoc`, `Sha256State`, `Sha512State`, `EdPoint`, `HttpHeaders`, `HttpRequest`, `HttpResponse`, `DnsMessage`, `TlsClientPending`, `TlsServerPending`, `TlsConn`, `Pager`, `Db`, `DbResult`, and all linear `Res*`) is a `linear` type that must be consumed or freed deterministically (`*_free`, `sha256_final`, `sha512_final`, `sha384_final`, `fs_close`, `tcp_close`, `udp_close`, `tls_close`, `pager_close`, `db_close`, `db_result_free`, exhaustive `match`).
+1. **Everything built in pure Kernite**: data structures, parsers, hash tables, serializers, cryptographic algorithms (SHA-256, SHA-512/384, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305 AEAD, AES-128/256 + GCM, X25519 and Ed25519), HTTP/1.1, the RFC 1035 DNS resolver, the RFC 8446 TLS 1.3 handshake and record layer, DEFLATE/zlib/gzip (`std/deflate`), regular expressions on a Pike VM (`std/regex`), big-number RSA and ECDSA verification (`std/bignum`, `std/rsa`, `std/ecdsa`), X.509 chain validation (`std/x509`), HTTPS client and server (`std/https`), ISO-8601 calendar arithmetic (`std/time`), paging with a CRC32 Write-Ahead Log (`std/pager`) and the SQL + KV relational engine (`std/db`) are written entirely in `.kn`. Only unavoidable operating-system operations (console/file/random-access I/O, `fsync`/`truncate`, reading `/dev/urandom`, the system clock and blocking TCP/UDP sockets with timeouts) use minimal compiler primitives (`File`, `Socket`, `time_now_*`).
+2. **Leak-free linear ownership (`0 leaks` guaranteed at compile time)**: every resource that holds heap memory, a file or a descriptor (`DynBuf`, `File`, `Socket`, `IntMap`, `StrMap`, `JsonDoc`, `Sha256State`, `Sha512State`, `EdPoint`, `HttpHeaders`, `HttpRequest`, `HttpResponse`, `DnsMessage`, `TlsClientPending`, `TlsServerPending`, `TlsConn`, `Pager`, `Db`, `DbResult`, `Inflater`, `Regex`, `BnMont`, `RsaKey`, `EcPoint`, `CertPool`, and all linear `Res*`) is a `linear` type that must be consumed or freed deterministically (`*_free`, `sha256_final`, `sha512_final`, `sha384_final`, `fs_close`, `tcp_close`, `udp_close`, `tls_close`, `pager_close`, `db_close`, `db_result_free`, `regex_free`, `bn_mont_free`, `rsa_key_free`, `certpool_free`, exhaustive `match`).
 3. **Clean layers and optional zero-runtime**:
    * `std/result.kn` is 100% *zero-heap* and *zero-stdio* (emits no `malloc`, `free`, `<stdlib.h>` or `<stdio.h>`).
-   * `std/str.kn`, `std/map.kn`, `std/json.kn`, `std/sha512.kn`, `std/aes.kn` and `std/curve25519.kn` are pure C99 **without `<stdio.h>` or POSIX** (`_POSIX_C_SOURCE = 0`, `<stdio.h> = 0`).
+   * `std/str.kn`, `std/map.kn`, `std/json.kn`, `std/sha512.kn`, `std/aes.kn`, `std/curve25519.kn`, `std/deflate.kn`, `std/regex.kn`, `std/bignum.kn` and `std/ecdsa.kn` are pure C99 **without `<stdio.h>` or POSIX** (`_POSIX_C_SOURCE = 0`, `<stdio.h> = 0`).
    * `std/crypto.kn` stays pure ISO C99 (it uses `/dev/urandom` via `<stdio.h>` in `crypto_random_bytes`; zero `_POSIX_C_SOURCE` and zero network dependency).
    * `#define _POSIX_C_SOURCE 200112L` is only emitted when the program uses `Socket`, `io_fsync`, `io_truncate` or `time_now_mono_ms`; `<unistd.h>` only for `Socket`, `io_fsync` or `io_truncate`; `<sys/time.h>` only for `Socket`; `<time.h>` only for `time_now_unix_sec` or `time_now_mono_ms`.
-4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`), so all **17 modules** can be imported together (including diamond deduplication from subdirectories).
-5. **UB-free C99**: no shifts `>= 32`, no arithmetic with undefined overflow (native `U64` with wrapping `add64`/`shr64` in `std/sha512.kn`; Poly1305 in 13 limbs × 10 bits in pure `U32`; $\mathbb{F}_{2^{255}-19}$ in 32 radix-$2^8$ limbs in `std/curve25519.kn`; decimal/hex parsing and `DateTime` → Unix conversion with `ErrOverflow` detection), constant-time operations (`crypto_ct_eq`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `ed_point_cmov`), strict validation of Ed25519 scalars/points ($S < \ell$, $y < p$), jump limits on DNS pointers (max. 64) and CRC32 checks on pages/WAL.
+4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`, `adler32_*`, `gzip_*`, `zlib_*`, `inflate_*`, `deflate_*`, `regex_*`, `bn_*`, `rsa_*`, `ec_*`, `ecdsa_*`, `pki_*`, `base64_*`, `der_*`, `x509_*`, `certpool_*`, `https_*`), so all **24 modules** can be imported together (including diamond deduplication from subdirectories).
+5. **UB-free C99**: no shifts `>= 32`, no arithmetic with undefined overflow (native `U64` with wrapping `add64`/`shr64` in `std/sha512.kn`; Poly1305 in 13 limbs × 10 bits in pure `U32`; $\mathbb{F}_{2^{255}-19}$ in 32 radix-$2^8$ limbs in `std/curve25519.kn`; decimal/hex parsing and `DateTime` → Unix conversion with `ErrOverflow` detection), explicit output limits on every decompressor (`max_out`), linear-time regex matching (no backtracking), constant-time operations (`crypto_ct_eq`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `ed_point_cmov`), strict validation of Ed25519 scalars/points ($S < \ell$, $y < p$), jump limits on DNS pointers (max. 64) and CRC32 checks on pages/WAL.
 
 ---
 
-## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,364 lines)
+## Modules available in v1 + v2 + v3 + v4 + v5 (24 modules, 22,398 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -33,7 +33,14 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 | [`net.kn`](net.kn) | 240 | `result.kn`, `str.kn` (+ POSIX `Socket`) | Linear `(Res Socket)`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_*`) and `net_set_timeout_ms` |
 | [`http.kn`](http.kn) | 1,196 | `result.kn`, `str.kn`, `net.kn` | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `(Res HttpRequest)`/`(Res HttpResponse)`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`), client/server over `Socket` |
 | [`dns.kn`](dns.kn) | 648 | `result.kn`, `str.kn`, `crypto.kn`, `net.kn` | RFC 1035 binary codec (compression pointers and loop rejection), linear `DnsMessage` and UDP `A` resolver (`dns_query_udp_a`) |
-| [`tls.kn`](tls.kn) | 2,089 | `result.kn`, `str.kn`, `crypto.kn`, `aes.kn`, `curve25519.kn`, `net.kn` | TLS 1.3 (RFC 8446): key schedule, AEAD record layer (`0x1301` and `0x1303`), Ed25519 X.509 v3 DER codec and client/server handshake |
+| [`tls.kn`](tls.kn) | 2,241 | `result.kn`, `str.kn`, `crypto.kn`, `aes.kn`, `curve25519.kn`, `net.kn`, `x509.kn` | TLS 1.3 (RFC 8446): key schedule, AEAD record layer (`0x1301` and `0x1303`), client/server handshake; the client either pins an Ed25519 key or validates the server chain against roots (RSA-PSS, ECDSA P-256/P-384 and Ed25519 `CertificateVerify`); the server sends a full chain |
+| [`deflate.kn`](deflate.kn) | 1,193 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | RFC 1951 DEFLATE (inflate with an output limit; LZ77 + hash-chain encoder emitting stored/fixed/dynamic blocks), RFC 1950 zlib, RFC 1952 gzip (multi-member), Adler-32, CRC-32 |
+| [`regex.kn`](regex.kn) | 935 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | Regular expressions compiled to a Thompson NFA and run on a Pike VM (linear time, leftmost-first, captures, lazy/counted quantifiers, `(?i)`, `\b`, replace) |
+| [`bignum.kn`](bignum.kn) | 349 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | Fixed-width unsigned big integers in 32-bit limbs, Montgomery multiplication (`BnMont linear`), modular exponentiation and inversion |
+| [`rsa.kn`](rsa.kn) | 303 | `bignum.kn`, `crypto.kn`, `sha512.kn` | RSA public keys (PKCS#1 DER), RSASSA-PKCS1-v1_5 and RSASSA-PSS verification with SHA-256/384/512 (`pki_hash*`) |
+| [`ecdsa.kn`](ecdsa.kn) | 395 | `bignum.kn` *(zero-stdio/POSIX)* | ECDSA verification on NIST P-256 and P-384 (Jacobian coordinates, DER signatures) |
+| [`x509.kn`](x509.kn) | 1,364 | `rsa.kn`, `ecdsa.kn`, `curve25519.kn` | Base64/PEM, DER reader, X.509 v3 parser, linear `CertPool`, chain validation (`x509_verify_chain`: validity, RSA PKCS#1 v1.5/ECDSA/Ed25519 signatures, basicConstraints, pathLen, key usage, serverAuth EKU, DNS/IPv4 SAN with wildcards, dNSName nameConstraints, critical extensions) and an Ed25519 certificate builder |
+| [`https.kn`](https.kn) | 343 | `tls.kn`, `http.kn`, `x509.kn`, `deflate.kn`, `fs.kn`, `time.kn` | HTTPS client (`https_get`, `https_request`: verified TLS 1.3, SNI, gzip/deflate bodies, PEM/system roots) and server (`https_accept`, `https_serve_once` with a `Fn` handler) |
 | [`time.kn`](time.kn) | 282 | `result.kn`, `str.kn` (+ `<time.h>`) | Unix/monotonic clock, leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
 | [`pager.kn`](pager.kn) | 820 | `result.kn`, `str.kn`, `fs.kn` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, crash recovery and `checkpoint` |
 | [`db.kn`](db.kn) | 3,663 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) |
@@ -158,7 +165,8 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 * **Linear types**: `TlsClientPending`, `(Res TlsClientPending)`, `TlsServerPending`, `(Res TlsServerPending)`, `TlsConn`, `(Res TlsConn)` (`tls_client_pending_free`, `res_tls_client_pending_free`, `tls_server_pending_free`, `res_tls_server_pending_free`, `tls_close`, `res_tls_conn_free`).
 * **Key schedule & record layer**: `tls13_hkdf_expand_label`, `tls13_derive_secret`, `tls13_early_secret`, `tls13_handshake_secret`, `tls13_master_secret`, `tls13_derive_traffic_keys`, `tls13_finished_verify_data`, `tls13_make_nonce`, `tls13_record_encrypt`, `tls13_record_decrypt`.
 * **Ed25519 X.509 DER certificates**: `tls13_build_ed25519_cert_der`, `tls13_extract_ed25519_pubkey_der`.
-* **Handshake and application data**: `tls_client_start`, `tls_server_respond`, `tls_client_finish`, `tls_server_finish`, `tls_client_connect_ed25519` (verifies `CertificateVerify` + `Finished` + the expected Ed25519 key), `tls_conn_cipher_suite`, `tls_send_app_data`, `tls_recv_app_data`, `tls_send_close_notify`.
+* **Handshake and application data**: `tls_client_start`, `tls_server_respond`, `tls_client_finish`, `tls_server_finish`, `tls_client_connect_ed25519` (verifies `CertificateVerify` + `Finished` + the expected Ed25519 key), `tls_conn_cipher_suite`, `tls_send_app_data`, `tls_recv_app_data` (skips post-handshake `NewSessionTicket`), `tls_send_close_notify`.
+* **PKI mode (v5)**: `tls_client_start_buf` (SNI from a buffer), `tls_client_finish_verified (1 pend) (read roots CertPool) (read host) now (inout status)` and `tls_client_connect_verified (read host) port cs (read roots) now (inout status)` validate the server chain with `x509_verify_chain` and check `CertificateVerify` with the leaf key (`0x0807` Ed25519, `0x0403`/`0x0503` ECDSA, `0x0804`-`0x0806` RSA-PSS); `status[0]` gets the `x509_status_id` (`2` when the Certificate message is malformed). No SNI is sent for an IPv4 literal. `tls_server_respond_chain (1 sock) (read seed32) (read chain CertPool) cs` sends a chain (leaf first) whose leaf must hold the Ed25519 key of `seed32`; handshake messages are split across records.
 
 ```lisp
 (import "std/tls.kn")
@@ -185,6 +193,73 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
         (let (w rok) (res_bool_is_ok rr))
         (let (w ok) (andb rok got_pong))
         (if ok (then (return 0)) (else (return 3)))))))
+```
+
+### `std/deflate.kn` (zero-stdio, zero-POSIX)
+
+* **One-shot API** (append to `out`; decoders stop with `ErrOverflow` past `max_out` bytes and reject bad checksums, truncated input and invalid codes): `inflate_raw (read src) max_out (inout out) -> ResUnit`, `deflate_raw (read src) level (inout out)` (level 0 = stored, 1-3 greedy, 4-9 lazy matching), `zlib_compress`/`zlib_decompress`, `gzip_compress`/`gzip_decompress` (concatenated members are decoded in sequence).
+* **Checksums**: `adler32_buf`, `adler32_update`, `gzip_crc32_buf`, `gzip_crc32_update`.
+
+### `std/regex.kn` (zero-stdio, zero-POSIX)
+
+* **Syntax**: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^ $` (whole text), `\b \B`, `(...)` (numbered from 1), `(?:...)`, `|`, `* + ? {n} {n,} {n,m}` (m <= 1000) and lazy `*? +? ?? {n,m}?`, `\n \t \r \f \v \0 \xHH`, a leading `(?i)` (ASCII case-insensitive). Byte-oriented (one byte = one character).
+* **API**: `regex_compile_str`/`regex_compile -> (Res Regex)` (`ErrSyntax`, or `ErrOverflow` past 50,000 instructions), `regex_free`, `regex_group_count`, `regex_is_match`/`regex_is_match_str`, `regex_full_match`, `regex_find (read re) (read text) start -> (Opt StrSpan)`, `regex_captures (read re) (read text) start (inout caps) -> Bool` (`2*(groups+1)` offsets, unset = `0xFFFFFFFF`), `regex_count`, `regex_replace_all (read re) (read text) (read repl) (inout out) -> U32` (`$0`..`$9`, `$$`).
+* **Semantics**: leftmost-first like Perl/RE2; matching is O(text × program) with no backtracking. An empty match advances the search by one byte. A `*`/`+` loop whose body can match empty stops after an empty iteration, so matches have the same span as Perl, but a group inside such a loop may report an earlier iteration than a backtracking engine would.
+
+```lisp
+(import "std/regex.kn")
+
+(fn year_of (params (read text (DynBuf U8))) (ret U32)
+  (body
+    (match (regex_compile_str "(\\d{4})-(\\d{2})-(\\d{2})")
+      ((Err _) (return 0))
+      ((Ok re)
+        (let (1 caps) (dbuf_new U32 8))
+        (var year U32 0)
+        (if (regex_captures (read re) (read text) 0 (inout caps))
+          (then (assign year (sub32 (dbuf_get caps 3) (dbuf_get caps 2)))))
+        (dbuf_free caps)
+        (regex_free re)
+        (return year)))))
+```
+
+### `std/bignum.kn`, `std/rsa.kn`, `std/ecdsa.kn`
+
+* **Big numbers** (little-endian `(DynBuf U32)` limbs, fixed width): `bn_from_hex`, `bn_from_be`, `bn_to_be`, `bn_cmp`/`bn_eq`/`bn_lt`, `bn_add_in`/`bn_sub_in`, `bn_mont_new (read n) -> (Res BnMont)` (odd modulus), `bn_mod_pow_in`, `bn_mod_add_in`, `bn_mod_sub_in`, `bn_mont_inv_prime_in`, `bn_mont_free`.
+* **RSA** (verification only, 1024-8192-bit moduli): `rsa_key_from_der` (PKCS#1 `RSAPublicKey`), `rsa_key_from_be`, `rsa_verify_pkcs1v15 (read key) hid (read digest) (read sig) off len`, `rsa_verify_pss` (MGF1, salt length = hash length), `rsa_key_free`. Hash ids: `pki_sha256`, `pki_sha384`, `pki_sha512`, with `pki_hash`/`pki_hash_span`.
+* **ECDSA** (verification only): `ecdsa_verify curve (read key) koff klen (read digest) (read sig) off len` with `ec_p256`/`ec_p384`, an uncompressed SEC1 point and a DER `Ecdsa-Sig-Value`.
+* These verify public data only; none of them handles secrets, so they are not constant-time.
+
+### `std/x509.kn`
+
+* **Encodings**: `base64_encode`, `base64_decode` (strict, padding-aware), `x509_push_pem`, `der_read`/`der_expect` (`DerItem`), `x509_parse_time`, `x509_push_time`.
+* **Certificates**: `x509_parse (read b) off len -> (Res X509Cert)` (fields: validity as `U64` Unix seconds, `key_kind` `x509_key_rsa`/`x509_key_ec`/`x509_key_ed25519`, `sig_scheme` as a TLS SignatureScheme, `is_ca`, `path_len`, `key_usage`, `eku`, SAN and nameConstraints spans), `x509_subject_cn`, `x509_is_self_issued`, `x509_verify_sig`, `x509_signed_by`.
+* **Pools** (`CertPool linear`, DER copies): `certpool_new`, `certpool_add_der`, `certpool_add_pem -> U32` (count; bad blocks skipped), `certpool_count`, `certpool_cert`, `certpool_push_der`, `certpool_contains`, `certpool_free`.
+* **Validation**: `x509_verify_chain (read chain) (read roots) (read host) now -> X509Status` and `x509_verify_chain_str` (chain = leaf first, then intermediates in any order; depth-first path building, at most 16 certificates). `X509Status`: `X509Ok` 0, `X509Empty` 1, `X509BadEncoding` 2, `X509Expired` 3, `X509UnknownIssuer` 4, `X509BadSignature` 5, `X509NotCa` 6, `X509PathLen` 7, `X509KeyUsage` 8, `X509ExtKeyUsage` 9, `X509HostMismatch` 10, `X509NameConstraint` 11, `X509UnsupportedAlg` 12, `X509CriticalExt` 13, `X509TooDeep` 14 (`x509_status_id`, `x509_status_from_id`, `x509_status_is_ok`, `x509_status_str`). Host: DNS name (ASCII case-insensitive, trailing dot ignored, `*.` wildcard for one left-most label) or IPv4 literal (IP SAN); an empty host skips the name check.
+* **Builder** (tests and private PKIs): `x509_make_ed25519_cert (read subject_pk32) subject_cn (read issuer_seed32) issuer_cn flags path_len names not_before not_after (inout out)` with flags `x509_mk_ca`, `x509_mk_server_auth`, `x509_mk_client_auth`, `x509_mk_nc_permit`/`x509_mk_nc_exclude` (then `names` are dNSName subtrees) and the negative-test flags `x509_mk_wrong_ku`, `x509_mk_unknown_crit`; `names` is a comma-separated list of DNS names and IPv4 addresses.
+
+### `std/https.kn`
+
+* **Roots**: `certpool_add_pem_file`/`certpool_add_pem_file_str -> (Res U32)`, `certpool_add_system_roots -> U32` (first of `/etc/ssl/cert.pem`, `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`), `https_now -> U64`.
+* **Client**: `https_get (read url) (read roots) now (inout status) -> (Res HttpResponse)` and `https_get_str` (adds `User-Agent` and `Accept-Encoding: gzip`, 8 MiB limit), `https_request (read url) (1 req) (read roots) now max_bytes (inout status)` (adds `Host` and `Connection: close`, decodes a `gzip`/`deflate` body), `https_connect`, `https_parse_url` (`https://host[:port][/path][?query]`, no userinfo or IPv6). `status[0]` is the `x509_status_id` of the server chain (`1` before the handshake).
+* **Messages over a `TlsConn`**: `https_send_request`, `https_read_request`, `https_send_response`, `https_read_response` (Content-Length, chunked or close-delimited), `https_decode_body` (headers are not rewritten), `https_msg_state`.
+* **Server**: `https_accept (inout listener) (read seed32) (read chain) -> (Res TlsConn)`, `https_serve_once (inout listener) (read seed32) (read chain) max_bytes handler` where `handler : (Fn ((read HttpRequest) (inout HttpResponse)) Unit)` fills a response created as 200 (a request that does not parse gets 400).
+
+```lisp
+(import "std/https.kn")
+
+(fn fetch_status (params (w url Str)) (ret U32)
+  (body
+    (let (1 roots) (certpool_new))
+    (let (w _n) (certpool_add_system_roots (inout roots)))
+    (let (1 status) (dbuf_new U32 1))
+    (var code U32 0)
+    (match (https_get_str url (read roots) (https_now) (inout status))
+      ((Err _))
+      ((Ok resp) (assign code (get resp status)) (http_resp_free resp)))
+    (dbuf_free status)
+    (certpool_free roots)
+    (return code)))
 ```
 
 ### `std/time.kn`
@@ -242,5 +317,6 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 | **v1 (done)** | `result`, `str`, `map`, `json`, `io`, `fs`, `crypto` (SHA-256 / HMAC) | `DynBuf`, `File`, `io_open_{read,write,append}`, `io_read_byte`, `io_read_stdin_byte`, `io_write_buf`, `io_remove`, `io_close`, `io_print_*`, `io_flush_*`, `io_arg*` | Open-addressing hash tables, RFC 8259 parser/serializer, path and line handling, SHA-256 + HMAC-SHA-256 |
 | **v2 (done)** | `crypto` (v2) + `net` (TCP) + `http` (HTTP/1.1) | `io_random_bytes` (ISO C99 `/dev/urandom`) + linear `Socket` (`net_tcp_listen`, `net_tcp_connect`, `net_tcp_accept`, `net_is_valid`, `net_local_port`, `net_send_buf`, `net_recv_buf`, `net_close`) | HKDF-SHA-256, PBKDF2-HMAC-SHA256, ChaCha20-Poly1305 AEAD (13×10-bit in pure `U32`), TCP wrappers, HTTP/1.1 parser/serializer/client/server (`Content-Length` and `chunked`) |
 | **v3 (done)** | `time` + `pager` (4 KB CRC32 WAL) + `db` (KV + SQL) | `io_open_rw`, `io_seek`, `io_file_size`, `io_read_buf`, `io_fsync`, `io_truncate`, `time_now_unix_sec`, `time_now_mono_ms` | Clocks + calendar/ISO-8601 UTC, 4096 B pager with CRC32 + WAL + crash recovery + checkpoint, persistent KV engine and SQL engine in pure Kernite without `libsqlite3` |
-| **v4 (current — done)** | `sha512` + `aes` + `curve25519` + `net` (UDP/timeout) + `dns` + `tls` | `net_udp_bind`, `net_udp_send_to`, `net_udp_recv_from`, `net_set_recv_timeout` (on linear `Socket` + `<sys/time.h>`) | Emulated `U64`, SHA-512/384 & HMAC, AES-128/256 + GCM, X25519 + Ed25519, UDP/timeout, RFC 1035 DNS resolver with compression, TLS 1.3 handshake and record layer (`0x1301` and `0x1303`) |
-| **v5 (next)** | Full X.509 PKI + `https` + compression / regex | None (reuses `Socket`, `File`, `time` and v2/v4 cryptography) | Full X.509/ASN.1 chain validation and `std/time` dates, HTTPS client/server on top of `std/tls` + `std/http`, DEFLATE/zlib or DFA regex in pure Kernite |
+| **v4 (done)** | `sha512` + `aes` + `curve25519` + `net` (UDP/timeout) + `dns` + `tls` | `net_udp_bind`, `net_udp_send_to`, `net_udp_recv_from`, `net_set_recv_timeout` (on linear `Socket` + `<sys/time.h>`) | Emulated `U64`, SHA-512/384 & HMAC, AES-128/256 + GCM, X25519 + Ed25519, UDP/timeout, RFC 1035 DNS resolver with compression, TLS 1.3 handshake and record layer (`0x1301` and `0x1303`) |
+| **v5 (current — done)** | `deflate` + `regex` + `bignum` + `rsa` + `ecdsa` + `x509` + `https` | None (reuses `Socket`, `File`, `time` and v2/v4 cryptography) | DEFLATE/zlib/gzip both ways, Pike-VM regex, RSA PKCS#1/PSS and ECDSA P-256/P-384 verification, X.509 chain validation against PEM/system roots, verified TLS 1.3 client and chain-sending server, HTTPS client and server |
+| **v6 (ideas)** | TLS 1.2, revocation, more curves | None | Revocation (CRL/OCSP stapling), P-521 and Ed448, RSA/ECDSA server keys and client certificates, TLS `KeyUpdate`/session resumption, HTTP keep-alive |

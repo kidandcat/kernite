@@ -1,0 +1,476 @@
+; Native unit tests for std/bignum.kn, std/rsa.kn, std/ecdsa.kn and
+; std/x509.kn (base64/PEM, DER certificates, chain validation).
+; The RSA/ECDSA vectors and the RSA-root/ECDSA-leaf pair were produced with
+; Python's `cryptography` package; the Ed25519 chains are built here with
+; x509_make_ed25519_cert (also accepted by `openssl verify`).
+; Run: kernc test tests/unit/pki_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/x509.kn")
+
+; ---- Helpers ------------------------------------------------------------------
+
+(fn seed (params (w x U8)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 32))
+    (var i U32 0)
+    (while (lt32 i 32)
+      (dbuf_push b (add8 x (cast U8 i)))
+      (assign i (add32 i 1)))
+    (return b)))
+
+(fn sha256_of (params (w s Str)) (ret (DynBuf U8))
+  (body
+    (let (1 m) (buf_from_str s))
+    (let (1 d) (dbuf_new U8 32))
+    (pki_hash_span (pki_sha256) (read m) 0 (dbuf_len m) (inout d))
+    (dbuf_free m)
+    (return d)))
+
+(fn sha384_of (params (w s Str)) (ret (DynBuf U8))
+  (body
+    (let (1 m) (buf_from_str s))
+    (let (1 d) (dbuf_new U8 48))
+    (pki_hash_span (pki_sha384) (read m) 0 (dbuf_len m) (inout d))
+    (dbuf_free m)
+    (return d)))
+
+(fn t_2026 (params) (ret U64) (body (let (w t U64) 1767225600) (return t)))
+(fn t_2050 (params) (ret U64) (body (let (w t U64) 2524608000) (return t)))
+(fn t_2027 (params) (ret U64) (body (let (w t U64) 1800000000) (return t)))
+(fn t_2060 (params) (ret U64) (body (let (w t U64) 2840000000) (return t)))
+
+; Root (seed 1) -> intermediate (seed 50) -> leaf (seed 99), valid 2026..2050.
+; roots gets the root, chain gets leaf then intermediate.
+(fn mk_chain (params (w root_flags U32) (w root_pl U32) (w root_names Str) (w inter_flags U32) (w leaf_flags U32) (w leaf_names Str) (inout roots CertPool) (inout chain CertPool)) (ret Bool)
+  (body
+    (let (1 rs) (seed 1))
+    (let (1 is) (seed 50))
+    (let (1 ls) (seed 99))
+    (let (1 rpk) (dbuf_new U8 32))
+    (let (1 ipk) (dbuf_new U8 32))
+    (let (1 lpk) (dbuf_new U8 32))
+    (let (w a) (ed25519_public_key (read rs) (inout rpk)))
+    (let (w b) (ed25519_public_key (read is) (inout ipk)))
+    (let (w c) (ed25519_public_key (read ls) (inout lpk)))
+    (let (1 root) (dbuf_new U8 512))
+    (let (1 inter) (dbuf_new U8 512))
+    (let (1 leaf) (dbuf_new U8 512))
+    (let (w d) (x509_make_ed25519_cert (read rpk) "Kernite Root" (read rs) "Kernite Root" root_flags root_pl root_names (t_2026) (t_2050) (inout root)))
+    (let (w e) (x509_make_ed25519_cert (read ipk) "Kernite Inter" (read rs) "Kernite Root" inter_flags 0xFFFFFFFF "" (t_2026) (t_2050) (inout inter)))
+    (let (w f) (x509_make_ed25519_cert (read lpk) "localhost" (read is) "Kernite Inter" leaf_flags 0 leaf_names (t_2026) (t_2050) (inout leaf)))
+    (let (w g) (certpool_add_der (inout roots) (read root) 0 (dbuf_len root)))
+    (let (w h) (certpool_add_der (inout chain) (read leaf) 0 (dbuf_len leaf)))
+    (let (w i) (certpool_add_der (inout chain) (read inter) 0 (dbuf_len inter)))
+    (dbuf_free root)
+    (dbuf_free inter)
+    (dbuf_free leaf)
+    (dbuf_free rs)
+    (dbuf_free is)
+    (dbuf_free ls)
+    (dbuf_free rpk)
+    (dbuf_free ipk)
+    (dbuf_free lpk)
+    (let (w ok1) (andb (andb (res_unit_is_ok a) (res_unit_is_ok b)) (andb (res_unit_is_ok c) (res_unit_is_ok d))))
+    (let (w ok2) (andb (andb (res_unit_is_ok e) (res_unit_is_ok f)) (andb (res_unit_is_ok g) (res_unit_is_ok h))))
+    (return (andb (andb ok1 ok2) (res_unit_is_ok i)))))
+
+; Builds a chain with the given flags and returns the x509_status_id of
+; validating it for host at `now` (99 if the build failed).
+(fn chain_status (params (w root_flags U32) (w root_pl U32) (w root_names Str) (w inter_flags U32) (w leaf_flags U32) (w leaf_names Str) (w host Str) (w now U64)) (ret U32)
+  (body
+    (let (1 roots) (certpool_new))
+    (let (1 chain) (certpool_new))
+    (var id U32 99)
+    (if (mk_chain root_flags root_pl root_names inter_flags leaf_flags leaf_names (inout roots) (inout chain))
+      (then (assign id (x509_status_id (x509_verify_chain_str (read chain) (read roots) host now)))))
+    (certpool_free roots)
+    (certpool_free chain)
+    (return id)))
+
+(fn std_status (params (w host Str) (w now U64)) (ret U32)
+  (body (return (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "localhost,127.0.0.1" host now))))
+
+; ---- Vectors (Python cryptography) ---------------------------------------------
+
+; msg = "Kernite PKI test vector"
+
+(fn vec_p256_key (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 66))
+    (buf_push_hex_rsa (inout b) "0494ba1f947aa11bc7d827dc4a9c7558bb17dd0240a30b71e88b708acf882fb50ad6f1610249303305206ae993b205c2966b39515a41c2d5ba44bbb456aa197a69")
+    (return b)))
+
+(fn vec_p256_sig (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 72))
+    (buf_push_hex_rsa (inout b) "304502206d242f5ee32a8ae4f0b00183babe8567a134339e363f34a991f299acf363946f022100db37589f043af766d304148f307393eb23e96eaa49e897084e78cf76488ebd79")
+    (return b)))
+
+(fn vec_p384_key (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 98))
+    (buf_push_hex_rsa (inout b) "047203b2484a40d0315d90851f80169c7043eada6b1b61df964ff34a623f9ba7885f9368a385fdf6ef36244f60152a82ecce2d01985260ae5ace4f5ba9c33a120bc96e4bc93701f4e2bad1ad7e384f2ebd8156b41587481cf5d8f9a3a73bf03773")
+    (return b)))
+
+(fn vec_p384_sig (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 104))
+    (buf_push_hex_rsa (inout b) "3065023100c3a46871b9b33a69c0732c1443889c28cb79755cf8bbd2431e16b3307f4a471450c507f63a52c469ceb40e018e00d64102302611e8cf94cdd397017b861b99be1fe317e684f16a6d9e908daa9ea23ccf0b95def831a7077c58e587332b09c4e7b626")
+    (return b)))
+
+(fn vec_rsa_key (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 271))
+    (buf_push_hex_rsa (inout b) "3082010a0282010100c37c933c40294b4b9a8068ac0df0eb7af72e109b33f252060bd936a5b78efb97982ba4950af536b2750a517e7a33050e750f485874a9c3f6edeeb0f301b2eb0a698ddb2c7b5ff92e699ab87f9a8aa3656f8852239aa1850b07222e746002bb2c1caf37f779814bbc24ba4343712b530c833caa556f4996a86130214615dbcf59b06052471951e8bccfaf5883b45962acd9880b94bd881612db22533f9b74a1fb84cb9a70d87f53e8ccc0116482ab9d614ad0a571bb5ecf0befd0f6468ec98504842675b5bb0657436ad95ad8f00378d3a3566d3dcd70d1722e8ca499de7ec1399dfe9e43a657d77ecb70ba2f5a8e6b4e4e70fbaefce1a070fec426f9864a9d2b0203010001")
+    (return b)))
+
+(fn vec_rsa_pkcs1 (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 257))
+    (buf_push_hex_rsa (inout b) "9e26f958474aa3ad2aae123bdaa1ec2a09d2520839785d1ac8f97276f845b9ea01bdb3154fe039b4b6020948bef8f1d4417bcf23650c7d8bb244252ba8d63696739cea100f082aa23c9624844efe4b62df2f97311febedc0ebcea26d950a297d53a67661decd2585a72c1dad7f618eac967bd8349d9e71ddd4936cc48fa161398456f080b222c24cbc46b070f0ee3acecbb627c5ece35a5796cf0ad3cc23a8f88bed1d786c9dc4c63bc618677afa48b48a0c32128147724d49eebc56593ad567026d4636bd4ac3e2a641195bd4f40a07600849cf5df52a7c7762be29448fc31296c93ebd70f752fab738f7c0b4af6578827bb32f6a3190b8c9576fb6ec37580b")
+    (return b)))
+
+(fn vec_rsa_pss (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 257))
+    (buf_push_hex_rsa (inout b) "97c60cdca5924112c2b3fefd2944e8c4f04b68ae286dc7037701775fb68454a90306d00407db1aa74eef3c4e30e46a2859ae3a9bb054424c9ad31b8616bb4004c7eb7354e690669bd4573215f1ccfe5da271b8faa2bd9986c6b219e172d848ec50f75d910c3ec28a84060835b35090c9bbcd4809ac0a17b3f012adebdd0ef9e42dfdacab1e2523ad7e8aa246d1d211c7f3abde3b4e7a9a13058be9b6469df8992abc942d2f8225b10a533b7946f8aa17822cc720d25dacba2eb3b635a2dcf75e7ebe659e622ff6489ded10ca83d096deea9992716f9f81bf77a29b0b85740f50f218f7c073c497bf770eca70e98dd5eb6a6b4c21154078034d84060f90d88600")
+    (return b)))
+
+; 1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef ^ 65537 mod d3c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f
+
+(fn vec_bn_n (params) (ret Str) (body (return "d3c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f")))
+
+(fn vec_bn_a (params) (ret Str) (body (return "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef")))
+
+(fn vec_bn_r (params) (ret Str) (body (return "509c36779405664b338d7eb9d759773f09b167125d099efac8afd618c69a9a21")))
+
+; python cryptography: RSA-2048 root (SHA-256) -> ECDSA P-256 leaf "pki.example", 2026..2036
+
+(fn vec_rsa_root (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 740))
+    (buf_push_hex_rsa (inout b) "308202df308201c7a003020102020203e9300d06092a864886f70d01010b05003020311e301c06035504030c154b65726e69746520546573742052534120526f6f74301e170d3236303130313030303030305a170d3336303130313030303030305a3020311e301c06035504030c154b65726e69746520546573742052534120526f6f7430820122300d06092a864886f70d01010105000382010f003082010a0282010100c31415ee3e3fdb5e498a304a00e9e3de11d3f8dde6c346c6c0867b046ee16870320118a392af720a7e0b8561dcf0d91ed7bcd6a5ff1d2db340c44478979427025e758852e8359f5f16f78e16356207e56b45a36fc2999488d8ec35082a02fee6d5bbe3106d269ce2b9138acafd5f9dc040e446f9e36566fae7a034bdd29c1be843c0b6149c46cda97cf717288d95ac5278f1bac08fe9b3e2daa59d752b8a99bf2f7a916f4e0fdfc515348a26c0b2c9be890a84e45ba7a5a969e859d830bac9718b6a15e52c72061f1a0619802635ed0f121c2834361f22eb6d0e5ca646c732dde036b9e70f7cca6c6f4561d32a9b048766fd1183da975e39944d09fc4afa6a370203010001a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300d06092a864886f70d01010b0500038201010098440da78b340e1a6016a5e73157bf3a25")
+    (buf_push_hex_rsa (inout b) "ae06ee351dfb22cf5619a73b66b53dafa77b11cf59da3e721bc3c59d1ecba3ccea5af5eaa53165c110113afb51c7d3c147c42804e8f8f0839f00b6638b456d321e277daadbb1b1156e4d4f7f36fdc843821a17b17720fedcb387f6e333962f3d0ac012b3c8ffacfdb0254f08d706d2a70e73c82147ca4be9c222fe1bce85d6b8a22d71b18fb9aae8fe2a1d9dd76f71f5a038d7583b79f6ea3777f08cb9ad96b2fb664e91a918a1ddf1101c1b3aeba6226deffb524514ffe4cb23160e859707c4b905c96321e6fffaf9074bedab22595aee56bf38a6b4fdbb8d59af9be2647e7cad4b9f793a5c49229007d221f66725")
+    (return b)))
+
+(fn vec_ec_leaf (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 538))
+    (buf_push_hex_rsa (inout b) "308202153081fea003020102020203ea300d06092a864886f70d01010b05003020311e301c06035504030c154b65726e69746520546573742052534120526f6f74301e170d3236303130313030303030305a170d3336303130313030303030305a30163114301206035504030c0b706b692e6578616d706c653059301306072a8648ce3d020106082a8648ce3d030107034200045d6e291059c4c4fdbdd54c285d84bfb2bb4ae049034b2786c0c2764b411445ce7280c3cfe19bbb09a2465344e3cfcdc9f11f20445d0ac44dc81f1e7f5ad3fd5ea32f302d30160603551d11040f300d820b706b692e6578616d706c6530130603551d25040c300a06082b06010505070301300d06092a864886f70d01010b050003820101002ae6ec1d83435709c18de5b88d86617533ffb52103b08e7970314b8391cca78bed3cf08a129c4b907b033b534dcfdffa3d18c9d9a2ae3413772ef859f267db17ebc51bdd200f2523585eb80425cf88e46ad3a179a8f226841286305bc60e4a4bc4c7702db325aafba541cb3cf834ba751b0b9b8cadeddf2834511072dcd397dc89780513e650f832d7ac03d9dbf05a4007ffa0b52c842f5512e07a00d0187d0ecd51b2b9ea0692fdc4df9bfebfa0afb752a4042e7d756416d70c32467511c8ecfba1c37c82f942360f968b239c999de353c8266491b42c811691fe")
+    (buf_push_hex_rsa (inout b) "db5e638d320944437fd0d70d62f00615ea251e279c50123f304c1d4d4680594a16ab3c9aa4")
+    (return b)))
+
+; ---- Big numbers, RSA, ECDSA ---------------------------------------------------
+
+(fn test_bignum_modpow (params) (ret Bool)
+  (body
+    (let (1 n) (bn_from_hex (vec_bn_n) 8))
+    (let (1 a) (bn_from_hex (vec_bn_a) 8))
+    (let (1 e) (bn_from_hex "010001" 8))
+    (let (1 want) (bn_from_hex (vec_bn_r) 8))
+    (var ok Bool false)
+    (match (bn_mont_new (read n))
+      ((Err _))
+      ((Ok m)
+        (bn_mod_pow_in (read m) (inout a) (read e))
+        (assign ok (bn_eq (read a) (read want)))
+        (bn_mont_free m)))
+    (dbuf_free n)
+    (dbuf_free a)
+    (dbuf_free e)
+    (dbuf_free want)
+    (return ok)))
+
+(fn test_ecdsa_p256 (params) (ret Bool)
+  (body
+    (let (1 k) (vec_p256_key))
+    (let (1 s) (vec_p256_sig))
+    (let (1 d) (sha256_of "Kernite PKI test vector"))
+    (let (w good) (ecdsa_verify (ec_p256) (read k) 0 (dbuf_len k) (read d) (read s) 0 (dbuf_len s)))
+    (dbuf_set d 0 (xor8 (dbuf_get d 0) 1))
+    (let (w bad) (ecdsa_verify (ec_p256) (read k) 0 (dbuf_len k) (read d) (read s) 0 (dbuf_len s)))
+    (dbuf_free k)
+    (dbuf_free s)
+    (dbuf_free d)
+    (return (andb good (notb bad)))))
+
+(fn test_ecdsa_p384 (params) (ret Bool)
+  (body
+    (let (1 k) (vec_p384_key))
+    (let (1 s) (vec_p384_sig))
+    (let (1 d) (sha384_of "Kernite PKI test vector"))
+    (let (w good) (ecdsa_verify (ec_p384) (read k) 0 (dbuf_len k) (read d) (read s) 0 (dbuf_len s)))
+    (let (w wrong_curve) (ecdsa_verify (ec_p256) (read k) 0 (dbuf_len k) (read d) (read s) 0 (dbuf_len s)))
+    (let (w last) (sub32 (dbuf_len s) 1))
+    (dbuf_set s last (xor8 (dbuf_get s last) 0x80))
+    (let (w bad) (ecdsa_verify (ec_p384) (read k) 0 (dbuf_len k) (read d) (read s) 0 (dbuf_len s)))
+    (dbuf_free k)
+    (dbuf_free s)
+    (dbuf_free d)
+    (return (andb good (notb (orb bad wrong_curve))))))
+
+(fn test_rsa_pkcs1_and_pss (params) (ret Bool)
+  (body
+    (let (1 kd) (vec_rsa_key))
+    (let (1 s1) (vec_rsa_pkcs1))
+    (let (1 s2) (vec_rsa_pss))
+    (let (1 d) (sha256_of "Kernite PKI test vector"))
+    (var ok Bool false)
+    (match (rsa_key_from_der (read kd) 0 (dbuf_len kd))
+      ((Err _))
+      ((Ok key)
+        (let (w a) (rsa_verify_pkcs1v15 (read key) (pki_sha256) (read d) (read s1) 0 (dbuf_len s1)))
+        (let (w b) (rsa_verify_pss (read key) (pki_sha256) (read d) (read s2) 0 (dbuf_len s2)))
+        (let (w c) (rsa_verify_pkcs1v15 (read key) (pki_sha256) (read d) (read s2) 0 (dbuf_len s2)))
+        (let (w x) (rsa_verify_pss (read key) (pki_sha256) (read d) (read s1) 0 (dbuf_len s1)))
+        (dbuf_set d 5 (xor8 (dbuf_get d 5) 4))
+        (let (w y) (rsa_verify_pss (read key) (pki_sha256) (read d) (read s2) 0 (dbuf_len s2)))
+        (assign ok (andb (andb a b) (notb (orb (orb c x) y))))
+        (rsa_key_free key)))
+    (dbuf_free kd)
+    (dbuf_free s1)
+    (dbuf_free s2)
+    (dbuf_free d)
+    (return ok)))
+
+; ---- Base64, PEM, DER -----------------------------------------------------------
+
+(fn test_base64_roundtrip (params) (ret Bool)
+  (body
+    (let (1 src) (buf_from_str "Kernite!?"))
+    (let (1 enc) (dbuf_new U8 16))
+    (base64_encode (read src) (inout enc))
+    (let (w e1) (buf_eq_str (read enc) "S2Vybml0ZSE/"))
+    (let (1 dec) (dbuf_new U8 16))
+    (let (w d1) (base64_decode (read enc) (inout dec)))
+    (let (w e2) (buf_eq_str (read dec) "Kernite!?"))
+    (let (1 bad) (buf_from_str "S2Vy*ml0"))
+    (dbuf_clear dec)
+    (let (w d2) (base64_decode (read bad) (inout dec)))
+    (let (1 pad) (buf_from_str "SGk="))
+    (dbuf_clear dec)
+    (let (w d3) (base64_decode (read pad) (inout dec)))
+    (let (w e3) (buf_eq_str (read dec) "Hi"))
+    (dbuf_free src)
+    (dbuf_free enc)
+    (dbuf_free dec)
+    (dbuf_free bad)
+    (dbuf_free pad)
+    (return (andb (andb (andb e1 d1) (andb e2 (notb d2))) (andb d3 e3)))))
+
+(fn test_pem_roundtrip (params) (ret Bool)
+  (body
+    (let (1 roots) (certpool_new))
+    (let (1 chain) (certpool_new))
+    (let (w built) (mk_chain (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "localhost" (inout roots) (inout chain)))
+    (let (1 der) (dbuf_new U8 512))
+    (certpool_push_der (read chain) 0 (inout der))
+    (certpool_push_der (read chain) 1 (inout der))
+    (let (1 pem) (dbuf_new U8 2048))
+    (let (1 one) (dbuf_new U8 512))
+    (certpool_push_der (read chain) 0 (inout one))
+    (x509_push_pem (read one) (inout pem))
+    (dbuf_clear one)
+    (certpool_push_der (read chain) 1 (inout one))
+    (x509_push_pem (read one) (inout pem))
+    (buf_push_str (inout pem) "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n")
+    (let (1 p2) (certpool_new))
+    (let (w n) (certpool_add_pem (inout p2) (read pem)))
+    (let (1 der2) (dbuf_new U8 512))
+    (certpool_push_der (read p2) 0 (inout der2))
+    (certpool_push_der (read p2) 1 (inout der2))
+    (let (w same) (crypto_ct_eq (read der) (read der2)))
+    (let (w has) (certpool_contains (read p2) (read one) 0 (dbuf_len one)))
+    (dbuf_free der)
+    (dbuf_free der2)
+    (dbuf_free pem)
+    (dbuf_free one)
+    (certpool_free p2)
+    (certpool_free roots)
+    (certpool_free chain)
+    (return (andb (andb built (eq32 n 2)) (andb same has)))))
+
+(fn test_cert_fields (params) (ret Bool)
+  (body
+    (let (1 roots) (certpool_new))
+    (let (1 chain) (certpool_new))
+    (let (w built) (mk_chain (x509_mk_ca) 3 "" (x509_mk_ca) (x509_mk_server_auth) "localhost" (inout roots) (inout chain)))
+    (var ok Bool false)
+    (match (certpool_cert (read chain) 0)
+      ((Err _))
+      ((Ok leaf)
+        (match (certpool_cert (read roots) 0)
+          ((Err _))
+          ((Ok root)
+            (let (1 cn) (dbuf_new U8 16))
+            (let (w hcn) (x509_subject_cn (read (field chain der)) leaf (inout cn)))
+            (let (w f1) (andb (andb hcn (buf_eq_str (read cn) "localhost")) (eq32 (get leaf version) 3)))
+            (let (w f2) (andb (notb (get leaf is_ca)) (eq32 (get leaf key_kind) (x509_key_ed25519))))
+            (let (w f3) (andb (get root is_ca) (eq32 (get root path_len) 3)))
+            (let (w f4) (andb (x509_is_self_issued (read (field roots der)) root) (eq32 (get leaf sig_scheme) 0x0807)))
+            (let (w f5) (andb (eq64 (get leaf not_before) (t_2026)) (eq64 (get leaf not_after) (t_2050))))
+            (assign ok (andb (andb f1 f2) (andb (andb f3 f4) f5)))
+            (dbuf_free cn)))))
+    (let (1 junk) (buf_from_str "0123456789"))
+    (let (w bad_ok) (res_unit_is_ok (certpool_add_der (inout roots) (read junk) 0 10)))
+    (dbuf_free junk)
+    (certpool_free roots)
+    (certpool_free chain)
+    (return (andb (andb built ok) (notb bad_ok)))))
+
+(fn test_der_time (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U8 32))
+    (x509_push_time (t_2027) (inout b))
+    (x509_push_time (t_2060) (inout b))
+    (var ok Bool false)
+    (match (der_read (read b) 0 (dbuf_len b))
+      ((Err _))
+      ((Ok it1)
+        (match (der_read (read b) (get it1 next) (dbuf_len b))
+          ((Err _))
+          ((Ok it2)
+            (match (x509_parse_time (read b) it1)
+              ((Err _))
+              ((Ok v1)
+                (match (x509_parse_time (read b) it2)
+                  ((Err _))
+                  ((Ok v2)
+                    (assign ok
+                      (andb (andb (eq8 (get it1 tag) 0x17) (eq8 (get it2 tag) 0x18)) (andb (eq64 v1 (t_2027)) (eq64 v2 (t_2060)))))))))))))
+    (dbuf_free b)
+    (return ok)))
+
+; ---- Chain validation ------------------------------------------------------------
+
+(fn test_chain_ok_dns_and_ip (params) (ret Bool)
+  (body
+    (let (w a) (std_status "localhost" (t_2027)))
+    (let (w b) (std_status "LOCALHOST." (t_2027)))
+    (let (w c) (std_status "127.0.0.1" (t_2027)))
+    (let (w d) (std_status "" (t_2027)))
+    (return (andb (andb (eq32 a 0) (eq32 b 0)) (andb (eq32 c 0) (eq32 d 0))))))
+
+(fn test_chain_wrong_host (params) (ret Bool)
+  (body
+    (let (w a) (std_status "example.com" (t_2027)))
+    (let (w b) (std_status "127.0.0.2" (t_2027)))
+    (let (w c) (std_status "sub.localhost" (t_2027)))
+    (return (andb (andb (eq32 a 10) (eq32 b 10)) (eq32 c 10)))))
+
+(fn test_chain_wildcard (params) (ret Bool)
+  (body
+    (let (w a) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "*.example.com" "www.example.com" (t_2027)))
+    (let (w b) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "*.example.com" "a.b.example.com" (t_2027)))
+    (let (w c) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "*.example.com" "example.com" (t_2027)))
+    (return (andb (andb (eq32 a 0) (eq32 b 10)) (eq32 c 10)))))
+
+(fn test_chain_expired_and_not_yet_valid (params) (ret Bool)
+  (body
+    (let (w a) (std_status "localhost" (t_2060)))
+    (let (w early U64) 1700000000)
+    (let (w b) (std_status "localhost" early))
+    (return (andb (eq32 a 3) (eq32 b 3)))))
+
+(fn test_chain_unknown_issuer_and_empty (params) (ret Bool)
+  (body
+    (let (1 roots) (certpool_new))
+    (let (1 chain) (certpool_new))
+    (let (w built) (mk_chain (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "localhost" (inout roots) (inout chain)))
+    (let (1 none) (certpool_new))
+    (let (w a) (x509_status_id (x509_verify_chain_str (read chain) (read none) "localhost" (t_2027))))
+    (let (w b) (x509_status_id (x509_verify_chain_str (read none) (read roots) "localhost" (t_2027))))
+    (let (1 leaf_only) (certpool_new))
+    (let (1 d) (dbuf_new U8 512))
+    (certpool_push_der (read chain) 0 (inout d))
+    (let (w _r) (certpool_add_der (inout leaf_only) (read d) 0 (dbuf_len d)))
+    (let (w c) (x509_status_id (x509_verify_chain_str (read leaf_only) (read roots) "localhost" (t_2027))))
+    (dbuf_free d)
+    (certpool_free leaf_only)
+    (certpool_free none)
+    (certpool_free roots)
+    (certpool_free chain)
+    (return (andb (andb built (eq32 a 4)) (andb (eq32 b 1) (eq32 c 4))))))
+
+(fn test_chain_bad_signature (params) (ret Bool)
+  (body
+    (let (1 roots) (certpool_new))
+    (let (1 chain) (certpool_new))
+    (let (w built) (mk_chain (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_server_auth) "localhost" (inout roots) (inout chain)))
+    (let (1 d) (dbuf_new U8 512))
+    (certpool_push_der (read chain) 0 (inout d))
+    (let (w last) (sub32 (dbuf_len d) 1))
+    (dbuf_set d last (xor8 (dbuf_get d last) 1))
+    (let (1 bad) (certpool_new))
+    (let (w _a) (certpool_add_der (inout bad) (read d) 0 (dbuf_len d)))
+    (dbuf_clear d)
+    (certpool_push_der (read chain) 1 (inout d))
+    (let (w _b) (certpool_add_der (inout bad) (read d) 0 (dbuf_len d)))
+    (let (w s) (x509_status_id (x509_verify_chain_str (read bad) (read roots) "localhost" (t_2027))))
+    (dbuf_free d)
+    (certpool_free bad)
+    (certpool_free roots)
+    (certpool_free chain)
+    (return (andb built (eq32 s 5)))))
+
+(fn test_chain_not_ca_and_path_len (params) (ret Bool)
+  (body
+    (let (w a) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_server_auth) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (let (w b) (chain_status (x509_mk_ca) 0 "" (x509_mk_ca) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (let (w c) (chain_status (x509_mk_ca) 1 "" (x509_mk_ca) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (return (andb (andb (eq32 a 6) (eq32 b 7)) (eq32 c 0)))))
+
+(fn test_chain_key_usage_and_eku (params) (ret Bool)
+  (body
+    (let (w a) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (or32 (x509_mk_server_auth) (x509_mk_wrong_ku)) "localhost" "localhost" (t_2027)))
+    (let (w b) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (x509_mk_client_auth) "localhost" "localhost" (t_2027)))
+    (let (w c) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (or32 (x509_mk_ca) (x509_mk_wrong_ku)) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (return (andb (andb (eq32 a 8) (eq32 b 9)) (eq32 c 8)))))
+
+(fn test_chain_unknown_critical (params) (ret Bool)
+  (body
+    (let (w a) (chain_status (x509_mk_ca) 0xFFFFFFFF "" (x509_mk_ca) (or32 (x509_mk_server_auth) (x509_mk_unknown_crit)) "localhost" "localhost" (t_2027)))
+    (return (eq32 a 13))))
+
+(fn test_chain_name_constraints (params) (ret Bool)
+  (body
+    (let (w permit) (or32 (x509_mk_ca) (x509_mk_nc_permit)))
+    (let (w exclude) (or32 (x509_mk_ca) (x509_mk_nc_exclude)))
+    (let (w a) (chain_status permit 0xFFFFFFFF "localhost,example.com" (x509_mk_ca) (x509_mk_server_auth) "localhost,www.example.com" "localhost" (t_2027)))
+    (let (w b) (chain_status permit 0xFFFFFFFF "example.com" (x509_mk_ca) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (let (w c) (chain_status exclude 0xFFFFFFFF "localhost" (x509_mk_ca) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (let (w d) (chain_status exclude 0xFFFFFFFF "evil.com" (x509_mk_ca) (x509_mk_server_auth) "localhost" "localhost" (t_2027)))
+    (return (andb (andb (eq32 a 0) (eq32 b 11)) (andb (eq32 c 11) (eq32 d 0))))))
+
+(fn test_rsa_root_ecdsa_leaf (params) (ret Bool)
+  (body
+    (let (1 r) (vec_rsa_root))
+    (let (1 l) (vec_ec_leaf))
+    (let (1 roots) (certpool_new))
+    (let (1 chain) (certpool_new))
+    (let (w ra) (certpool_add_der (inout roots) (read r) 0 (dbuf_len r)))
+    (let (w la) (certpool_add_der (inout chain) (read l) 0 (dbuf_len l)))
+    (let (w a) (x509_status_id (x509_verify_chain_str (read chain) (read roots) "pki.example" (t_2027))))
+    (let (w b) (x509_status_id (x509_verify_chain_str (read chain) (read roots) "localhost" (t_2027))))
+    (let (w c) (x509_status_id (x509_verify_chain_str (read chain) (read roots) "pki.example" (t_2060))))
+    (var kinds Bool false)
+    (match (certpool_cert (read chain) 0)
+      ((Err _))
+      ((Ok leaf)
+        (assign kinds (andb (andb (eq32 (get leaf key_kind) (x509_key_ec)) (eq32 (get leaf key_curve) (ec_p256))) (eq32 (get leaf sig_scheme) 0x0401)))))
+    (dbuf_free r)
+    (dbuf_free l)
+    (certpool_free roots)
+    (certpool_free chain)
+    (let (w adds) (andb (res_unit_is_ok ra) (res_unit_is_ok la)))
+    (return (andb (andb adds kinds) (andb (eq32 a 0) (andb (eq32 b 10) (eq32 c 3)))))))
+
+(fn test_status_strings (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    (var i U32 0)
+    (while (lt32 i 15)
+      (if (ne32 (x509_status_id (x509_status_from_id i)) i) (then (assign ok false)))
+      (assign i (add32 i 1)))
+    (let (w s0) (x509_status_is_ok (x509_status_from_id 0)))
+    (let (w s3) (x509_status_is_ok (x509_status_from_id 3)))
+    (return (andb (andb ok s0) (andb (notb s3) (gt32 (str_len (x509_status_str X509HostMismatch)) 0))))))

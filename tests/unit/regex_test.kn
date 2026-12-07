@@ -1,0 +1,176 @@
+; Native unit tests for std/regex.kn (Pike VM, leftmost-first, linear time).
+; Run: kernc test tests/unit/regex_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/regex.kn")
+
+(fn matches (params (w pat Str) (w text Str)) (ret Bool)
+  (body
+    (match (regex_compile_str pat)
+      ((Ok re)
+        (let (w ok) (regex_is_match_str (read re) text))
+        (regex_free re)
+        (return ok))
+      ((Err _) (return false)))))
+
+(fn full (params (w pat Str) (w text Str)) (ret Bool)
+  (body
+    (match (regex_compile_str pat)
+      ((Ok re)
+        (let (1 t) (buf_from_str text))
+        (let (w ok) (regex_full_match (read re) (read t)))
+        (dbuf_free t)
+        (regex_free re)
+        (return ok))
+      ((Err _) (return false)))))
+
+(fn rejects (params (w pat Str) (w want ErrCode)) (ret Bool)
+  (body
+    (match (regex_compile_str pat)
+      ((Ok re)
+        (regex_free re)
+        (return false))
+      ((Err e) (return (err_code_eq e want))))))
+
+; Capture registers of the first match, rendered as "s,e s,e ..." (- if unset).
+(fn caps_eq (params (w pat Str) (w text Str) (w want Str)) (ret Bool)
+  (body
+    (match (regex_compile_str pat)
+      ((Ok re)
+        (let (1 t) (buf_from_str text))
+        (let (1 caps) (dbuf_new U32 8))
+        (let (1 out) (dbuf_new U8 32))
+        (if (regex_captures (read re) (read t) 0 (inout caps))
+          (then
+            (var i U32 0)
+            (while (lt32 i (dbuf_len caps))
+              (if (gt32 i 0) (then (if (eq32 (and32 i 1) 0) (then (dbuf_push out 32)) (else (dbuf_push out 44)))))
+              (let (w v) (dbuf_get caps i))
+              (if (eq32 v 0xFFFFFFFF) (then (dbuf_push out 45)) (else (buf_push_u32 (inout out) v)))
+              (assign i (add32 i 1))))
+          (else (buf_push_str (inout out) "none")))
+        (let (w ok) (buf_eq_str (read out) want))
+        (dbuf_free t)
+        (dbuf_free caps)
+        (dbuf_free out)
+        (regex_free re)
+        (return ok))
+      ((Err _) (return false)))))
+
+(fn replaced (params (w pat Str) (w text Str) (w repl Str) (w want Str)) (ret Bool)
+  (body
+    (match (regex_compile_str pat)
+      ((Ok re)
+        (let (1 t) (buf_from_str text))
+        (let (1 r) (buf_from_str repl))
+        (let (1 out) (dbuf_new U8 32))
+        (let (w _n) (regex_replace_all (read re) (read t) (read r) (inout out)))
+        (let (w ok) (buf_eq_str (read out) want))
+        (dbuf_free t)
+        (dbuf_free r)
+        (dbuf_free out)
+        (regex_free re)
+        (return ok))
+      ((Err _) (return false)))))
+
+(fn test_literals_and_classes (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (andb (matches "b.d" "abcde") (notb (matches "b.d" "ab\nde")))
+        (andb
+          (andb (full "[a-c]+[^0-9]x" "abcax") (notb (full "[a-c]+[^0-9]x" "abc5x")))
+          (andb (full "\\d{3}-\\w+\\s\\S" "123-ab_9 !") (full "[\\d_]+" "1_2")))))))
+
+(fn test_anchors_and_boundaries (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (andb (matches "^ab" "abc") (notb (matches "^bc" "abc")))
+        (andb
+          (andb (matches "c$" "abc") (notb (matches "b$" "abc")))
+          (andb (matches "\\bcat\\b" "a cat!") (notb (matches "\\bcat\\b" "concat"))))))))
+
+(fn test_alternation_leftmost_first (params) (ret Bool)
+  (body
+    (return (andb (caps_eq "a|ab" "ab" "0,1") (caps_eq "(a|ab)(c|bcd)(d*)" "abcd" "0,4 0,1 1,4 4,4")))))
+
+(fn test_greedy_and_lazy (params) (ret Bool)
+  (body
+    (return (andb (caps_eq "<(.+)>" "<a><b>" "0,6 1,5") (caps_eq "<(.+?)>" "<a><b>" "0,3 1,2")))))
+
+(fn test_counted_repetition (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (andb (full "a{2,3}" "aaa") (notb (full "a{2,3}" "aaaa")))
+        (andb (andb (full "a{2}" "aa") (full "a{2,}" "aaaaa")) (full "x{,2}" "x{,2}"))))))
+
+(fn test_groups (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (caps_eq "(\\w+)@(\\w+)\\.com" "mail bob@example.com" "5,20 5,8 9,16")
+        (andb (caps_eq "(?:ab)+(c)?" "ababx" "0,4 -,-") (caps_eq "(a)|(b)" "b" "0,1 -,- 0,1"))))))
+
+(fn test_case_insensitive (params) (ret Bool)
+  (body
+    (return (andb (full "(?i)hello [a-c]+" "HeLLo AbC") (notb (full "hello" "HELLO"))))))
+
+(fn test_escapes (params) (ret Bool)
+  (body
+    (return (andb (full "\\x41\\.\\t\\\\" "A.\t\\") (full "a\\+\\(\\)" "a+()")))))
+
+(fn test_replace (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (replaced "(\\w+)@(\\w+)" "x bob@host y" "$2 at $1 ($$)" "x host at bob ($) y")
+        (replaced "a*" "baab" "-" "-b--b-")))))
+
+(fn test_count_and_find (params) (ret Bool)
+  (body
+    (match (regex_compile_str "\\d+")
+      ((Ok re)
+        (let (1 t) (buf_from_str "a1 22 333"))
+        (let (w n) (regex_count (read re) (read t)))
+        (var ok Bool (eq32 n 3))
+        (match (regex_find (read re) (read t) 2)
+          ((Some sp) (assign ok (andb ok (andb (eq32 (get sp off) 3) (eq32 (get sp len) 2)))))
+          ((None) (assign ok false)))
+        (let (w gc) (regex_group_count (read re)))
+        (dbuf_free t)
+        (regex_free re)
+        (return (andb ok (eq32 gc 0))))
+      ((Err _) (return false)))))
+
+(fn test_syntax_errors (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (andb (andb (rejects "(ab" ErrSyntax) (rejects "ab)" ErrSyntax)) (andb (rejects "*a" ErrSyntax) (rejects "[b-a]" ErrSyntax)))
+        (andb (andb (rejects "a{3,2}" ErrSyntax) (rejects "\\q" ErrSyntax)) (andb (rejects "[abc" ErrSyntax) (rejects "a{1001}" ErrSyntax)))))))
+
+(fn test_program_size_limit (params) (ret Bool)
+  (body (return (rejects "((a{1000}){1000})" ErrOverflow))))
+
+; Exponential for a backtracking engine; linear here.
+(fn test_no_catastrophic_backtracking (params) (ret Bool)
+  (body
+    (match (regex_compile_str "(x+x+)+y")
+      ((Ok re)
+        (let (1 t) (dbuf_new U8 4096))
+        (while (lt32 (dbuf_len t) 4000) (dbuf_push t 120))
+        (let (w m) (regex_is_match (read re) (read t)))
+        (dbuf_free t)
+        (regex_free re)
+        (return (notb m)))
+      ((Err _) (return false)))))
+
+; A loop whose body can match empty stops after an empty iteration, so
+; these terminate with the same span as a backtracking engine. (The group
+; may report an earlier iteration than Perl/Python; see std/README.md.)
+(fn test_nullable_loop (params) (ret Bool)
+  (body
+    (return
+      (andb
+        (andb (full "(a*)*b" "aab") (full "(a|b?)*c" "abc"))
+        (andb (caps_eq "(a|b?)+" "ab" "0,2 1,2") (caps_eq "(?:a*)*" "x" "0,0"))))))

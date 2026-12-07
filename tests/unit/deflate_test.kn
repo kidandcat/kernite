@@ -1,0 +1,190 @@
+; Native unit tests for std/deflate.kn (DEFLATE, zlib, gzip, Adler-32, CRC-32).
+; The vectors were produced by Python's zlib/gzip (CPython 3, zlib 1.3).
+; Run: kernc test tests/unit/deflate_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/deflate.kn")
+
+(fn hex_buf (params (w s Str)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 64))
+    (var i U32 0)
+    (while (lt32 (add32 i 1) (str_len s))
+      (var hi U8 0)
+      (var lo U8 0)
+      (match (byte_hex_val (str_get s i)) ((Some v) (assign hi v)) ((None)))
+      (match (byte_hex_val (str_get s (add32 i 1))) ((Some v) (assign lo v)) ((None)))
+      (dbuf_push b (or8 (shl8 hi 4) lo))
+      (assign i (add32 i 2)))
+    (return b)))
+
+; 216 bytes: three copies of one 72-byte line.
+(fn sample (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 256))
+    (var i U32 0)
+    (while (lt32 i 3)
+      (buf_push_str (inout b) "Kernite deflate test vector: hello hello hello hello world world world!\n")
+      (assign i (add32 i 1)))
+    (return b)))
+
+; Pseudo-random bytes mixed with runs, so every block type gets used.
+(fn mixed (params (w n U32)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 n))
+    (var x U32 12345)
+    (while (lt32 (dbuf_len b) n)
+      (assign x (add32 (mul32 x 1103515245) 12345))
+      (let (w r) (shr32 x 16))
+      (if (lt32 (and32 r 7) 3)
+        (then
+          (var k U32 0)
+          (while (andb (lt32 k (and32 r 63)) (lt32 (dbuf_len b) n))
+            (dbuf_push b (cast U8 (and32 r 0xFF)))
+            (assign k (add32 k 1))))
+        (else (dbuf_push b (cast U8 (and32 (shr32 r 3) 0xFF))))))
+    (return b)))
+
+(fn zlib_roundtrip (params (read src (DynBuf U8)) (w level U32)) (ret Bool)
+  (body
+    (let (1 z) (dbuf_new U8 64))
+    (zlib_compress (read src) level (inout z))
+    (let (1 back) (dbuf_new U8 64))
+    (let (w r) (zlib_decompress (read z) 10000000 (inout back)))
+    (let (w ok) (andb (res_unit_is_ok r) (buf_eq (read back) (read src))))
+    (dbuf_free z)
+    (dbuf_free back)
+    (return ok)))
+
+(fn test_checksums (params) (ret Bool)
+  (body
+    (let (1 s) (sample))
+    (let (w ok) (andb (eq32 (adler32_buf (read s)) 3281604406) (eq32 (gzip_crc32_buf (read s)) 3276835446)))
+    (dbuf_free s)
+    (return ok)))
+
+(fn test_zlib_python_vector (params) (ret Bool)
+  (body
+    (let (1 z) (hex_buf "78daf34e2dcacb2c495548494dcb4904d225a9c5250a65a9c925f945560a19a93939f958c8f2fca29c14645291cb7b90990300c3994f36"))
+    (let (1 out) (dbuf_new U8 64))
+    (let (1 s) (sample))
+    (let (w r) (zlib_decompress (read z) 1000 (inout out)))
+    (let (w ok) (andb (res_unit_is_ok r) (buf_eq (read out) (read s))))
+    (dbuf_free z)
+    (dbuf_free out)
+    (dbuf_free s)
+    (return ok)))
+
+(fn test_raw_fixed_python_vector (params) (ret Bool)
+  (body
+    (let (1 z) (hex_buf "f34e2dcacb2c495548494dcb4904d225a9c5250a65a9c925f945560a19a93939f958c8f2fca29c14645291cb7b90990300"))
+    (let (1 out) (dbuf_new U8 64))
+    (let (1 s) (sample))
+    (var ok Bool false)
+    (match (inflate_raw (read z) 0 1000 (inout out))
+      ((Ok end) (assign ok (andb (eq32 end (dbuf_len z)) (buf_eq (read out) (read s)))))
+      ((Err _)))
+    (dbuf_free z)
+    (dbuf_free out)
+    (dbuf_free s)
+    (return ok)))
+
+(fn test_gzip_python_vector (params) (ret Bool)
+  (body
+    (let (1 z) (hex_buf "1f8b0800000000000213f34e2dcacb2c495548494dcb4904d225a9c5250a65a9c925f945560a19a93939f958c8f2fca29c14645291cb7b90990300768a50c3d8000000"))
+    (let (1 out) (dbuf_new U8 64))
+    (let (1 s) (sample))
+    (let (w r) (gzip_decompress (read z) 1000 (inout out)))
+    (let (w ok) (andb (res_unit_is_ok r) (buf_eq (read out) (read s))))
+    (dbuf_free z)
+    (dbuf_free out)
+    (dbuf_free s)
+    (return ok)))
+
+(fn test_roundtrip_all_levels (params) (ret Bool)
+  (body
+    (let (1 m) (mixed 70000))
+    (var ok Bool true)
+    (var lv U32 0)
+    (while (le32 lv 9)
+      (if (notb (zlib_roundtrip (read m) lv)) (then (assign ok false)))
+      (assign lv (add32 lv 3)))
+    (dbuf_free m)
+    (return ok)))
+
+(fn test_roundtrip_empty_and_tiny (params) (ret Bool)
+  (body
+    (let (1 e) (dbuf_new U8 1))
+    (let (1 t) (dbuf_new U8 1))
+    (dbuf_push t 65)
+    (let (w ok) (andb (zlib_roundtrip (read e) 6) (zlib_roundtrip (read t) 9)))
+    (dbuf_free e)
+    (dbuf_free t)
+    (return ok)))
+
+(fn test_compresses_repetitive (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U8 4096))
+    (while (lt32 (dbuf_len b) 100000) (buf_push_str (inout b) "abcabcabd"))
+    (let (1 z) (dbuf_new U8 64))
+    (zlib_compress (read b) 6 (inout z))
+    (let (w ok) (lt32 (dbuf_len z) 1000))
+    (dbuf_free b)
+    (dbuf_free z)
+    (return ok)))
+
+(fn test_gzip_roundtrip_multi_member (params) (ret Bool)
+  (body
+    (let (1 s) (sample))
+    (let (1 g) (dbuf_new U8 64))
+    (gzip_compress (read s) 6 (inout g))
+    (gzip_compress (read s) 1 (inout g))
+    (let (1 out) (dbuf_new U8 64))
+    (let (w r) (gzip_decompress (read g) 1000 (inout out)))
+    (let (w ok) (andb (res_unit_is_ok r) (eq32 (dbuf_len out) 432)))
+    (dbuf_free s)
+    (dbuf_free g)
+    (dbuf_free out)
+    (return ok)))
+
+(fn test_bad_adler_rejected (params) (ret Bool)
+  (body
+    (let (1 z) (hex_buf "78daf34e2dcacb2c495548494dcb4904d225a9c5250a65a9c925f945560a19a93939f958c8f2fca29c14645291cb7b90990300c3994f37"))
+    (let (1 out) (dbuf_new U8 64))
+    (let (w r) (zlib_decompress (read z) 1000 (inout out)))
+    (dbuf_free z)
+    (dbuf_free out)
+    (if (res_unit_is_ok r) (then (return false)))
+    (return (err_code_eq (res_unit_err r) ErrInvalid))))
+
+(fn test_truncated_rejected (params) (ret Bool)
+  (body
+    (let (1 z) (hex_buf "78daf34e2dcacb2c495548494dcb4904d225a9c5250a"))
+    (let (1 out) (dbuf_new U8 64))
+    (let (w r) (zlib_decompress (read z) 1000 (inout out)))
+    (dbuf_free z)
+    (dbuf_free out)
+    (return (notb (res_unit_is_ok r)))))
+
+(fn test_output_limit (params) (ret Bool)
+  (body
+    (let (1 z) (hex_buf "78daf34e2dcacb2c495548494dcb4904d225a9c5250a65a9c925f945560a19a93939f958c8f2fca29c14645291cb7b90990300c3994f36"))
+    (let (1 out) (dbuf_new U8 64))
+    (let (w r) (zlib_decompress (read z) 100 (inout out)))
+    (dbuf_free z)
+    (let (w small) (le32 (dbuf_len out) 100))
+    (dbuf_free out)
+    (if (res_unit_is_ok r) (then (return false)))
+    (return (andb small (err_code_eq (res_unit_err r) ErrFull)))))
+
+(fn test_invalid_block_type (params) (ret Bool)
+  (body
+    ; BFINAL=1, BTYPE=11 (reserved).
+    (let (1 z) (dbuf_new U8 4))
+    (dbuf_push z 7)
+    (let (1 out) (dbuf_new U8 4))
+    (var ok Bool false)
+    (match (inflate_raw (read z) 0 1000 (inout out))
+      ((Ok _))
+      ((Err e) (assign ok (err_code_eq e ErrSyntax))))
+    (dbuf_free z)
+    (dbuf_free out)
+    (return ok)))

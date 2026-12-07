@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=55
+TOTAL=60
 
 check_no_runtime() {
     local cfile="$1"
@@ -1574,7 +1574,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 17 modules)
+# 27. std_all_combined_and_diamond_import (all 24 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1596,6 +1596,13 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "std/curve25519.kn")
 (import "$REL_TO_ROOT/std/dns.kn")
 (import "std/tls.kn")
+(import "$REL_TO_ROOT/std/deflate.kn")
+(import "std/regex.kn")
+(import "$REL_TO_ROOT/std/bignum.kn")
+(import "std/rsa.kn")
+(import "$REL_TO_ROOT/std/ecdsa.kn")
+(import "std/x509.kn")
+(import "$REL_TO_ROOT/std/https.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1800,7 +1807,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (17 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (24 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -4165,7 +4172,9 @@ run_bin "$SG/agent_tour"
 rc=$?
 set -e
 if [ "$rc" -ne 42 ]; then echo "FAIL: agent_tour returned $rc, expected 42" >&2; exit 1; fi
-echo "  [43/$TOTAL] ok: agent_tooling (kernc sig/doc with modes, prefix filter, doc comments; AGENTS.md example -> exit 42)"
+# A struct field called body is part of the signature (only a fn's (body ...) is dropped).
+"$KERNC" sig "$ROOT/std/http.kn" HttpResponse | grep -Fq "(headers HttpHeaders) (body (DynBuf U8)))" || { echo "FAIL: kernc sig drops a struct field named body" >&2; exit 1; }
+echo "  [43/$TOTAL] ok: agent_tooling (kernc sig/doc with modes, prefix filter, doc comments, struct field named body; AGENTS.md example -> exit 42)"
 
 # 44. auto_anf: nested calls are bound to temporaries left to right, in let,
 #     return, var, assign, set!, call statements and if/while/match heads.
@@ -4851,5 +4860,169 @@ assert_fails lg_ind_runtime "$LG_IND
 "$KERNC" explain E0504 | grep -Fq "logic rule (universe level, positivity, Prop elimination)" || { echo "FAIL: kernc explain E0504" >&2; exit 1; }
 "$KERNC" sig "$ROOT/examples/logic.kn" And | grep -Fq "(inductive And (params (0 A Prop) (0 B Prop)) (ret Prop) (conj (l A) (r B)))" || { echo "FAIL: kernc sig lists inductives" >&2; exit 1; }
 echo "  [55/$TOTAL] ok: logic (universes Prop : Type : (Type 1), proof irrelevance, user inductives with positivity and Prop elimination checks, implicit arguments)"
+
+# 56-59. Stdlib v5 unit suites (kernc test runners, strict conversion warnings).
+unit_suite() {
+    local num="$1" name="$2" want="$3" desc="$4"
+    "$KERNC" test "$ROOT/tests/unit/${name}.kn" -o "$OUT_DIR/ut_${name}.c"
+    compile_c "$OUT_DIR/ut_${name}.c" "$OUT_DIR/ut_${name}" "-Wextra -Wconversion -Wsign-conversion"
+    set +e
+    local out
+    out="$(run_bin "$OUT_DIR/ut_${name}")"
+    local rc=$?
+    set -e
+    if [ "$rc" -ne 0 ] || ! echo "$out" | grep -Fxq "$want"; then
+        echo "FAIL: tests/unit/${name}.kn (rc=$rc):" >&2
+        echo "$out" >&2
+        exit 1
+    fi
+    echo "  [$num/$TOTAL] ok: $desc"
+}
+unit_suite 56 deflate_test "12 passed, 0 failed" "std_deflate (Python zlib/gzip vectors, roundtrip at every level, multi-member gzip, bad checksum/truncated/bad block rejected, output limit)"
+unit_suite 57 regex_test "14 passed, 0 failed" "std_regex (Pike VM, no backtracking: classes, anchors, \\b, leftmost-first alternation, greedy/lazy and counted repetition, captures, (?i), replace, syntax errors)"
+unit_suite 58 pki_test "20 passed, 0 failed" "std_pki (bignum, RSA PKCS#1/PSS, ECDSA P-256/P-384, base64/PEM/DER, X.509 chain validation and every rejection status)"
+unit_suite 59 https_test "9 passed, 0 failed" "std_https (URL parsing, framing, gzip/deflate bodies, loopback HTTPS with chain validation, wrong host/unknown root rejected)"
+
+# 60. std_https_serve: two processes. The server (https_serve_once with a fn
+# handler) writes its port and root PEM; the client runs https_get against
+# https://127.0.0.1:PORT/ with that root (IP SAN, gzip body).
+cat << 'EOF' > "$OUT_DIR/https_srv.kn"
+(import "std/https.kn")
+
+(fn seed (params (w x U8)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 32))
+    (var i U32 0)
+    (while (lt32 i 32)
+      (dbuf_push b (add8 x (cast U8 i)))
+      (assign i (add32 i 1)))
+    (return b)))
+
+(fn hello (params (read req HttpRequest) (inout resp HttpResponse)) (ret Unit)
+  (body
+    (let (1 text) (buf_from_str "hello "))
+    (buf_push_buf (inout text) (read (field req target)))
+    (let (1 gz) (dbuf_new U8 64))
+    (gzip_compress (read text) 6 (inout gz))
+    (http_resp_add_header (inout resp) "Content-Type" "text/plain")
+    (http_resp_add_header (inout resp) "Content-Encoding" "gzip")
+    (http_resp_set_body_buf (inout resp) (read gz))
+    (dbuf_free gz)
+    (dbuf_free text)))
+
+(fn file_in (params (read dir (DynBuf U8)) (w name Str)) (ret (DynBuf U8))
+  (body
+    (let (1 p) (buf_clone (read dir)))
+    (buf_push_str (inout p) name)
+    (return p)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 dir) (dbuf_new U8 64))
+    (if (notb (io_argv 1 dir)) (then (dbuf_free dir) (return 2)))
+    (let (w nb U64) 1767225600)
+    (let (w na U64) 2524608000)
+    (let (1 rs) (seed 1))
+    (let (1 ls) (seed 99))
+    (let (1 rpk) (dbuf_new U8 32))
+    (let (1 lpk) (dbuf_new U8 32))
+    (let (w _a) (ed25519_public_key (read rs) (inout rpk)))
+    (let (w _b) (ed25519_public_key (read ls) (inout lpk)))
+    (let (1 root) (dbuf_new U8 512))
+    (let (1 leaf) (dbuf_new U8 512))
+    (let (w _c) (x509_make_ed25519_cert (read rpk) "Serve Root" (read rs) "Serve Root" (x509_mk_ca) 0xFFFFFFFF "" nb na (inout root)))
+    (let (w _d) (x509_make_ed25519_cert (read lpk) "localhost" (read rs) "Serve Root" (x509_mk_server_auth) 0 "localhost,127.0.0.1" nb na (inout leaf)))
+    (let (1 chain) (certpool_new))
+    (let (w _e) (certpool_add_der (inout chain) (read leaf) 0 (dbuf_len leaf)))
+    (let (1 pem) (dbuf_new U8 1024))
+    (x509_push_pem (read root) (inout pem))
+    (dbuf_free root)
+    (dbuf_free leaf)
+    (dbuf_free rs)
+    (dbuf_free rpk)
+    (dbuf_free lpk)
+    (var rc U32 3)
+    (match (tcp_listen_loopback 0)
+      ((Err _))
+      ((Ok listener)
+        (let (1 l) listener)
+        (let (1 port_s) (dbuf_new U8 8))
+        (buf_push_u32 (inout port_s) (tcp_local_port (read l)))
+        (let (1 pem_path) (file_in (read dir) "/https_root.pem"))
+        (let (1 port_path) (file_in (read dir) "/https_port"))
+        (let (w _f) (fs_write_file_all_buf (read pem_path) (read pem)))
+        (let (w _g) (fs_write_file_all_buf (read port_path) (read port_s)))
+        (dbuf_free pem_path)
+        (dbuf_free port_path)
+        (dbuf_free port_s)
+        (let (w r) (https_serve_once (inout l) (read ls) (read chain) 65536 hello))
+        (if (res_unit_is_ok r) (then (assign rc 0)) (else (assign rc 4)))
+        (tcp_close l)))
+    (dbuf_free pem)
+    (dbuf_free ls)
+    (dbuf_free dir)
+    (certpool_free chain)
+    (return rc)))
+EOF
+cat << 'EOF' > "$OUT_DIR/https_cli.kn"
+(import "std/https.kn")
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 dir) (dbuf_new U8 64))
+    (if (notb (io_argv 1 dir)) (then (dbuf_free dir) (return 2)))
+    (let (1 port_path) (buf_clone (read dir)))
+    (buf_push_str (inout port_path) "/https_port")
+    (let (1 pem_path) (buf_clone (read dir)))
+    (buf_push_str (inout pem_path) "/https_root.pem")
+    (dbuf_free dir)
+    (var port U32 0)
+    (match (fs_read_file_buf (read port_path))
+      ((Err _))
+      ((Ok pb) (assign port (res_u32_unwrap_or (buf_parse_u32 (read pb)) 0)) (dbuf_free pb)))
+    (dbuf_free port_path)
+    (let (1 roots) (certpool_new))
+    (let (w n) (res_u32_unwrap_or (certpool_add_pem_file (inout roots) (read pem_path)) 0))
+    (dbuf_free pem_path)
+    (let (1 url) (buf_from_str "https://127.0.0.1:"))
+    (buf_push_u32 (inout url) port)
+    (buf_push_str (inout url) "/hello?x=1#frag")
+    (let (1 status) (dbuf_new U32 1))
+    (var rc U32 5)
+    (match (https_get (read url) (read roots) (https_now) (inout status))
+      ((Err _))
+      ((Ok resp)
+        (let (w s200) (eq32 (get resp status) 200))
+        (let (w body_ok) (buf_eq_str (read (field resp body)) "hello /hello?x=1"))
+        (io_print_stdout (read (field resp body)))
+        (http_resp_free resp)
+        (if (andb (andb s200 body_ok) (andb (eq32 n 1) (eq32 (dbuf_get status 0) 0))) (then (assign rc 42)) (else (assign rc 6)))))
+    (dbuf_free url)
+    (dbuf_free status)
+    (certpool_free roots)
+    (return rc)))
+EOF
+"$KERNC" build "$OUT_DIR/https_srv.kn" -o "$OUT_DIR/https_srv.c"
+"$KERNC" build "$OUT_DIR/https_cli.kn" -o "$OUT_DIR/https_cli.c"
+compile_c "$OUT_DIR/https_srv.c" "$OUT_DIR/https_srv"
+compile_c "$OUT_DIR/https_cli.c" "$OUT_DIR/https_cli"
+rm -f "$OUT_DIR/https_port" "$OUT_DIR/https_root.pem"
+run_bin "$OUT_DIR/https_srv" "$OUT_DIR" &
+hs_pid=$!
+for _i in $(seq 1 200); do
+    [ -s "$OUT_DIR/https_port" ] && break
+    sleep 0.05
+done
+set +e
+hc_out="$(run_bin "$OUT_DIR/https_cli" "$OUT_DIR")"
+hc_rc=$?
+wait "$hs_pid"
+hs_rc=$?
+set -e
+if [ "$hc_rc" -ne 42 ] || [ "$hs_rc" -ne 0 ] || [ "$hc_out" != "hello /hello?x=1" ]; then
+    echo "FAIL: std_https_serve (client rc=$hc_rc, server rc=$hs_rc, out='$hc_out')" >&2
+    exit 1
+fi
+echo "  [60/$TOTAL] ok: std_https_serve (server process: https_serve_once + Fn handler; client process: https_get with a PEM root to https://127.0.0.1:PORT, IP SAN, gzip body decoded)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

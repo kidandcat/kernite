@@ -1,0 +1,1193 @@
+; std/deflate.kn - RFC 1951 DEFLATE (inflate and deflate), RFC 1950 zlib and
+; RFC 1952 gzip, with Adler-32 and CRC-32 checksums.
+; Zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, strict C99 without UB.
+;
+; The decoder follows the canonical-Huffman "count + symbol" scheme of
+; zlib's puff.c, checks every length and distance against the input and the
+; output produced so far, and stops at an explicit output limit (max_out), so
+; a hostile stream can neither read out of bounds nor expand without bound.
+; The encoder is LZ77 over a 32 KiB window with hash chains (lazy matching
+; from level 4), and emits each block as stored, fixed or dynamic Huffman,
+; whichever is smallest.
+
+(import "result.kn")
+(import "str.kn")
+
+; ---- Checksums --------------------------------------------------------------
+
+; Adler-32 (RFC 1950) of b[off .. off+len), continuing from `adler`
+; (start with 1).
+(fn adler32_update (params (w adler U32) (read b (DynBuf U8)) (w off U32) (w len U32)) (ret U32)
+  (body
+    (var a U32 (and32 adler 0xFFFF))
+    (var s U32 (shr32 adler 16))
+    (var i U32 off)
+    (let (w end) (add32 off len))
+    (while (lt32 i end)
+      ; 5552 bytes is the largest run that cannot overflow 32 bits.
+      (var k U32 0)
+      (while (andb (lt32 i end) (lt32 k 5552))
+        (assign a (add32 a (cast U32 (dbuf_get b i))))
+        (assign s (add32 s a))
+        (assign i (add32 i 1))
+        (assign k (add32 k 1)))
+      (assign a (mod32 a 65521))
+      (assign s (mod32 s 65521)))
+    (return (or32 (shl32 s 16) a))))
+
+(fn adler32_buf (params (read b (DynBuf U8))) (ret U32)
+  (body (return (adler32_update 1 (read b) 0 (dbuf_len b)))))
+
+; CRC-32 (IEEE 802.3, reflected, polynomial 0xEDB88320) of b[off .. off+len),
+; continuing from `crc` (start with 0).
+(fn gzip_crc32_update (params (w crc U32) (read b (DynBuf U8)) (w off U32) (w len U32)) (ret U32)
+  (body
+    (let (1 table) (dbuf_new U32 256))
+    (var n U32 0)
+    (while (lt32 n 256)
+      (var c U32 n)
+      (var k U32 0)
+      (while (lt32 k 8)
+        (if (eq32 (and32 c 1) 1)
+          (then (assign c (xor32 0xEDB88320 (shr32 c 1))))
+          (else (assign c (shr32 c 1))))
+        (assign k (add32 k 1)))
+      (dbuf_push table c)
+      (assign n (add32 n 1)))
+    (var r U32 (xor32 crc 0xFFFFFFFF))
+    (var i U32 off)
+    (let (w end) (add32 off len))
+    (while (lt32 i end)
+      (let (w idx) (and32 (xor32 r (cast U32 (dbuf_get b i))) 0xFF))
+      (assign r (xor32 (dbuf_get table idx) (shr32 r 8)))
+      (assign i (add32 i 1)))
+    (dbuf_free table)
+    (return (xor32 r 0xFFFFFFFF))))
+
+(fn gzip_crc32_buf (params (read b (DynBuf U8))) (ret U32)
+  (body (return (gzip_crc32_update 0 (read b) 0 (dbuf_len b)))))
+
+; ---- Shared tables (RFC 1951 3.2.5) -----------------------------------------
+
+; Length code 257+i, i in 0..28: base length and number of extra bits.
+(fn deflate_len_extra (params (w i U32)) (ret U32)
+  (body
+    (if (lt32 i 8) (then (return 0)))
+    (if (eq32 i 28) (then (return 0)))
+    (return (sub32 (div32 i 4) 1))))
+
+(fn deflate_len_base (params (w i U32)) (ret U32)
+  (body
+    (if (lt32 i 8) (then (return (add32 i 3))))
+    (if (eq32 i 28) (then (return 258)))
+    (let (w e) (sub32 (div32 i 4) 1))
+    (return (add32 (shl32 (add32 4 (mod32 i 4)) e) 3))))
+
+; Distance code d in 0..29: base distance and number of extra bits.
+(fn deflate_dist_extra (params (w d U32)) (ret U32)
+  (body
+    (if (lt32 d 4) (then (return 0)))
+    (return (sub32 (div32 d 2) 1))))
+
+(fn deflate_dist_base (params (w d U32)) (ret U32)
+  (body
+    (if (lt32 d 4) (then (return (add32 d 1))))
+    (let (w e) (sub32 (div32 d 2) 1))
+    (return (add32 (shl32 (add32 2 (mod32 d 2)) e) 1))))
+
+; Order in which code length code lengths are stored.
+(fn deflate_cl_order (params (w i U32)) (ret U32)
+  (body
+    (if (eq32 i 0) (then (return 16)))
+    (if (eq32 i 1) (then (return 17)))
+    (if (eq32 i 2) (then (return 18)))
+    (if (eq32 i 3) (then (return 0)))
+    ; 8 7 9 6 10 5 11 4 12 3 13 2 14 1 15
+    (let (w j) (sub32 i 4))
+    (if (eq32 (mod32 j 2) 0)
+      (then (return (add32 8 (div32 j 2))))
+      (else (return (sub32 7 (div32 j 2)))))))
+
+; Fixed Huffman code lengths: literal/length symbols 0..287, distances 0..29.
+(fn deflate_fixed_lens (params (inout llens (DynBuf U32)) (inout dlens (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear llens)
+    (dbuf_clear dlens)
+    (var i U32 0)
+    (while (lt32 i 288)
+      (if (lt32 i 144)
+        (then (dbuf_push llens 8))
+        (else
+          (if (lt32 i 256)
+            (then (dbuf_push llens 9))
+            (else
+              (if (lt32 i 280) (then (dbuf_push llens 7)) (else (dbuf_push llens 8)))))))
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i 30)
+      (dbuf_push dlens 5)
+      (assign i (add32 i 1)))))
+
+; ---- Inflate ------------------------------------------------------------------
+
+; Bit reader over the input plus the two decoding tables (code counts per
+; length and symbols in canonical order) of the current block.
+(struct Inflater linear
+  (pos U32) (bitbuf U32) (bitcnt U32) (bad Bool)
+  (lcount (DynBuf U32)) (lsym (DynBuf U32))
+  (dcount (DynBuf U32)) (dsym (DynBuf U32)))
+
+(fn inf_new (params (w pos U32)) (ret Inflater)
+  (body
+    (return (Inflater pos 0 0 false (dbuf_new U32 16) (dbuf_new U32 288) (dbuf_new U32 16) (dbuf_new U32 32)))))
+
+(fn inf_free (params (1 st Inflater)) (ret Unit)
+  (body
+    (unpack st (pos bb bc bad lc ls dc ds))
+    (dbuf_free lc)
+    (dbuf_free ls)
+    (dbuf_free dc)
+    (dbuf_free ds)))
+
+; Next `need` (0..16) bits, least significant first. Past the end of the
+; input it sets `bad` and returns 0.
+(fn inf_bits (params (inout st Inflater) (read src (DynBuf U8)) (w need U32)) (ret U32)
+  (body
+    (var buf U32 (get st bitbuf))
+    (var cnt U32 (get st bitcnt))
+    (while (lt32 cnt need)
+      (let (w p) (get st pos))
+      (if (ge32 p (dbuf_len src))
+        (then
+          (set! st bad true)
+          (return 0)))
+      (assign buf (or32 buf (shl32 (cast U32 (dbuf_get src p)) cnt)))
+      (set! st pos (add32 p 1))
+      (assign cnt (add32 cnt 8)))
+    (set! st bitbuf (shr32 buf need))
+    (set! st bitcnt (sub32 cnt need))
+    (return (and32 buf (sub32 (shl32 1 need) 1)))))
+
+; Builds a decoding table from code lengths lens[off .. off+n) (each 0..15).
+; Returns 0 for a complete code (or no codes at all), 1 for an incomplete
+; code and 2 for an over-subscribed one.
+(fn inf_construct (params (inout count (DynBuf U32)) (inout sy (DynBuf U32)) (read lens (DynBuf U32)) (w off U32) (w n U32)) (ret U32)
+  (body
+    (dbuf_clear count)
+    (var i U32 0)
+    (while (lt32 i 16)
+      (dbuf_push count 0)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i n)
+      (let (w l) (dbuf_get lens (add32 off i)))
+      (dbuf_set count l (add32 (dbuf_get count l) 1))
+      (assign i (add32 i 1)))
+    (dbuf_clear sy)
+    (if (eq32 (dbuf_get count 0) n) (then (return 0)))
+    (var left U32 1)
+    (var len U32 1)
+    (while (le32 len 15)
+      (assign left (shl32 left 1))
+      (let (w c) (dbuf_get count len))
+      (if (lt32 left c) (then (return 2)))
+      (assign left (sub32 left c))
+      (assign len (add32 len 1)))
+    (let (1 offs) (dbuf_new U32 16))
+    (dbuf_push offs 0)
+    (dbuf_push offs 0)
+    (assign len 1)
+    (while (lt32 len 15)
+      (dbuf_push offs (add32 (dbuf_get offs len) (dbuf_get count len)))
+      (assign len (add32 len 1)))
+    (assign i 0)
+    (while (lt32 i n)
+      (dbuf_push sy 0)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i n)
+      (let (w l) (dbuf_get lens (add32 off i)))
+      (if (ne32 l 0)
+        (then
+          (let (w o) (dbuf_get offs l))
+          (dbuf_set sy o i)
+          (dbuf_set offs l (add32 o 1))))
+      (assign i (add32 i 1)))
+    (dbuf_free offs)
+    (if (gt32 left 0) (then (return 1)))
+    (return 0)))
+
+(fn inf_table_count (params (read st Inflater) (w dist Bool) (w len U32)) (ret U32)
+  (body
+    (if dist
+      (then (return (dbuf_get (field st dcount) len)))
+      (else (return (dbuf_get (field st lcount) len))))))
+
+(fn inf_table_sym (params (read st Inflater) (w dist Bool) (w i U32)) (ret U32)
+  (body
+    (if dist
+      (then (return (dbuf_get (field st dsym) i)))
+      (else (return (dbuf_get (field st lsym) i))))))
+
+; Decodes one symbol with the literal/length table (dist = false) or the
+; distance table. 0xFFFFFFFF for a bit pattern that is not a code.
+(fn inf_decode (params (inout st Inflater) (read src (DynBuf U8)) (w dist Bool)) (ret U32)
+  (body
+    (var code U32 0)
+    (var first U32 0)
+    (var index U32 0)
+    (var len U32 1)
+    (while (le32 len 15)
+      (let (w b) (inf_bits (inout st) (read src) 1))
+      (if (get st bad) (then (return 0xFFFFFFFF)))
+      (assign code (or32 code b))
+      (let (w count) (inf_table_count (read st) dist len))
+      ; code >= first always holds for a canonical code.
+      (if (lt32 (sub32 code first) count)
+        (then (return (inf_table_sym (read st) dist (add32 index (sub32 code first))))))
+      (assign index (add32 index count))
+      (assign first (shl32 (add32 first count) 1))
+      (assign code (shl32 code 1))
+      (assign len (add32 len 1)))
+    (return 0xFFFFFFFF)))
+
+; Status codes of the block decoders: 0 ok, 1 truncated input, 2 invalid
+; data, 3 output limit reached.
+(fn inf_status_err (params (w s U32)) (ret ErrCode)
+  (body
+    (if (eq32 s 1) (then (return ErrEof)))
+    (if (eq32 s 3) (then (return ErrFull)))
+    (return ErrSyntax)))
+
+(fn inf_stored (params (inout st Inflater) (read src (DynBuf U8)) (w limit U32) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (set! st bitbuf 0)
+    (set! st bitcnt 0)
+    (let (w p) (get st pos))
+    (let (w n) (dbuf_len src))
+    (if (lt32 (sub32 n p) 4) (then (return 1)))
+    (let (w len) (or32 (cast U32 (dbuf_get src p)) (shl32 (cast U32 (dbuf_get src (add32 p 1))) 8)))
+    (let (w nlen) (or32 (cast U32 (dbuf_get src (add32 p 2))) (shl32 (cast U32 (dbuf_get src (add32 p 3))) 8)))
+    (if (ne32 len (xor32 nlen 0xFFFF)) (then (return 2)))
+    (let (w q) (add32 p 4))
+    (if (gt32 len (sub32 n q)) (then (return 1)))
+    (if (gt32 len (sub32 limit (dbuf_len out))) (then (return 3)))
+    (var i U32 0)
+    (while (lt32 i len)
+      (dbuf_push out (dbuf_get src (add32 q i)))
+      (assign i (add32 i 1)))
+    (set! st pos (add32 q len))
+    (return 0)))
+
+; Copies `len` bytes starting `from` (possibly overlapping the bytes being
+; written, which is how runs are encoded).
+(fn inf_copy (params (inout out (DynBuf U8)) (w from U32) (w len U32)) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i len)
+      (dbuf_push out (dbuf_get out (add32 from i)))
+      (assign i (add32 i 1)))))
+
+; Decodes literal/length and distance codes until end of block. `base` is
+; where this stream's output starts in `out` (distances may not reach
+; before it).
+(fn inf_codes (params (inout st Inflater) (read src (DynBuf U8)) (w base U32) (w limit U32) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (while true
+      (let (w sy) (inf_decode (inout st) (read src) false))
+      (if (get st bad) (then (return 1)))
+      (if (eq32 sy 0xFFFFFFFF) (then (return 2)))
+      (if (lt32 sy 256)
+        (then
+          (if (ge32 (dbuf_len out) limit) (then (return 3)))
+          (dbuf_push out (cast U8 sy))
+          (continue)))
+      (if (eq32 sy 256) (then (return 0)))
+      (let (w li) (sub32 sy 257))
+      (if (ge32 li 29) (then (return 2)))
+      (let (w le) (inf_bits (inout st) (read src) (deflate_len_extra li)))
+      (let (w len) (add32 (deflate_len_base li) le))
+      (let (w ds) (inf_decode (inout st) (read src) true))
+      (if (get st bad) (then (return 1)))
+      (if (ge32 ds 30) (then (return 2)))
+      (let (w de) (inf_bits (inout st) (read src) (deflate_dist_extra ds)))
+      (if (get st bad) (then (return 1)))
+      (let (w dist) (add32 (deflate_dist_base ds) de))
+      (if (gt32 dist (sub32 (dbuf_len out) base)) (then (return 2)))
+      (if (gt32 len (sub32 limit (dbuf_len out))) (then (return 3)))
+      (inf_copy (inout out) (sub32 (dbuf_len out) dist) len))
+    (return 0)))
+
+(fn inf_fixed_tables (params (inout st Inflater)) (ret Unit)
+  (body
+    (let (1 ll) (dbuf_new U32 288))
+    (let (1 dl) (dbuf_new U32 30))
+    (deflate_fixed_lens (inout ll) (inout dl))
+    (let (w _a) (inf_construct (inout (field st lcount)) (inout (field st lsym)) (read ll) 0 288))
+    (let (w _b) (inf_construct (inout (field st dcount)) (inout (field st dsym)) (read dl) 0 30))
+    (dbuf_free ll)
+    (dbuf_free dl)))
+
+; Reads the nlen + ndist code lengths of a dynamic block with the code length
+; code that is currently in the literal/length table.
+(fn inf_read_lengths (params (inout st Inflater) (read src (DynBuf U8)) (w total U32) (inout lens (DynBuf U32))) (ret U32)
+  (body
+    (while (lt32 (dbuf_len lens) total)
+      (let (w sy) (inf_decode (inout st) (read src) false))
+      (if (get st bad) (then (return 1)))
+      (if (ge32 sy 19) (then (return 2)))
+      (if (lt32 sy 16)
+        (then
+          (dbuf_push lens sy)
+          (continue)))
+      (var val U32 0)
+      (var rep U32 0)
+      (if (eq32 sy 16)
+        (then
+          (if (eq32 (dbuf_len lens) 0) (then (return 2)))
+          (assign val (dbuf_get lens (sub32 (dbuf_len lens) 1)))
+          (assign rep (add32 3 (inf_bits (inout st) (read src) 2))))
+        (else
+          (if (eq32 sy 17)
+            (then (assign rep (add32 3 (inf_bits (inout st) (read src) 3))))
+            (else (assign rep (add32 11 (inf_bits (inout st) (read src) 7)))))))
+      (if (get st bad) (then (return 1)))
+      (if (gt32 rep (sub32 total (dbuf_len lens))) (then (return 2)))
+      (var k U32 0)
+      (while (lt32 k rep)
+        (dbuf_push lens val)
+        (assign k (add32 k 1))))
+    (return 0)))
+
+(fn inf_dynamic_tables (params (inout st Inflater) (read src (DynBuf U8))) (ret U32)
+  (body
+    (let (w nlen) (add32 (inf_bits (inout st) (read src) 5) 257))
+    (let (w ndist) (add32 (inf_bits (inout st) (read src) 5) 1))
+    (let (w ncode) (add32 (inf_bits (inout st) (read src) 4) 4))
+    (if (get st bad) (then (return 1)))
+    (if (orb (gt32 nlen 286) (gt32 ndist 30)) (then (return 2)))
+    (let (1 lens) (dbuf_new U32 320))
+    (var i U32 0)
+    (while (lt32 i 19)
+      (dbuf_push lens 0)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i ncode)
+      (let (w v) (inf_bits (inout st) (read src) 3))
+      (dbuf_set lens (deflate_cl_order i) v)
+      (assign i (add32 i 1)))
+    (var status U32 0)
+    (if (get st bad) (then (assign status 1)))
+    (if (eq32 status 0)
+      (then
+        (let (w e0) (inf_construct (inout (field st lcount)) (inout (field st lsym)) (read lens) 0 19))
+        (if (ne32 e0 0) (then (assign status 2)))))
+    (if (eq32 status 0)
+      (then
+        (dbuf_clear lens)
+        (assign status (inf_read_lengths (inout st) (read src) (add32 nlen ndist) (inout lens)))))
+    ; The end-of-block code must exist.
+    (if (eq32 status 0)
+      (then (if (eq32 (dbuf_get lens 256) 0) (then (assign status 2)))))
+    (if (eq32 status 0)
+      (then
+        (let (w el) (inf_construct (inout (field st lcount)) (inout (field st lsym)) (read lens) 0 nlen))
+        ; An incomplete code is only allowed when it is a single code of length 1.
+        (if (eq32 el 2) (then (assign status 2)))
+        (if (eq32 el 1)
+          (then
+            (let (w c0) (dbuf_get (field st lcount) 0))
+            (let (w c1) (dbuf_get (field st lcount) 1))
+            (if (ne32 (sub32 nlen c0) c1) (then (assign status 2)))))))
+    (if (eq32 status 0)
+      (then
+        (let (w ed) (inf_construct (inout (field st dcount)) (inout (field st dsym)) (read lens) nlen ndist))
+        (if (eq32 ed 2) (then (assign status 2)))
+        (if (eq32 ed 1)
+          (then
+            (let (w d0) (dbuf_get (field st dcount) 0))
+            (let (w d1) (dbuf_get (field st dcount) 1))
+            (if (ne32 (sub32 ndist d0) d1) (then (assign status 2)))))))
+    (dbuf_free lens)
+    (return status)))
+
+(fn inf_run (params (inout st Inflater) (read src (DynBuf U8)) (w base U32) (w limit U32) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (while true
+      (let (w last) (inf_bits (inout st) (read src) 1))
+      (let (w btype) (inf_bits (inout st) (read src) 2))
+      (if (get st bad) (then (return 1)))
+      (var s U32 0)
+      (if (eq32 btype 0)
+        (then (assign s (inf_stored (inout st) (read src) limit (inout out))))
+        (else
+          (if (eq32 btype 1)
+            (then
+              (inf_fixed_tables (inout st))
+              (assign s (inf_codes (inout st) (read src) base limit (inout out))))
+            (else
+              (if (eq32 btype 2)
+                (then
+                  (assign s (inf_dynamic_tables (inout st) (read src)))
+                  (if (eq32 s 0) (then (assign s (inf_codes (inout st) (read src) base limit (inout out))))))
+                (else (assign s 2)))))))
+      (if (ne32 s 0) (then (return s)))
+      (if (eq32 last 1) (then (return 0))))
+    (return 0)))
+
+; Decodes the raw DEFLATE stream starting at src[off], appending to `out` at
+; most max_out bytes. Returns the offset just after the stream. Errors:
+; ErrEof (truncated), ErrSyntax (invalid stream), ErrFull (more than max_out).
+(fn inflate_raw (params (read src (DynBuf U8)) (w off U32) (w max_out U32) (inout out (DynBuf U8))) (ret (Res U32))
+  (body
+    (let (w base) (dbuf_len out))
+    (var limit U32 0xFFFFFFFF)
+    (if (notb (ovf_add32 base max_out)) (then (assign limit (add32 base max_out))))
+    (let (1 st) (inf_new off))
+    (let (w s) (inf_run (inout st) (read src) base limit (inout out)))
+    (let (w end) (get st pos))
+    (inf_free st)
+    (if (ne32 s 0) (then (return (Err (inf_status_err s)))))
+    (return (Ok end))))
+
+; ---- Deflate: bit writer ----------------------------------------------------------
+
+(struct BitWriter (bitbuf U32) (bitcnt U32))
+
+; Appends the low n (0..16) bits of v, least significant first.
+(fn bw_put (params (inout bw BitWriter) (inout out (DynBuf U8)) (w v U32) (w n U32)) (ret Unit)
+  (body
+    (var buf U32 (or32 (get bw bitbuf) (shl32 (and32 v (sub32 (shl32 1 n) 1)) (get bw bitcnt))))
+    (var cnt U32 (add32 (get bw bitcnt) n))
+    (while (ge32 cnt 8)
+      (dbuf_push out (cast U8 buf))
+      (assign buf (shr32 buf 8))
+      (assign cnt (sub32 cnt 8)))
+    (set! bw bitbuf buf)
+    (set! bw bitcnt cnt)))
+
+(fn bw_align (params (inout bw BitWriter) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (if (gt32 (get bw bitcnt) 0) (then (dbuf_push out (cast U8 (get bw bitbuf)))))
+    (set! bw bitbuf 0)
+    (set! bw bitcnt 0)))
+
+; ---- Deflate: Huffman code construction -----------------------------------------
+
+; Sorts syms (symbol numbers) by (weight, symbol) ascending. Insertion sort:
+; at most 288 symbols.
+(fn huff_sort (params (inout syms (DynBuf U32)) (read wts (DynBuf U32))) (ret Unit)
+  (body
+    (var i U32 1)
+    (while (lt32 i (dbuf_len syms))
+      (let (w s) (dbuf_get syms i))
+      (let (w ws) (dbuf_get wts s))
+      (var j U32 i)
+      (while (gt32 j 0)
+        (let (w t) (dbuf_get syms (sub32 j 1)))
+        (let (w wt) (dbuf_get wts t))
+        (if (orb (lt32 ws wt) (andb (eq32 ws wt) (lt32 s t)))
+          (then
+            (dbuf_set syms j t)
+            (assign j (sub32 j 1)))
+          (else (break))))
+      (dbuf_set syms j s)
+      (assign i (add32 i 1)))))
+
+; Huffman tree over the sorted leaves (two-queue method); writes the depth of
+; each leaf into lens[sy] and returns the largest depth.
+(fn huff_depths (params (read syms (DynBuf U32)) (read wts (DynBuf U32)) (inout lens (DynBuf U32))) (ret U32)
+  (body
+    (let (w m) (dbuf_len syms))
+    (let (1 nw) (dbuf_new U32 (mul32 m 2)))
+    (let (1 parent) (dbuf_new U32 (mul32 m 2)))
+    (var i U32 0)
+    (while (lt32 i m)
+      (dbuf_push nw (dbuf_get wts (dbuf_get syms i)))
+      (dbuf_push parent 0)
+      (assign i (add32 i 1)))
+    (var leaf U32 0)
+    (var inner U32 m)
+    (var k U32 0)
+    (while (lt32 k (sub32 m 1))
+      ; Take the two lightest of the next leaf and the next finished node.
+      (var a U32 0)
+      (var b U32 0)
+      (var pair U32 0)
+      (while (lt32 pair 2)
+        (var take_leaf Bool false)
+        (if (lt32 leaf m)
+          (then
+            (if (ge32 inner (dbuf_len nw))
+              (then (assign take_leaf true))
+              (else
+                (if (le32 (dbuf_get nw leaf) (dbuf_get nw inner)) (then (assign take_leaf true)))))))
+        (var pick U32 0)
+        (if take_leaf
+          (then
+            (assign pick leaf)
+            (assign leaf (add32 leaf 1)))
+          (else
+            (assign pick inner)
+            (assign inner (add32 inner 1))))
+        (if (eq32 pair 0) (then (assign a pick)) (else (assign b pick)))
+        (assign pair (add32 pair 1)))
+      (let (w id) (dbuf_len nw))
+      (dbuf_set parent a id)
+      (dbuf_set parent b id)
+      (dbuf_push nw (add32 (dbuf_get nw a) (dbuf_get nw b)))
+      (dbuf_push parent 0)
+      (assign k (add32 k 1)))
+    ; Depths: the root is the last node; parents always come after children.
+    (let (w total) (dbuf_len nw))
+    (let (1 depth) (dbuf_new U32 total))
+    (assign i 0)
+    (while (lt32 i total)
+      (dbuf_push depth 0)
+      (assign i (add32 i 1)))
+    (var maxd U32 0)
+    (if (gt32 total 1)
+      (then
+        (assign i (sub32 total 1))
+        (while (gt32 i 0)
+          (assign i (sub32 i 1))
+          (let (w d) (add32 (dbuf_get depth (dbuf_get parent i)) 1))
+          (dbuf_set depth i d)
+          (if (lt32 i m)
+            (then
+              (dbuf_set lens (dbuf_get syms i) d)
+              (if (gt32 d maxd) (then (assign maxd d))))))))
+    (dbuf_free depth)
+    (dbuf_free nw)
+    (dbuf_free parent)
+    (return maxd)))
+
+; Length-limited Huffman code lengths for freq[0 .. n) (max `maxbits` bits).
+; A code with a single used symbol gets a second length-1 symbol so that it
+; is complete. When the optimal tree is too deep the weights are halved
+; (keeping them non-zero) until it fits.
+(fn huff_lengths (params (read freq (DynBuf U32)) (w n U32) (w maxbits U32) (inout lens (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear lens)
+    (let (1 syms) (dbuf_new U32 n))
+    (let (1 wts) (dbuf_new U32 n))
+    (var i U32 0)
+    (while (lt32 i n)
+      (dbuf_push lens 0)
+      (let (w f) (dbuf_get freq i))
+      (dbuf_push wts f)
+      (if (gt32 f 0) (then (dbuf_push syms i)))
+      (assign i (add32 i 1)))
+    (let (w m) (dbuf_len syms))
+    (if (eq32 m 1)
+      (then
+        (let (w s) (dbuf_get syms 0))
+        (dbuf_set lens s 1)
+        (if (eq32 s 0) (then (dbuf_set lens 1 1)) (else (dbuf_set lens 0 1)))))
+    (if (gt32 m 1)
+      (then
+        (while true
+          (huff_sort (inout syms) (read wts))
+          (let (w d) (huff_depths (read syms) (read wts) (inout lens)))
+          (if (le32 d maxbits) (then (break)))
+          (assign i 0)
+          (while (lt32 i n)
+            (let (w f) (dbuf_get wts i))
+            (if (gt32 f 0) (then (dbuf_set wts i (or32 (shr32 f 1) 1))))
+            (assign i (add32 i 1))))))
+    (dbuf_free syms)
+    (dbuf_free wts)))
+
+(fn huff_reverse (params (w code U32) (w len U32)) (ret U32)
+  (body
+    (var r U32 0)
+    (var c U32 code)
+    (var i U32 0)
+    (while (lt32 i len)
+      (assign r (or32 (shl32 r 1) (and32 c 1)))
+      (assign c (shr32 c 1))
+      (assign i (add32 i 1)))
+    (return r)))
+
+; Canonical codes (RFC 1951 3.2.2) for lens[0 .. n), bit-reversed for the
+; LSB-first bit writer.
+(fn huff_codes (params (read lens (DynBuf U32)) (w n U32) (inout codes (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear codes)
+    (let (1 blc) (dbuf_new U32 16))
+    (let (1 next) (dbuf_new U32 16))
+    (var i U32 0)
+    (while (lt32 i 16)
+      (dbuf_push blc 0)
+      (dbuf_push next 0)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i n)
+      (let (w l) (dbuf_get lens i))
+      (dbuf_set blc l (add32 (dbuf_get blc l) 1))
+      (dbuf_push codes 0)
+      (assign i (add32 i 1)))
+    (dbuf_set blc 0 0)
+    (var code U32 0)
+    (var bits U32 1)
+    (while (le32 bits 15)
+      (assign code (shl32 (add32 code (dbuf_get blc (sub32 bits 1))) 1))
+      (dbuf_set next bits code)
+      (assign bits (add32 bits 1)))
+    (assign i 0)
+    (while (lt32 i n)
+      (let (w l) (dbuf_get lens i))
+      (if (ne32 l 0)
+        (then
+          (let (w c) (dbuf_get next l))
+          (dbuf_set next l (add32 c 1))
+          (dbuf_set codes i (huff_reverse c l))))
+      (assign i (add32 i 1)))
+    (dbuf_free blc)
+    (dbuf_free next)))
+
+; ---- Deflate: block encoding --------------------------------------------------------
+
+; Tokens: a literal is its byte value; a match is 0x80000000 | len << 16 | dist.
+(fn defl_is_match (params (w t U32)) (ret Bool)
+  (body (return (ne32 (and32 t 0x80000000) 0))))
+
+(fn defl_tok_len (params (w t U32)) (ret U32)
+  (body (return (and32 (shr32 t 16) 0x1FF))))
+
+(fn defl_tok_dist (params (w t U32)) (ret U32)
+  (body (return (and32 t 0xFFFF))))
+
+(fn defl_len_index (params (w len U32)) (ret U32)
+  (body
+    (var i U32 28)
+    (while (gt32 i 0)
+      (if (ge32 len (deflate_len_base i)) (then (return i)))
+      (assign i (sub32 i 1)))
+    (return 0)))
+
+(fn defl_dist_index (params (w dist U32)) (ret U32)
+  (body
+    (var d U32 29)
+    (while (gt32 d 0)
+      (if (ge32 dist (deflate_dist_base d)) (then (return d)))
+      (assign d (sub32 d 1)))
+    (return 0)))
+
+; Literal/length and distance symbol frequencies of a token run (+ end of
+; block).
+(fn defl_count (params (read toks (DynBuf U32)) (inout lf (DynBuf U32)) (inout df (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear lf)
+    (dbuf_clear df)
+    (var i U32 0)
+    (while (lt32 i 288)
+      (dbuf_push lf 0)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i 30)
+      (dbuf_push df 0)
+      (assign i (add32 i 1)))
+    (dbuf_set lf 256 1)
+    (assign i 0)
+    (while (lt32 i (dbuf_len toks))
+      (let (w t) (dbuf_get toks i))
+      (if (defl_is_match t)
+        (then
+          (let (w ls) (add32 257 (defl_len_index (defl_tok_len t))))
+          (dbuf_set lf ls (add32 (dbuf_get lf ls) 1))
+          (let (w ds) (defl_dist_index (defl_tok_dist t)))
+          (dbuf_set df ds (add32 (dbuf_get df ds) 1)))
+        (else (dbuf_set lf t (add32 (dbuf_get lf t) 1))))
+      (assign i (add32 i 1)))))
+
+; Bits needed to code the tokens (and end of block) with the given lengths.
+(fn defl_data_bits (params (read lf (DynBuf U32)) (read df (DynBuf U32)) (read llens (DynBuf U32)) (read dlens (DynBuf U32))) (ret U64)
+  (body
+    (var bits U64 0)
+    (var i U32 0)
+    (while (lt32 i 286)
+      (let (w f) (dbuf_get lf i))
+      (if (gt32 f 0)
+        (then
+          (var per U32 (dbuf_get llens i))
+          (if (ge32 i 257) (then (assign per (add32 per (deflate_len_extra (sub32 i 257))))))
+          (assign bits (add64 bits (mul64 (cast U64 f) (cast U64 per))))))
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i 30)
+      (let (w f) (dbuf_get df i))
+      (if (gt32 f 0)
+        (then
+          (let (w per) (add32 (dbuf_get dlens i) (deflate_dist_extra i)))
+          (assign bits (add64 bits (mul64 (cast U64 f) (cast U64 per))))))
+      (assign i (add32 i 1)))
+    (return bits)))
+
+; Run-length codes (RFC 1951 3.2.7) for the concatenated code lengths
+; all[0 .. n): each entry is symbol | extra value << 8.
+(fn defl_rle_lengths (params (read all (DynBuf U32)) (inout rle (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear rle)
+    (let (w n) (dbuf_len all))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w v) (dbuf_get all i))
+      (var run U32 1)
+      (while (andb (lt32 (add32 i run) n) (eq32 (dbuf_get all (minimum_index_guard (add32 i run) n)) v))
+        (assign run (add32 run 1)))
+      (if (eq32 v 0)
+        (then
+          (var left U32 run)
+          (while (ge32 left 11)
+            (let (w r) (if_min left 138))
+            (dbuf_push rle (or32 18 (shl32 (sub32 r 11) 8)))
+            (assign left (sub32 left r)))
+          (if (ge32 left 3)
+            (then
+              (dbuf_push rle (or32 17 (shl32 (sub32 left 3) 8)))
+              (assign left 0)))
+          (while (gt32 left 0)
+            (dbuf_push rle 0)
+            (assign left (sub32 left 1))))
+        (else
+          (dbuf_push rle v)
+          (var left U32 (sub32 run 1))
+          (while (ge32 left 3)
+            (let (w r) (if_min left 6))
+            (dbuf_push rle (or32 16 (shl32 (sub32 r 3) 8)))
+            (assign left (sub32 left r)))
+          (while (gt32 left 0)
+            (dbuf_push rle v)
+            (assign left (sub32 left 1)))))
+      (assign i (add32 i run)))))
+
+(fn if_min (params (w a U32) (w b U32)) (ret U32)
+  (body (if (lt32 a b) (then (return a)) (else (return b)))))
+
+; Index guard for the eager `andb` above: an index past the end reads
+; element 0 instead (its result is discarded by the `lt32` test).
+(fn minimum_index_guard (params (w i U32) (w n U32)) (ret U32)
+  (body (if (lt32 i n) (then (return i)) (else (return 0)))))
+
+(fn defl_put_tokens (params (inout bw BitWriter) (inout out (DynBuf U8)) (read toks (DynBuf U32)) (read lcodes (DynBuf U32)) (read llens (DynBuf U32)) (read dcodes (DynBuf U32)) (read dlens (DynBuf U32))) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len toks))
+      (let (w t) (dbuf_get toks i))
+      (if (defl_is_match t)
+        (then
+          (let (w len) (defl_tok_len t))
+          (let (w li) (defl_len_index len))
+          (let (w ls) (add32 257 li))
+          (bw_put (inout bw) (inout out) (dbuf_get lcodes ls) (dbuf_get llens ls))
+          (bw_put (inout bw) (inout out) (sub32 len (deflate_len_base li)) (deflate_len_extra li))
+          (let (w dist) (defl_tok_dist t))
+          (let (w di) (defl_dist_index dist))
+          (bw_put (inout bw) (inout out) (dbuf_get dcodes di) (dbuf_get dlens di))
+          (bw_put (inout bw) (inout out) (sub32 dist (deflate_dist_base di)) (deflate_dist_extra di)))
+        (else (bw_put (inout bw) (inout out) (dbuf_get lcodes t) (dbuf_get llens t))))
+      (assign i (add32 i 1)))
+    (bw_put (inout bw) (inout out) (dbuf_get lcodes 256) (dbuf_get llens 256))))
+
+(fn defl_put_stored (params (inout bw BitWriter) (inout out (DynBuf U8)) (read src (DynBuf U8)) (w start U32) (w end U32) (w last Bool)) (ret Unit)
+  (body
+    (var p U32 start)
+    (while true
+      (let (w len) (if_min (sub32 end p) 65535))
+      (let (w q) (add32 p len))
+      (var fin U32 0)
+      (if (andb last (eq32 q end)) (then (assign fin 1)))
+      (bw_put (inout bw) (inout out) fin 3)
+      (bw_align (inout bw) (inout out))
+      (dbuf_push out (cast U8 len))
+      (dbuf_push out (cast U8 (shr32 len 8)))
+      (let (w nlen) (xor32 len 0xFFFF))
+      (dbuf_push out (cast U8 nlen))
+      (dbuf_push out (cast U8 (shr32 nlen 8)))
+      (var i U32 p)
+      (while (lt32 i q)
+        (dbuf_push out (dbuf_get src i))
+        (assign i (add32 i 1)))
+      (assign p q)
+      (if (eq32 p end) (then (break))))))
+
+; Emits the tokens of src[start .. end) as one block (or several stored
+; blocks), choosing the cheapest of stored, fixed and dynamic Huffman.
+(fn defl_block (params (inout bw BitWriter) (inout out (DynBuf U8)) (read src (DynBuf U8)) (w start U32) (w end U32) (read toks (DynBuf U32)) (w last Bool)) (ret Unit)
+  (body
+    (let (1 lf) (dbuf_new U32 288))
+    (let (1 df) (dbuf_new U32 30))
+    (defl_count (read toks) (inout lf) (inout df))
+    ; Dynamic code.
+    (let (1 dl_l) (dbuf_new U32 286))
+    (let (1 dl_d) (dbuf_new U32 30))
+    (huff_lengths (read lf) 286 15 (inout dl_l))
+    (huff_lengths (read df) 30 15 (inout dl_d))
+    (var hlit U32 286)
+    (while (andb (gt32 hlit 257) (eq32 (dbuf_get dl_l (sub32 hlit 1)) 0))
+      (assign hlit (sub32 hlit 1)))
+    (var hdist U32 30)
+    (while (andb (gt32 hdist 1) (eq32 (dbuf_get dl_d (sub32 hdist 1)) 0))
+      (assign hdist (sub32 hdist 1)))
+    (let (1 all) (dbuf_new U32 316))
+    (var i U32 0)
+    (while (lt32 i hlit)
+      (dbuf_push all (dbuf_get dl_l i))
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i hdist)
+      (dbuf_push all (dbuf_get dl_d i))
+      (assign i (add32 i 1)))
+    (let (1 rle) (dbuf_new U32 316))
+    (defl_rle_lengths (read all) (inout rle))
+    (dbuf_free all)
+    (let (1 cf) (dbuf_new U32 19))
+    (assign i 0)
+    (while (lt32 i 19)
+      (dbuf_push cf 0)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i (dbuf_len rle))
+      (let (w s) (and32 (dbuf_get rle i) 0xFF))
+      (dbuf_set cf s (add32 (dbuf_get cf s) 1))
+      (assign i (add32 i 1)))
+    (let (1 cl) (dbuf_new U32 19))
+    (huff_lengths (read cf) 19 7 (inout cl))
+    (var hclen U32 19)
+    (while (andb (gt32 hclen 4) (eq32 (dbuf_get cl (deflate_cl_order (sub32 hclen 1))) 0))
+      (assign hclen (sub32 hclen 1)))
+    (var dyn_bits U64 (cast U64 (add32 17 (mul32 3 hclen))))
+    (assign i 0)
+    (while (lt32 i (dbuf_len rle))
+      (let (w e) (dbuf_get rle i))
+      (let (w s) (and32 e 0xFF))
+      (var per U32 (dbuf_get cl s))
+      (if (eq32 s 16) (then (assign per (add32 per 2))))
+      (if (eq32 s 17) (then (assign per (add32 per 3))))
+      (if (eq32 s 18) (then (assign per (add32 per 7))))
+      (assign dyn_bits (add64 dyn_bits (cast U64 per)))
+      (assign i (add32 i 1)))
+    (assign dyn_bits (add64 dyn_bits (defl_data_bits (read lf) (read df) (read dl_l) (read dl_d))))
+    ; Fixed code.
+    (let (1 fl_l) (dbuf_new U32 288))
+    (let (1 fl_d) (dbuf_new U32 30))
+    (deflate_fixed_lens (inout fl_l) (inout fl_d))
+    (let (w fixed_bits) (add64 3 (defl_data_bits (read lf) (read df) (read fl_l) (read fl_d))))
+    ; Stored: per 65535-byte chunk 3 header bits, up to 7 padding bits and 32
+    ; bits of LEN/NLEN.
+    (let (w nbytes) (sub32 end start))
+    (let (w chunks) (add32 (div32 nbytes 65535) 1))
+    (let (w stored_bits) (add64 (mul64 (cast U64 nbytes) 8) (mul64 (cast U64 chunks) 42)))
+    (var fin U32 0)
+    (if last (then (assign fin 1)))
+    (if (andb (le64 stored_bits fixed_bits) (le64 stored_bits dyn_bits))
+      (then (defl_put_stored (inout bw) (inout out) (read src) start end last))
+      (else
+        (let (1 lcodes) (dbuf_new U32 288))
+        (let (1 dcodes) (dbuf_new U32 30))
+        (if (le64 fixed_bits dyn_bits)
+          (then
+            (bw_put (inout bw) (inout out) (or32 fin 2) 3)
+            (huff_codes (read fl_l) 288 (inout lcodes))
+            (huff_codes (read fl_d) 30 (inout dcodes))
+            (defl_put_tokens (inout bw) (inout out) (read toks) (read lcodes) (read fl_l) (read dcodes) (read fl_d)))
+          (else
+            (bw_put (inout bw) (inout out) (or32 fin 4) 3)
+            (bw_put (inout bw) (inout out) (sub32 hlit 257) 5)
+            (bw_put (inout bw) (inout out) (sub32 hdist 1) 5)
+            (bw_put (inout bw) (inout out) (sub32 hclen 4) 4)
+            (assign i 0)
+            (while (lt32 i hclen)
+              (bw_put (inout bw) (inout out) (dbuf_get cl (deflate_cl_order i)) 3)
+              (assign i (add32 i 1)))
+            (let (1 ccodes) (dbuf_new U32 19))
+            (huff_codes (read cl) 19 (inout ccodes))
+            (assign i 0)
+            (while (lt32 i (dbuf_len rle))
+              (let (w e) (dbuf_get rle i))
+              (let (w s) (and32 e 0xFF))
+              (bw_put (inout bw) (inout out) (dbuf_get ccodes s) (dbuf_get cl s))
+              (if (eq32 s 16) (then (bw_put (inout bw) (inout out) (shr32 e 8) 2)))
+              (if (eq32 s 17) (then (bw_put (inout bw) (inout out) (shr32 e 8) 3)))
+              (if (eq32 s 18) (then (bw_put (inout bw) (inout out) (shr32 e 8) 7)))
+              (assign i (add32 i 1)))
+            (dbuf_free ccodes)
+            (huff_codes (read dl_l) 286 (inout lcodes))
+            (huff_codes (read dl_d) 30 (inout dcodes))
+            (defl_put_tokens (inout bw) (inout out) (read toks) (read lcodes) (read dl_l) (read dcodes) (read dl_d))))
+        (dbuf_free lcodes)
+        (dbuf_free dcodes)))
+    (dbuf_free lf)
+    (dbuf_free df)
+    (dbuf_free dl_l)
+    (dbuf_free dl_d)
+    (dbuf_free rle)
+    (dbuf_free cf)
+    (dbuf_free cl)
+    (dbuf_free fl_l)
+    (dbuf_free fl_d)))
+
+; ---- Deflate: LZ77 match finder -----------------------------------------------------
+
+(struct DeflMatch (len U32) (dist U32))
+
+(fn defl_hash (params (read src (DynBuf U8)) (w p U32)) (ret U32)
+  (body
+    (let (w a) (shl32 (cast U32 (dbuf_get src p)) 10))
+    (let (w b) (shl32 (cast U32 (dbuf_get src (add32 p 1))) 5))
+    (let (w c) (cast U32 (dbuf_get src (add32 p 2))))
+    (return (and32 (xor32 (xor32 a b) c) 0x7FFF))))
+
+; head[h] and prev[p] hold position + 1 (0 = none).
+(fn defl_insert (params (read src (DynBuf U8)) (inout head (DynBuf U32)) (inout prev (DynBuf U32)) (w p U32)) (ret Unit)
+  (body
+    (if (lt32 (add32 p 2) (dbuf_len src))
+      (then
+        (let (w h) (defl_hash (read src) p))
+        (dbuf_set prev p (dbuf_get head h))
+        (dbuf_set head h (add32 p 1))))))
+
+(fn defl_find (params (read src (DynBuf U8)) (read head (DynBuf U32)) (read prev (DynBuf U32)) (w p U32) (w chain U32) (w nice U32)) (ret DeflMatch)
+  (body
+    (let (w n) (dbuf_len src))
+    (if (gt32 (add32 p 3) n) (then (return (DeflMatch 0 0))))
+    (let (w maxlen) (if_min (sub32 n p) 258))
+    (var best U32 0)
+    (var bdist U32 0)
+    (var cand U32 (dbuf_get head (defl_hash (read src) p)))
+    (var left U32 chain)
+    (while (andb (gt32 cand 0) (gt32 left 0))
+      (let (w c) (sub32 cand 1))
+      (if (gt32 (sub32 p c) 32768) (then (break)))
+      (var l U32 0)
+      (while (lt32 l maxlen)
+        (if (ne8 (dbuf_get src (add32 c l)) (dbuf_get src (add32 p l))) (then (break)))
+        (assign l (add32 l 1)))
+      (if (gt32 l best)
+        (then
+          (assign best l)
+          (assign bdist (sub32 p c))
+          (if (ge32 l nice) (then (break)))))
+      (assign cand (dbuf_get prev c))
+      (assign left (sub32 left 1)))
+    (if (lt32 best 3) (then (return (DeflMatch 0 0))))
+    (return (DeflMatch best bdist))))
+
+(fn defl_chain_for (params (w level U32)) (ret U32)
+  (body
+    (if (le32 level 1) (then (return 4)))
+    (if (eq32 level 2) (then (return 8)))
+    (if (eq32 level 3) (then (return 16)))
+    (if (eq32 level 4) (then (return 32)))
+    (if (eq32 level 5) (then (return 64)))
+    (if (eq32 level 6) (then (return 128)))
+    (if (eq32 level 7) (then (return 256)))
+    (if (eq32 level 8) (then (return 1024)))
+    (return 4096)))
+
+; Compresses src as a raw DEFLATE stream appended to out. level 0 stores,
+; 1 (fastest) .. 9 (smallest); levels above 9 act as 9.
+(fn deflate_raw (params (read src (DynBuf U8)) (w level U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len src))
+    (var bw BitWriter (BitWriter 0 0))
+    (if (eq32 level 0)
+      (then
+        (defl_put_stored (inout bw) (inout out) (read src) 0 n true)
+        (bw_align (inout bw) (inout out))
+        (return)))
+    (let (w chain) (defl_chain_for level))
+    (var nice U32 258)
+    (if (le32 level 5) (then (assign nice (mul32 16 level))))
+    (let (w lazy) (ge32 level 4))
+    (let (1 head) (dbuf_new U32 32768))
+    (var i U32 0)
+    (while (lt32 i 32768)
+      (dbuf_push head 0)
+      (assign i (add32 i 1)))
+    (let (1 prev) (dbuf_new U32 n))
+    (assign i 0)
+    (while (lt32 i n)
+      (dbuf_push prev 0)
+      (assign i (add32 i 1)))
+    (let (1 toks) (dbuf_new U32 16384))
+    (var bstart U32 0)
+    (var p U32 0)
+    (while (lt32 p n)
+      (let (w m) (defl_find (read src) (read head) (read prev) p chain nice))
+      (defl_insert (read src) (inout head) (inout prev) p)
+      (var take Bool (ge32 (get m len) 3))
+      (if (andb take (andb lazy (lt32 (get m len) nice)))
+        (then
+          (let (w m2) (defl_find (read src) (read head) (read prev) (add32 p 1) chain nice))
+          (if (gt32 (get m2 len) (get m len)) (then (assign take false)))))
+      (if take
+        (then
+          (let (w len) (get m len))
+          (dbuf_push toks (or32 0x80000000 (or32 (shl32 len 16) (get m dist))))
+          (var k U32 1)
+          (while (lt32 k len)
+            (defl_insert (read src) (inout head) (inout prev) (add32 p k))
+            (assign k (add32 k 1)))
+          (assign p (add32 p len)))
+        (else
+          (dbuf_push toks (cast U32 (dbuf_get src p)))
+          (assign p (add32 p 1))))
+      (if (ge32 (dbuf_len toks) 16384)
+        (then
+          (defl_block (inout bw) (inout out) (read src) bstart p (read toks) false)
+          (dbuf_clear toks)
+          (assign bstart p))))
+    (defl_block (inout bw) (inout out) (read src) bstart n (read toks) true)
+    (bw_align (inout bw) (inout out))
+    (dbuf_free toks)
+    (dbuf_free head)
+    (dbuf_free prev)))
+
+; ---- zlib (RFC 1950) ----------------------------------------------------------------
+
+(fn deflate_push_be32 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push out (cast U8 (shr32 v 24)))
+    (dbuf_push out (cast U8 (shr32 v 16)))
+    (dbuf_push out (cast U8 (shr32 v 8)))
+    (dbuf_push out (cast U8 v))))
+
+(fn deflate_push_le32 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push out (cast U8 v))
+    (dbuf_push out (cast U8 (shr32 v 8)))
+    (dbuf_push out (cast U8 (shr32 v 16)))
+    (dbuf_push out (cast U8 (shr32 v 24)))))
+
+(fn deflate_read_le32 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (var r U32 0)
+    (var i U32 4)
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (assign r (or32 (shl32 r 8) (cast U32 (dbuf_get b (add32 off i))))))
+    (return r)))
+
+(fn zlib_compress (params (read src (DynBuf U8)) (w level U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    ; CMF 0x78: method 8, 32 KiB window. FLEVEL 0..3, then FCHECK.
+    (var flevel U32 2)
+    (if (le32 level 1) (then (assign flevel 0)))
+    (if (andb (ge32 level 2) (le32 level 5)) (then (assign flevel 1)))
+    (if (ge32 level 7) (then (assign flevel 3)))
+    (let (w flg0) (shl32 flevel 6))
+    (let (w fcheck) (sub32 31 (mod32 (add32 (mul32 0x78 256) flg0) 31)))
+    (dbuf_push out 0x78)
+    (dbuf_push out (cast U8 (add32 flg0 (mod32 fcheck 31))))
+    (deflate_raw (read src) level (inout out))
+    (deflate_push_be32 (inout out) (adler32_buf (read src)))))
+
+; Decodes a zlib stream (no preset dictionary), appending at most max_out
+; bytes. ErrInvalid for a bad header or checksum.
+(fn zlib_decompress (params (read src (DynBuf U8)) (w max_out U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w n) (dbuf_len src))
+    (if (lt32 n 6) (then (return (ErrUnit ErrEof))))
+    (let (w cmf) (cast U32 (dbuf_get src 0)))
+    (let (w flg) (cast U32 (dbuf_get src 1)))
+    (if (ne32 (and32 cmf 0x0F) 8) (then (return (ErrUnit ErrInvalid))))
+    (if (gt32 (shr32 cmf 4) 7) (then (return (ErrUnit ErrInvalid))))
+    (if (ne32 (mod32 (add32 (mul32 cmf 256) flg) 31) 0) (then (return (ErrUnit ErrInvalid))))
+    (if (ne32 (and32 flg 0x20) 0) (then (return (ErrUnit ErrInvalid))))
+    (let (w base) (dbuf_len out))
+    (try end (inflate_raw (read src) 2 max_out (inout out)))
+    (if (lt32 (sub32 n end) 4) (then (return (ErrUnit ErrEof))))
+    (var want U32 0)
+    (var i U32 0)
+    (while (lt32 i 4)
+      (assign want (or32 (shl32 want 8) (cast U32 (dbuf_get src (add32 end i)))))
+      (assign i (add32 i 1)))
+    (let (w got) (adler32_update 1 (read out) base (sub32 (dbuf_len out) base)))
+    (if (ne32 got want) (then (return (ErrUnit ErrInvalid))))
+    (return OkUnit)))
+
+; ---- gzip (RFC 1952) ----------------------------------------------------------------
+
+(fn gzip_compress (params (read src (DynBuf U8)) (w level U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_push out 0x1F)
+    (dbuf_push out 0x8B)
+    (dbuf_push out 8)
+    (dbuf_push out 0)
+    (deflate_push_le32 (inout out) 0)
+    (var xfl U8 0)
+    (if (ge32 level 9) (then (assign xfl 2)))
+    (if (eq32 level 1) (then (assign xfl 4)))
+    (dbuf_push out xfl)
+    (dbuf_push out 255)
+    (deflate_raw (read src) level (inout out))
+    (deflate_push_le32 (inout out) (gzip_crc32_buf (read src)))
+    (deflate_push_le32 (inout out) (dbuf_len src))))
+
+; Skips a zero-terminated header field; returns the offset after the zero or
+; n if there is none.
+(fn gzip_skip_cstr (params (read src (DynBuf U8)) (w p U32)) (ret U32)
+  (body
+    (var q U32 p)
+    (while (lt32 q (dbuf_len src))
+      (if (eq8 (dbuf_get src q) 0) (then (return (add32 q 1))))
+      (assign q (add32 q 1)))
+    (return (dbuf_len src))))
+
+; Parses one member header at p; returns the offset of its DEFLATE data.
+(fn gzip_header (params (read src (DynBuf U8)) (w p U32)) (ret (Res U32))
+  (body
+    (let (w n) (dbuf_len src))
+    (if (lt32 (sub32 n p) 10) (then (return (Err ErrEof))))
+    (if (ne8 (dbuf_get src p) 0x1F) (then (return (Err ErrInvalid))))
+    (if (ne8 (dbuf_get src (add32 p 1)) 0x8B) (then (return (Err ErrInvalid))))
+    (if (ne8 (dbuf_get src (add32 p 2)) 8) (then (return (Err ErrInvalid))))
+    (let (w flg) (cast U32 (dbuf_get src (add32 p 3))))
+    (if (ne32 (and32 flg 0xE0) 0) (then (return (Err ErrInvalid))))
+    (var q U32 (add32 p 10))
+    (if (ne32 (and32 flg 4) 0)
+      (then
+        (if (lt32 (sub32 n q) 2) (then (return (Err ErrEof))))
+        (let (w xlen) (or32 (cast U32 (dbuf_get src q)) (shl32 (cast U32 (dbuf_get src (add32 q 1))) 8)))
+        (assign q (add32 q 2))
+        (if (gt32 xlen (sub32 n q)) (then (return (Err ErrEof))))
+        (assign q (add32 q xlen))))
+    (if (ne32 (and32 flg 8) 0)
+      (then
+        (assign q (gzip_skip_cstr (read src) q))
+        (if (ge32 q n) (then (return (Err ErrEof))))))
+    (if (ne32 (and32 flg 16) 0)
+      (then
+        (assign q (gzip_skip_cstr (read src) q))
+        (if (ge32 q n) (then (return (Err ErrEof))))))
+    (if (ne32 (and32 flg 2) 0)
+      (then
+        (if (lt32 (sub32 n q) 2) (then (return (Err ErrEof))))
+        (let (w want) (or32 (cast U32 (dbuf_get src q)) (shl32 (cast U32 (dbuf_get src (add32 q 1))) 8)))
+        (let (w crc) (gzip_crc32_update 0 (read src) p (sub32 q p)))
+        (if (ne32 (and32 crc 0xFFFF) want) (then (return (Err ErrInvalid))))
+        (assign q (add32 q 2))))
+    (return (Ok q))))
+
+; Decodes every member of a gzip file, appending at most max_out bytes in
+; total. ErrInvalid for a bad header, CRC-32 or length.
+(fn gzip_decompress (params (read src (DynBuf U8)) (w max_out U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w n) (dbuf_len src))
+    (let (w start) (dbuf_len out))
+    (var p U32 0)
+    (while true
+      (try q (gzip_header (read src) p))
+      (let (w base) (dbuf_len out))
+      (let (w used) (sub32 base start))
+      (try end (inflate_raw (read src) q (sub32 max_out used) (inout out)))
+      (if (lt32 (sub32 n end) 8) (then (return (ErrUnit ErrEof))))
+      (let (w size) (sub32 (dbuf_len out) base))
+      (let (w crc) (gzip_crc32_update 0 (read out) base size))
+      (if (ne32 crc (deflate_read_le32 (read src) end)) (then (return (ErrUnit ErrInvalid))))
+      (if (ne32 size (deflate_read_le32 (read src) (add32 end 4))) (then (return (ErrUnit ErrInvalid))))
+      (assign p (add32 end 8))
+      (if (ge32 p n) (then (break))))
+    (return OkUnit)))

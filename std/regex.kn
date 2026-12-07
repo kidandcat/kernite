@@ -1,0 +1,935 @@
+; std/regex.kn - regular expressions in pure Kernite.
+; Zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, strict C99 without UB.
+;
+; Patterns are parsed into a small AST and compiled to a Thompson-NFA
+; program that runs on a Pike VM: matching takes O(len(text) x len(program))
+; time and never backtracks, so no pattern can make a match explode
+; (no catastrophic backtracking, no recursion on the text). Semantics are
+; leftmost-first like Perl/RE2 (alternatives and greedy/lazy quantifiers are
+; tried in priority order). Byte-oriented: one byte is one character.
+;
+; Syntax: literals, `.` (any byte but \n), `[abc]`, `[^a-z0-9_]`, `\d \w \s`
+; and their negations `\D \W \S` (also inside classes), `^` `$` (start and
+; end of text), `\b` `\B`, groups `(..)` (capturing, numbered from 1) and
+; `(?:..)`, alternation `|`, quantifiers `* + ? {n} {n,} {n,m}` (m <= 1000)
+; with a lazy form `*? +? ?? {n,m}?`, escapes `\n \t \r \f \v \0 \xHH` and a
+; backslash before any punctuation. A leading `(?i)` makes ASCII letters
+; case-insensitive. A malformed `{` is a literal `{`.
+
+(import "result.kn")
+(import "str.kn")
+
+; Compiled program: 3 words per instruction (op, x, y) and 8 words (256
+; bits) per character class.
+(struct Regex linear
+  (prog (DynBuf U32))
+  (classes (DynBuf U32))
+  (ngroups U32)
+  ; Registers per thread: 2 per group (group 0 included), then one
+  ; loop-entry position per loop whose body can match empty.
+  (nslots U32))
+
+(fn regex_free (params (1 re Regex)) (ret Unit)
+  (body
+    (unpack re (prog classes ng ns))
+    (dbuf_free prog)
+    (dbuf_free classes)))
+
+(fn res_regex_free (params (1 r (Res Regex))) (ret Unit)
+  (body
+    (match r
+      ((Ok re) (regex_free re))
+      ((Err _)))))
+
+; Number of capturing groups (group 0, the whole match, not counted).
+(fn regex_group_count (params (read re Regex)) (ret U32)
+  (body (return (get re ngroups))))
+
+; ---- AST ------------------------------------------------------------------------
+
+; Node kinds (4 words per node: kind, a, b, c).
+(fn rx_k_char (params) (ret U32) (body (return 1)))
+(fn rx_k_any (params) (ret U32) (body (return 2)))
+(fn rx_k_class (params) (ret U32) (body (return 3)))
+(fn rx_k_bol (params) (ret U32) (body (return 4)))
+(fn rx_k_eol (params) (ret U32) (body (return 5)))
+(fn rx_k_wordb (params) (ret U32) (body (return 6)))
+(fn rx_k_nwordb (params) (ret U32) (body (return 7)))
+(fn rx_k_cat (params) (ret U32) (body (return 8)))
+(fn rx_k_alt (params) (ret U32) (body (return 9)))
+(fn rx_k_repeat (params) (ret U32) (body (return 10)))
+(fn rx_k_group (params) (ret U32) (body (return 11)))
+(fn rx_k_empty (params) (ret U32) (body (return 12)))
+
+; Unbounded repetition count.
+(fn rx_inf (params) (ret U32) (body (return 0xFFFF)))
+
+(fn rx_node (params (inout nodes (DynBuf U32)) (w kind U32) (w a U32) (w b U32) (w c U32)) (ret U32)
+  (body
+    (let (w id) (div32 (dbuf_len nodes) 4))
+    (dbuf_push nodes kind)
+    (dbuf_push nodes a)
+    (dbuf_push nodes b)
+    (dbuf_push nodes c)
+    (return id)))
+
+(fn rx_nget (params (read nodes (DynBuf U32)) (w id U32) (w field U32)) (ret U32)
+  (body (return (dbuf_get nodes (add32 (mul32 id 4) field)))))
+
+; ---- Character classes ----------------------------------------------------------
+
+(fn rx_class_new (params (inout cls (DynBuf U32))) (ret U32)
+  (body
+    (let (w k) (div32 (dbuf_len cls) 8))
+    (var i U32 0)
+    (while (lt32 i 8)
+      (dbuf_push cls 0)
+      (assign i (add32 i 1)))
+    (return k)))
+
+(fn rx_class_set (params (inout cls (DynBuf U32)) (w k U32) (w c U32)) (ret Unit)
+  (body
+    (let (w i) (add32 (mul32 k 8) (shr32 c 5)))
+    (dbuf_set cls i (or32 (dbuf_get cls i) (shl32 1 (and32 c 31))))))
+
+(fn rx_class_has (params (read cls (DynBuf U32)) (w k U32) (w c U32)) (ret Bool)
+  (body
+    (let (w word) (dbuf_get cls (add32 (mul32 k 8) (shr32 c 5))))
+    (return (ne32 (and32 (shr32 word (and32 c 31)) 1) 0))))
+
+(fn rx_class_range (params (inout cls (DynBuf U32)) (w k U32) (w lo U32) (w hi U32)) (ret Unit)
+  (body
+    (var c U32 lo)
+    (while (le32 c hi)
+      (rx_class_set (inout cls) k c)
+      (assign c (add32 c 1)))))
+
+(fn rx_is_word (params (w c U32)) (ret Bool)
+  (body
+    (let (w b) (cast U8 c))
+    (if (byte_is_alnum b) (then (return true)))
+    (return (eq32 c 95))))
+
+; Adds the escape class \d \w \s (or its negation for D W S) to class k.
+(fn rx_class_add_escape (params (inout cls (DynBuf U32)) (w k U32) (w e U32)) (ret Unit)
+  (body
+    (var c U32 0)
+    (while (lt32 c 256)
+      (let (w b) (cast U8 c))
+      (var in Bool false)
+      (if (orb (eq32 e 100) (eq32 e 68)) (then (assign in (byte_is_digit b))))
+      (if (orb (eq32 e 119) (eq32 e 87)) (then (assign in (rx_is_word c))))
+      (if (orb (eq32 e 115) (eq32 e 83))
+        (then (assign in (orb (byte_is_space b) (orb (eq32 c 11) (eq32 c 12))))))
+      ; Upper case letters negate.
+      (if (lt32 e 97) (then (assign in (notb in))))
+      (if in (then (rx_class_set (inout cls) k c)))
+      (assign c (add32 c 1)))))
+
+(fn rx_class_fold_case (params (inout cls (DynBuf U32)) (w k U32)) (ret Unit)
+  (body
+    (var c U32 65)
+    (while (le32 c 90)
+      (let (w lower) (add32 c 32))
+      (if (orb (rx_class_has (read cls) k c) (rx_class_has (read cls) k lower))
+        (then
+          (rx_class_set (inout cls) k c)
+          (rx_class_set (inout cls) k lower)))
+      (assign c (add32 c 1)))))
+
+(fn rx_class_negate (params (inout cls (DynBuf U32)) (w k U32)) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i 8)
+      (let (w j) (add32 (mul32 k 8) i))
+      (dbuf_set cls j (xor32 (dbuf_get cls j) 0xFFFFFFFF))
+      (assign i (add32 i 1)))))
+
+; ---- Parser -----------------------------------------------------------------------
+
+; err: 0 none, 1 syntax, 2 too large.
+(struct RxParser (pos U32) (ngroups U32) (err U32) (icase Bool) (depth U32))
+
+(fn rx_peek (params (read pat (DynBuf U8)) (read ps RxParser)) (ret U32)
+  (body
+    (let (w p) (get ps pos))
+    (if (ge32 p (dbuf_len pat)) (then (return 256)))
+    (return (cast U32 (dbuf_get pat p)))))
+
+(fn rx_fail (params (inout ps RxParser)) (ret U32)
+  (body
+    (if (eq32 (get ps err) 0) (then (set! ps err 1)))
+    (return 0)))
+
+(fn rx_hex_val (params (w c U32)) (ret U32)
+  (body
+    (if (gt32 c 255) (then (return 16)))
+    (match (byte_hex_val (cast U8 c))
+      ((Some v) (return (cast U32 v)))
+      ((None) (return 16)))))
+
+; Parses the escape after a backslash (pos is on the byte after it).
+; Returns a byte value 0..255, 0x100 + letter for a class escape (d w s D W
+; S), 0x200 + letter for \b \B, or 0xFFFFFFFF on error.
+(fn rx_escape (params (read pat (DynBuf U8)) (inout ps RxParser)) (ret U32)
+  (body
+    (let (w c) (rx_peek (read pat) (read ps)))
+    (if (eq32 c 256) (then (return 0xFFFFFFFF)))
+    (set! ps pos (add32 (get ps pos) 1))
+    (if (eq32 c 110) (then (return 10)))
+    (if (eq32 c 116) (then (return 9)))
+    (if (eq32 c 114) (then (return 13)))
+    (if (eq32 c 102) (then (return 12)))
+    (if (eq32 c 118) (then (return 11)))
+    (if (eq32 c 48) (then (return 0)))
+    (if (eq32 c 120)
+      (then
+        (let (w h1) (rx_hex_val (rx_peek (read pat) (read ps))))
+        (if (ge32 h1 16) (then (return 0xFFFFFFFF)))
+        (set! ps pos (add32 (get ps pos) 1))
+        (let (w h2) (rx_hex_val (rx_peek (read pat) (read ps))))
+        (if (ge32 h2 16) (then (return 0xFFFFFFFF)))
+        (set! ps pos (add32 (get ps pos) 1))
+        (return (or32 (shl32 h1 4) h2))))
+    (if (orb (orb (eq32 c 100) (eq32 c 68)) (orb (orb (eq32 c 119) (eq32 c 87)) (orb (eq32 c 115) (eq32 c 83))))
+      (then (return (add32 0x100 c))))
+    (if (orb (eq32 c 98) (eq32 c 66)) (then (return (add32 0x200 c))))
+    ; Any other letter or digit is reserved (a likely typo); punctuation
+    ; escapes itself.
+    (if (byte_is_alnum (cast U8 c)) (then (return 0xFFFFFFFF)))
+    (return c)))
+
+; Literal byte (folded into a two-letter class under (?i)).
+(fn rx_literal (params (inout ps RxParser) (inout nodes (DynBuf U32)) (inout cls (DynBuf U32)) (w c U32)) (ret U32)
+  (body
+    (if (andb (get ps icase) (byte_is_alpha (cast U8 c)))
+      (then
+        (let (w k) (rx_class_new (inout cls)))
+        (rx_class_set (inout cls) k c)
+        (rx_class_fold_case (inout cls) k)
+        (return (rx_node (inout nodes) (rx_k_class) k 0 0))))
+    (return (rx_node (inout nodes) (rx_k_char) c 0 0))))
+
+(fn rx_parse_class (params (read pat (DynBuf U8)) (inout ps RxParser) (inout nodes (DynBuf U32)) (inout cls (DynBuf U32))) (ret U32)
+  (body
+    (var neg Bool false)
+    (if (eq32 (rx_peek (read pat) (read ps)) 94)
+      (then
+        (assign neg true)
+        (set! ps pos (add32 (get ps pos) 1))))
+    (let (w k) (rx_class_new (inout cls)))
+    (var first Bool true)
+    (while true
+      (let (w c) (rx_peek (read pat) (read ps)))
+      (if (eq32 c 256) (then (return (rx_fail (inout ps)))))
+      (if (andb (eq32 c 93) (notb first))
+        (then
+          (set! ps pos (add32 (get ps pos) 1))
+          (break)))
+      (assign first false)
+      (set! ps pos (add32 (get ps pos) 1))
+      (var lo U32 c)
+      (if (eq32 c 92)
+        (then
+          (assign lo (rx_escape (read pat) (inout ps)))
+          (if (eq32 lo 0xFFFFFFFF) (then (return (rx_fail (inout ps)))))
+          (if (ge32 lo 0x200) (then (return (rx_fail (inout ps)))))
+          (if (ge32 lo 0x100)
+            (then
+              (rx_class_add_escape (inout cls) k (sub32 lo 0x100))
+              (continue)))))
+      ; A range lo-hi, unless the '-' is the last byte before ']'.
+      (let (w p) (get ps pos))
+      (var is_range Bool false)
+      (if (eq32 (rx_peek (read pat) (read ps)) 45)
+        (then
+          (if (lt32 (add32 p 1) (dbuf_len pat))
+            (then (if (ne8 (dbuf_get pat (add32 p 1)) 93) (then (assign is_range true)))))))
+      (if is_range
+        (then
+          (set! ps pos (add32 p 2))
+          (var hi U32 (cast U32 (dbuf_get pat (add32 p 1))))
+          (if (eq32 hi 92)
+            (then
+              (assign hi (rx_escape (read pat) (inout ps)))
+              (if (ge32 hi 0x100) (then (return (rx_fail (inout ps)))))))
+          (if (lt32 hi lo) (then (return (rx_fail (inout ps)))))
+          (rx_class_range (inout cls) k lo hi))
+        (else (rx_class_set (inout cls) k lo))))
+    (if (get ps icase) (then (rx_class_fold_case (inout cls) k)))
+    (if neg (then (rx_class_negate (inout cls) k)))
+    (return (rx_node (inout nodes) (rx_k_class) k 0 0))))
+
+; Decimal count for {n,m}; 0xFFFFFFFF if there are no digits, 0xFFFFFFFE if
+; it is above 1000.
+(fn rx_count (params (read pat (DynBuf U8)) (inout ps RxParser)) (ret U32)
+  (body
+    (var v U32 0)
+    (var any Bool false)
+    (while true
+      (let (w c) (rx_peek (read pat) (read ps)))
+      (if (orb (lt32 c 48) (gt32 c 57)) (then (break)))
+      (assign v (add32 (mul32 v 10) (sub32 c 48)))
+      (assign any true)
+      (if (gt32 v 1000) (then (return 0xFFFFFFFE)))
+      (set! ps pos (add32 (get ps pos) 1)))
+    (if any (then (return v)))
+    (return 0xFFFFFFFF)))
+
+(fn rx_parse_atom (params (read pat (DynBuf U8)) (inout ps RxParser) (inout nodes (DynBuf U32)) (inout cls (DynBuf U32))) (ret U32)
+  (body
+    (let (w c) (rx_peek (read pat) (read ps)))
+    (set! ps pos (add32 (get ps pos) 1))
+    (if (eq32 c 40)
+      (then
+        (var capture Bool true)
+        (if (eq32 (rx_peek (read pat) (read ps)) 63)
+          (then
+            (set! ps pos (add32 (get ps pos) 1))
+            (if (ne32 (rx_peek (read pat) (read ps)) 58) (then (return (rx_fail (inout ps)))))
+            (set! ps pos (add32 (get ps pos) 1))
+            (assign capture false)))
+        (var g U32 0)
+        (if capture
+          (then
+            (assign g (add32 (get ps ngroups) 1))
+            (set! ps ngroups g)))
+        (if (ge32 (get ps depth) 250) (then (return (rx_fail (inout ps)))))
+        (set! ps depth (add32 (get ps depth) 1))
+        (let (w inner) (rx_parse_alt (read pat) (inout ps) (inout nodes) (inout cls)))
+        (set! ps depth (sub32 (get ps depth) 1))
+        (if (ne32 (get ps err) 0) (then (return 0)))
+        (if (ne32 (rx_peek (read pat) (read ps)) 41) (then (return (rx_fail (inout ps)))))
+        (set! ps pos (add32 (get ps pos) 1))
+        (if capture (then (return (rx_node (inout nodes) (rx_k_group) inner g 0))))
+        (return inner)))
+    (if (eq32 c 91) (then (return (rx_parse_class (read pat) (inout ps) (inout nodes) (inout cls)))))
+    (if (eq32 c 46)
+      (then
+        (let (w k) (rx_class_new (inout cls)))
+        (rx_class_set (inout cls) k 10)
+        (rx_class_negate (inout cls) k)
+        (return (rx_node (inout nodes) (rx_k_class) k 0 0))))
+    (if (eq32 c 94) (then (return (rx_node (inout nodes) (rx_k_bol) 0 0 0))))
+    (if (eq32 c 36) (then (return (rx_node (inout nodes) (rx_k_eol) 0 0 0))))
+    (if (eq32 c 92)
+      (then
+        (let (w e) (rx_escape (read pat) (inout ps)))
+        (if (eq32 e 0xFFFFFFFF) (then (return (rx_fail (inout ps)))))
+        (if (eq32 e 0x262) (then (return (rx_node (inout nodes) (rx_k_wordb) 0 0 0))))
+        (if (eq32 e 0x242) (then (return (rx_node (inout nodes) (rx_k_nwordb) 0 0 0))))
+        (if (ge32 e 0x100)
+          (then
+            (let (w k) (rx_class_new (inout cls)))
+            (rx_class_add_escape (inout cls) k (sub32 e 0x100))
+            (return (rx_node (inout nodes) (rx_k_class) k 0 0))))
+        (return (rx_literal (inout ps) (inout nodes) (inout cls) e))))
+    ; Nothing to repeat, or an unbalanced ')'.
+    (if (orb (orb (eq32 c 42) (eq32 c 43)) (orb (eq32 c 63) (eq32 c 41))) (then (return (rx_fail (inout ps)))))
+    (return (rx_literal (inout ps) (inout nodes) (inout cls) c))))
+
+; Atom followed by an optional quantifier.
+(fn rx_parse_repeat (params (read pat (DynBuf U8)) (inout ps RxParser) (inout nodes (DynBuf U32)) (inout cls (DynBuf U32))) (ret U32)
+  (body
+    (var node U32 (rx_parse_atom (read pat) (inout ps) (inout nodes) (inout cls)))
+    (while (eq32 (get ps err) 0)
+      (let (w c) (rx_peek (read pat) (read ps)))
+      (var lo U32 0)
+      (var hi U32 0)
+      (if (eq32 c 42)
+        (then (assign hi (rx_inf)))
+        (else
+          (if (eq32 c 43)
+            (then
+              (assign lo 1)
+              (assign hi (rx_inf)))
+            (else
+              (if (eq32 c 63)
+                (then (assign hi 1))
+                (else
+                  (if (ne32 c 123) (then (break)))
+                  ; {n}, {n,} or {n,m}; anything else is a literal '{'.
+                  (let (w save) (get ps pos))
+                  (set! ps pos (add32 save 1))
+                  (let (w n1) (rx_count (read pat) (inout ps)))
+                  (if (eq32 n1 0xFFFFFFFE) (then (return (rx_fail (inout ps)))))
+                  (var ok Bool (ne32 n1 0xFFFFFFFF))
+                  (assign lo n1)
+                  (assign hi n1)
+                  (if (andb ok (eq32 (rx_peek (read pat) (read ps)) 44))
+                    (then
+                      (set! ps pos (add32 (get ps pos) 1))
+                      (if (eq32 (rx_peek (read pat) (read ps)) 125)
+                        (then (assign hi (rx_inf)))
+                        (else
+                          (assign hi (rx_count (read pat) (inout ps)))
+                          (if (eq32 hi 0xFFFFFFFE) (then (return (rx_fail (inout ps)))))
+                          (if (eq32 hi 0xFFFFFFFF) (then (assign ok false)))))))
+                  (if (andb ok (ne32 (rx_peek (read pat) (read ps)) 125)) (then (assign ok false)))
+                  (if (notb ok)
+                    (then
+                      (set! ps pos save)
+                      (break)))
+                  (if (lt32 hi lo) (then (return (rx_fail (inout ps)))))))))))
+      (set! ps pos (add32 (get ps pos) 1))
+      (var lazy U32 0)
+      (if (eq32 (rx_peek (read pat) (read ps)) 63)
+        (then
+          (assign lazy 1)
+          (set! ps pos (add32 (get ps pos) 1))))
+      (assign node (rx_node (inout nodes) (rx_k_repeat) node lo (or32 hi (shl32 lazy 16))))
+      ; A quantifier right after another one (a** or a{2}{3}) is rejected,
+      ; as in Python; group it instead: (?:a{2}){3}.
+      (let (w nx) (rx_peek (read pat) (read ps)))
+      (if (orb (orb (eq32 nx 42) (eq32 nx 43)) (eq32 nx 63)) (then (return (rx_fail (inout ps)))))
+      (if (eq32 nx 123)
+        (then
+          (let (w p1) (add32 (get ps pos) 1))
+          (if (lt32 p1 (dbuf_len pat))
+            (then (if (byte_is_digit (dbuf_get pat p1)) (then (return (rx_fail (inout ps))))))))))
+    (return node)))
+
+; Joins items[lo..hi) with binary nodes of the given kind as a balanced tree,
+; so that long concatenations and alternations nest only log2(n) deep
+; (rx_gen and rx_nullable recurse on the tree).
+(fn rx_balance (params (inout nodes (DynBuf U32)) (read items (DynBuf U32)) (w lo U32) (w hi U32) (w kind U32)) (ret U32)
+  (body
+    (if (eq32 (sub32 hi lo) 1) (then (return (dbuf_get items lo))))
+    (let (w mid) (add32 lo (div32 (sub32 hi lo) 2)))
+    (let (w l) (rx_balance (inout nodes) (read items) lo mid kind))
+    (let (w r) (rx_balance (inout nodes) (read items) mid hi kind))
+    (return (rx_node (inout nodes) kind l r 0))))
+
+(fn rx_parse_cat (params (read pat (DynBuf U8)) (inout ps RxParser) (inout nodes (DynBuf U32)) (inout cls (DynBuf U32))) (ret U32)
+  (body
+    (let (1 items) (dbuf_new U32 8))
+    (while (eq32 (get ps err) 0)
+      (let (w c) (rx_peek (read pat) (read ps)))
+      (if (orb (eq32 c 256) (orb (eq32 c 124) (eq32 c 41))) (then (break)))
+      (dbuf_push items (rx_parse_repeat (read pat) (inout ps) (inout nodes) (inout cls))))
+    (var node U32 0)
+    (if (eq32 (dbuf_len items) 0)
+      (then (assign node (rx_node (inout nodes) (rx_k_empty) 0 0 0)))
+      (else (assign node (rx_balance (inout nodes) (read items) 0 (dbuf_len items) (rx_k_cat)))))
+    (dbuf_free items)
+    (return node)))
+
+(fn rx_parse_alt (params (read pat (DynBuf U8)) (inout ps RxParser) (inout nodes (DynBuf U32)) (inout cls (DynBuf U32))) (ret U32)
+  (body
+    (let (1 items) (dbuf_new U32 4))
+    (dbuf_push items (rx_parse_cat (read pat) (inout ps) (inout nodes) (inout cls)))
+    (while (andb (eq32 (get ps err) 0) (eq32 (rx_peek (read pat) (read ps)) 124))
+      (set! ps pos (add32 (get ps pos) 1))
+      (dbuf_push items (rx_parse_cat (read pat) (inout ps) (inout nodes) (inout cls))))
+    (let (w node) (rx_balance (inout nodes) (read items) 0 (dbuf_len items) (rx_k_alt)))
+    (dbuf_free items)
+    (return node)))
+
+; ---- Compiler ---------------------------------------------------------------------
+
+; Instructions.
+(fn rx_op_char (params) (ret U32) (body (return 1)))
+(fn rx_op_class (params) (ret U32) (body (return 3)))
+(fn rx_op_split (params) (ret U32) (body (return 4)))
+(fn rx_op_jmp (params) (ret U32) (body (return 5)))
+(fn rx_op_save (params) (ret U32) (body (return 6)))
+(fn rx_op_match (params) (ret U32) (body (return 7)))
+(fn rx_op_bol (params) (ret U32) (body (return 8)))
+(fn rx_op_eol (params) (ret U32) (body (return 9)))
+(fn rx_op_wordb (params) (ret U32) (body (return 10)))
+(fn rx_op_nwordb (params) (ret U32) (body (return 11)))
+; PROGRESS r exit: if the loop iteration that started at register r consumed
+; nothing, leave the loop (goto exit) instead of repeating it.
+(fn rx_op_progress (params) (ret U32) (body (return 12)))
+
+; Largest program, in instructions.
+(fn rx_max_prog (params) (ret U32) (body (return 50000)))
+
+(fn rx_pc (params (read prog (DynBuf U32))) (ret U32)
+  (body (return (div32 (dbuf_len prog) 3))))
+
+(fn rx_emit (params (inout prog (DynBuf U32)) (w op U32) (w x U32) (w y U32)) (ret U32)
+  (body
+    (let (w pc) (rx_pc (read prog)))
+    (dbuf_push prog op)
+    (dbuf_push prog x)
+    (dbuf_push prog y)
+    (return pc)))
+
+(fn rx_patch (params (inout prog (DynBuf U32)) (w pc U32) (w slot U32) (w v U32)) (ret Unit)
+  (body (dbuf_set prog (add32 (mul32 pc 3) slot) v)))
+
+; Whether node id can match the empty string.
+(fn rx_nullable (params (read nodes (DynBuf U32)) (w id U32)) (ret Bool)
+  (body
+    (let (w kind) (rx_nget (read nodes) id 0))
+    (let (w a) (rx_nget (read nodes) id 1))
+    (let (w b) (rx_nget (read nodes) id 2))
+    (if (orb (eq32 kind (rx_k_char)) (eq32 kind (rx_k_class))) (then (return false)))
+    (if (eq32 kind (rx_k_cat))
+      (then
+        (if (rx_nullable (read nodes) a) (then (return (rx_nullable (read nodes) b))))
+        (return false)))
+    (if (eq32 kind (rx_k_alt))
+      (then
+        (if (rx_nullable (read nodes) a) (then (return true)))
+        (return (rx_nullable (read nodes) b))))
+    (if (eq32 kind (rx_k_group)) (then (return (rx_nullable (read nodes) a))))
+    (if (eq32 kind (rx_k_repeat))
+      (then
+        (if (eq32 b 0) (then (return true)))
+        (return (rx_nullable (read nodes) a))))
+    (return true)))
+
+; Emits the code of node id. Stops emitting once the program is too large
+; (the caller checks the size).
+(fn rx_gen (params (read nodes (DynBuf U32)) (w id U32) (inout prog (DynBuf U32)) (inout nslots (DynBuf U32))) (ret Unit)
+  (body
+    (if (gt32 (rx_pc (read prog)) (rx_max_prog)) (then (return)))
+    (let (w kind) (rx_nget (read nodes) id 0))
+    (let (w a) (rx_nget (read nodes) id 1))
+    (let (w b) (rx_nget (read nodes) id 2))
+    (let (w c) (rx_nget (read nodes) id 3))
+    (if (eq32 kind (rx_k_char)) (then (let (w _p) (rx_emit (inout prog) (rx_op_char) a 0)) (return)))
+    (if (eq32 kind (rx_k_class)) (then (let (w _p) (rx_emit (inout prog) (rx_op_class) a 0)) (return)))
+    (if (eq32 kind (rx_k_bol)) (then (let (w _p) (rx_emit (inout prog) (rx_op_bol) 0 0)) (return)))
+    (if (eq32 kind (rx_k_eol)) (then (let (w _p) (rx_emit (inout prog) (rx_op_eol) 0 0)) (return)))
+    (if (eq32 kind (rx_k_wordb)) (then (let (w _p) (rx_emit (inout prog) (rx_op_wordb) 0 0)) (return)))
+    (if (eq32 kind (rx_k_nwordb)) (then (let (w _p) (rx_emit (inout prog) (rx_op_nwordb) 0 0)) (return)))
+    (if (eq32 kind (rx_k_cat))
+      (then
+        (rx_gen (read nodes) a (inout prog) (inout nslots))
+        (rx_gen (read nodes) b (inout prog) (inout nslots))
+        (return)))
+    (if (eq32 kind (rx_k_alt))
+      (then
+        (let (w split) (rx_emit (inout prog) (rx_op_split) 0 0))
+        (rx_patch (inout prog) split 1 (rx_pc (read prog)))
+        (rx_gen (read nodes) a (inout prog) (inout nslots))
+        (let (w jmp) (rx_emit (inout prog) (rx_op_jmp) 0 0))
+        (rx_patch (inout prog) split 2 (rx_pc (read prog)))
+        (rx_gen (read nodes) b (inout prog) (inout nslots))
+        (rx_patch (inout prog) jmp 1 (rx_pc (read prog)))
+        (return)))
+    (if (eq32 kind (rx_k_group))
+      (then
+        (let (w _s) (rx_emit (inout prog) (rx_op_save) (mul32 b 2) 0))
+        (rx_gen (read nodes) a (inout prog) (inout nslots))
+        (let (w _e) (rx_emit (inout prog) (rx_op_save) (add32 (mul32 b 2) 1) 0))
+        (return)))
+    (if (eq32 kind (rx_k_repeat))
+      (then
+        (let (w hi) (and32 c 0xFFFF))
+        (let (w lazy) (ne32 (shr32 c 16) 0))
+        ; The preferred branch of a split is slot 1; lazy prefers leaving.
+        (var take U32 1)
+        (var skip U32 2)
+        (if lazy
+          (then
+            (assign take 2)
+            (assign skip 1)))
+        (var i U32 0)
+        (while (lt32 i b)
+          (rx_gen (read nodes) a (inout prog) (inout nslots))
+          (if (gt32 (rx_pc (read prog)) (rx_max_prog)) (then (return)))
+          (assign i (add32 i 1)))
+        (if (eq32 hi (rx_inf))
+          (then
+            (let (w loop) (rx_emit (inout prog) (rx_op_split) 0 0))
+            (rx_patch (inout prog) loop take (rx_pc (read prog)))
+            ; A body that can match empty records where each iteration
+            ; started and stops looping after an empty one (Perl/Python
+            ; semantics; the Pike VM alone would drop that thread).
+            (let (w nullable) (rx_nullable (read nodes) a))
+            (var reg U32 0)
+            (if nullable
+              (then
+                (assign reg (dbuf_get nslots 0))
+                (dbuf_set nslots 0 (add32 reg 1))
+                (let (w _r) (rx_emit (inout prog) (rx_op_save) reg 0))))
+            (rx_gen (read nodes) a (inout prog) (inout nslots))
+            (var chk U32 0)
+            (if nullable (then (assign chk (rx_emit (inout prog) (rx_op_progress) reg 0))))
+            (let (w _j) (rx_emit (inout prog) (rx_op_jmp) loop 0))
+            (rx_patch (inout prog) loop skip (rx_pc (read prog)))
+            (if nullable (then (rx_patch (inout prog) chk 2 (rx_pc (read prog)))))
+            (return)))
+        (let (1 pending) (dbuf_new U32 8))
+        (while (lt32 i hi)
+          (let (w sp) (rx_emit (inout prog) (rx_op_split) 0 0))
+          (rx_patch (inout prog) sp take (rx_pc (read prog)))
+          (dbuf_push pending sp)
+          (rx_gen (read nodes) a (inout prog) (inout nslots))
+          (if (gt32 (rx_pc (read prog)) (rx_max_prog)) (then (break)))
+          (assign i (add32 i 1)))
+        (let (w end) (rx_pc (read prog)))
+        (var j U32 0)
+        (while (lt32 j (dbuf_len pending))
+          (rx_patch (inout prog) (dbuf_get pending j) skip end)
+          (assign j (add32 j 1)))
+        (dbuf_free pending)
+        (return)))))
+
+; Compiles a pattern. ErrSyntax for a malformed pattern, ErrOverflow when
+; the program would exceed 50000 instructions (huge counted repetitions).
+(fn regex_compile (params (read pat (DynBuf U8))) (ret (Res Regex))
+  (body
+    (var ps RxParser (RxParser 0 0 0 false 0))
+    ; Leading (?i): ASCII case-insensitive.
+    (if (ge32 (dbuf_len pat) 4)
+      (then
+        (if (andb (andb (eq8 (dbuf_get pat 0) 40) (eq8 (dbuf_get pat 1) 63)) (andb (eq8 (dbuf_get pat 2) 105) (eq8 (dbuf_get pat 3) 41)))
+          (then
+            (set! ps icase true)
+            (set! ps pos 4)))))
+    (let (1 nodes) (dbuf_new U32 64))
+    (let (1 cls) (dbuf_new U32 16))
+    (let (w root) (rx_parse_alt (read pat) (inout ps) (inout nodes) (inout cls)))
+    (if (andb (eq32 (get ps err) 0) (lt32 (get ps pos) (dbuf_len pat))) (then (set! ps err 1)))
+    (if (ne32 (get ps err) 0)
+      (then
+        (dbuf_free nodes)
+        (dbuf_free cls)
+        (return (Err ErrSyntax))))
+    (let (1 prog) (dbuf_new U32 64))
+    (let (1 nslots) (dbuf_new U32 1))
+    (dbuf_push nslots (mul32 (add32 (get ps ngroups) 1) 2))
+    (let (w _s0) (rx_emit (inout prog) (rx_op_save) 0 0))
+    (rx_gen (read nodes) root (inout prog) (inout nslots))
+    (let (w total) (dbuf_get nslots 0))
+    (dbuf_free nslots)
+    (let (w _s1) (rx_emit (inout prog) (rx_op_save) 1 0))
+    (let (w _m) (rx_emit (inout prog) (rx_op_match) 0 0))
+    (dbuf_free nodes)
+    (if (gt32 (rx_pc (read prog)) (rx_max_prog))
+      (then
+        (dbuf_free prog)
+        (dbuf_free cls)
+        (return (Err ErrOverflow))))
+    (return (Ok (Regex prog cls (get ps ngroups) total)))))
+
+(fn regex_compile_str (params (w pat Str)) (ret (Res Regex))
+  (body
+    (let (1 b) (buf_from_str pat))
+    (let (1 r) (regex_compile (read b)))
+    (dbuf_free b)
+    (return r)))
+
+; ---- Pike VM ----------------------------------------------------------------------
+
+; Thread list: program counters plus nslots capture offsets per thread.
+(struct RxList linear (pcs (DynBuf U32)) (caps (DynBuf U32)))
+
+(fn rx_list_new (params) (ret RxList)
+  (body (return (RxList (dbuf_new U32 16) (dbuf_new U32 64)))))
+
+(fn rx_list_free (params (1 l RxList)) (ret Unit)
+  (body
+    (unpack l (pcs caps))
+    (dbuf_free pcs)
+    (dbuf_free caps)))
+
+(fn rx_list_clear (params (inout l RxList)) (ret Unit)
+  (body
+    (dbuf_clear (field l pcs))
+    (dbuf_clear (field l caps))))
+
+(fn rx_word_at (params (read text (DynBuf U8)) (w i U32)) (ret Bool)
+  (body
+    (if (ge32 i (dbuf_len text)) (then (return false)))
+    (return (rx_is_word (cast U32 (dbuf_get text i))))))
+
+; Follows the empty transitions from pc at text position pos (an explicit
+; stack instead of recursion; SAVE pushes an entry that restores the old
+; register) and appends the threads that reach a consuming instruction or
+; MATCH to the list, highest priority first.
+; cur holds the capture registers of the thread being followed, stack is the
+; explicit work stack and mark[pc] == gen marks the pcs already visited.
+(fn rx_add (params (read re Regex) (read text (DynBuf U8)) (inout cur (DynBuf U32)) (inout stack (DynBuf U32)) (inout mark (DynBuf U32)) (w gen U32) (inout l RxList) (w pc0 U32) (w pos U32)) (ret Unit)
+  (body
+    (let (w n) (dbuf_len text))
+    (dbuf_push stack pc0)
+    (dbuf_push stack 0xFFFFFFFF)
+    (while (gt32 (dbuf_len stack) 0)
+      (let (w tag) (dbuf_pop stack))
+      (let (w v) (dbuf_pop stack))
+      (if (ne32 tag 0xFFFFFFFF)
+        (then
+          ; Restore register tag to v.
+          (dbuf_set cur tag v)
+          (continue)))
+      (let (w pc) v)
+      (if (eq32 (dbuf_get mark pc) gen) (then (continue)))
+      (dbuf_set mark pc gen)
+      (let (w base) (mul32 pc 3))
+      (let (w op) (dbuf_get (field re prog) base))
+      (let (w x) (dbuf_get (field re prog) (add32 base 1)))
+      (let (w y) (dbuf_get (field re prog) (add32 base 2)))
+      (var next U32 0xFFFFFFFF)
+      (if (eq32 op (rx_op_jmp)) (then (assign next x)))
+      (if (eq32 op (rx_op_split))
+        (then
+          (dbuf_push stack y)
+          (dbuf_push stack 0xFFFFFFFF)
+          (assign next x)))
+      (if (eq32 op (rx_op_save))
+        (then
+          (dbuf_push stack (dbuf_get cur x))
+          (dbuf_push stack x)
+          (dbuf_set cur x pos)
+          (assign next (add32 pc 1))))
+      (if (eq32 op (rx_op_progress))
+        (then
+          (if (eq32 (dbuf_get cur x) pos) (then (assign next y)) (else (assign next (add32 pc 1))))))
+      (if (eq32 op (rx_op_bol)) (then (if (eq32 pos 0) (then (assign next (add32 pc 1))))))
+      (if (eq32 op (rx_op_eol)) (then (if (eq32 pos n) (then (assign next (add32 pc 1))))))
+      (if (orb (eq32 op (rx_op_wordb)) (eq32 op (rx_op_nwordb)))
+        (then
+          (var before Bool false)
+          (if (gt32 pos 0) (then (assign before (rx_word_at (read text) (sub32 pos 1)))))
+          (let (w after) (rx_word_at (read text) pos))
+          (let (w at_b) (ne32 (rx_bit before) (rx_bit after)))
+          (if (eq32 op (rx_op_wordb))
+            (then (if at_b (then (assign next (add32 pc 1)))))
+            (else (if (notb at_b) (then (assign next (add32 pc 1))))))))
+      (if (orb (orb (eq32 op (rx_op_char)) (eq32 op (rx_op_class))) (eq32 op (rx_op_match)))
+        (then
+          (dbuf_push (field l pcs) pc)
+          (var i U32 0)
+          (while (lt32 i (dbuf_len cur))
+            (dbuf_push (field l caps) (dbuf_get cur i))
+            (assign i (add32 i 1)))))
+      (if (ne32 next 0xFFFFFFFF)
+        (then
+          (dbuf_push stack next)
+          (dbuf_push stack 0xFFFFFFFF))))))
+
+(fn rx_bit (params (w b Bool)) (ret U32)
+  (body
+    (if b (then (return 1)))
+    (return 0)))
+
+(fn rx_reset_cur (params (inout cur (DynBuf U32))) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len cur))
+      (dbuf_set cur i 0xFFFFFFFF)
+      (assign i (add32 i 1)))))
+
+; Runs the program from `start`. full = true: anchored at start and only a
+; match ending at the end of the text counts. On success the registers of
+; the match are in caps (2 per group, group 0 first; 0xFFFFFFFF = unset).
+(fn rx_run (params (read re Regex) (read text (DynBuf U8)) (w start U32) (w full Bool) (inout caps (DynBuf U32))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len text))
+    (dbuf_clear caps)
+    (if (gt32 start n) (then (return false)))
+    (let (w nslots) (get re nslots))
+    (let (w ncaps) (mul32 (add32 (get re ngroups) 1) 2))
+    (let (w plen) (rx_pc (read (field re prog))))
+    (let (1 cur) (dbuf_new U32 nslots))
+    (let (1 stack) (dbuf_new U32 32))
+    (let (1 mark) (dbuf_new U32 plen))
+    (var gen U32 1)
+    (var i U32 0)
+    (while (lt32 i nslots)
+      (dbuf_push cur 0xFFFFFFFF)
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i plen)
+      (dbuf_push mark 0)
+      (assign i (add32 i 1)))
+    (let (1 clist) (rx_list_new))
+    (let (1 nlist) (rx_list_new))
+    (var matched Bool false)
+    (rx_add (read re) (read text) (inout cur) (inout stack) (inout mark) gen (inout clist) 0 start)
+    (var pos U32 start)
+    (while true
+      (if (eq32 (dbuf_len (field clist pcs)) 0)
+        (then (if (orb matched full) (then (break)))))
+      (assign gen (add32 gen 1))
+      (var t U32 0)
+      (while (lt32 t (dbuf_len (field clist pcs)))
+        (let (w pc) (dbuf_get (field clist pcs) t))
+        (let (w op) (dbuf_get (field re prog) (mul32 pc 3)))
+        (let (w arg) (dbuf_get (field re prog) (add32 (mul32 pc 3) 1)))
+        (let (w cbase) (mul32 t nslots))
+        (if (eq32 op (rx_op_match))
+          (then
+            (if (orb (notb full) (eq32 pos n))
+              (then
+                (dbuf_clear caps)
+                (var k U32 0)
+                (while (lt32 k ncaps)
+                  (dbuf_push caps (dbuf_get (field clist caps) (add32 cbase k)))
+                  (assign k (add32 k 1)))
+                (assign matched true)
+                ; Lower-priority threads are cut.
+                (break)))
+            (assign t (add32 t 1))
+            (continue)))
+        (if (lt32 pos n)
+          (then
+            (let (w ch) (cast U32 (dbuf_get text pos)))
+            (var ok Bool false)
+            (if (eq32 op (rx_op_char)) (then (assign ok (eq32 ch arg))))
+            (if (eq32 op (rx_op_class)) (then (assign ok (rx_class_has (read (field re classes)) arg ch))))
+            (if ok
+              (then
+                (var k U32 0)
+                (while (lt32 k nslots)
+                  (dbuf_set cur k (dbuf_get (field clist caps) (add32 cbase k)))
+                  (assign k (add32 k 1)))
+                (rx_add (read re) (read text) (inout cur) (inout stack) (inout mark) gen (inout nlist) (add32 pc 1) (add32 pos 1))))))
+        (assign t (add32 t 1)))
+      (if (ge32 pos n) (then (break)))
+      (assign pos (add32 pos 1))
+      ; Unanchored search: a new attempt at the next position, with the
+      ; lowest priority, while nothing has matched yet.
+      (if (andb (notb matched) (notb full))
+        (then
+          (rx_reset_cur (inout cur))
+          (rx_add (read re) (read text) (inout cur) (inout stack) (inout mark) gen (inout nlist) 0 pos)))
+      ; clist := nlist
+      (rx_list_clear (inout clist))
+      (var j U32 0)
+      (while (lt32 j (dbuf_len (field nlist pcs)))
+        (dbuf_push (field clist pcs) (dbuf_get (field nlist pcs) j))
+        (assign j (add32 j 1)))
+      (assign j 0)
+      (while (lt32 j (dbuf_len (field nlist caps)))
+        (dbuf_push (field clist caps) (dbuf_get (field nlist caps) j))
+        (assign j (add32 j 1)))
+      (rx_list_clear (inout nlist)))
+    (rx_list_free clist)
+    (rx_list_free nlist)
+    (dbuf_free cur)
+    (dbuf_free stack)
+    (dbuf_free mark)
+    (if (notb matched) (then (dbuf_clear caps)))
+    (return matched)))
+
+; ---- Public matching API ------------------------------------------------------------
+
+; Leftmost-first match at or after `start`: fills caps with 2 * (groups + 1)
+; byte offsets (start, end of the whole match, then of each group; an unset
+; group is 0xFFFFFFFF). Returns false (and leaves caps empty) if none.
+(fn regex_captures (params (read re Regex) (read text (DynBuf U8)) (w start U32) (inout caps (DynBuf U32))) (ret Bool)
+  (body (return (rx_run (read re) (read text) start false (inout caps)))))
+
+; The whole text must match.
+(fn regex_full_match (params (read re Regex) (read text (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 caps) (dbuf_new U32 4))
+    (let (w ok) (rx_run (read re) (read text) 0 true (inout caps)))
+    (dbuf_free caps)
+    (return ok)))
+
+; Some substring matches.
+(fn regex_is_match (params (read re Regex) (read text (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 caps) (dbuf_new U32 4))
+    (let (w ok) (rx_run (read re) (read text) 0 false (inout caps)))
+    (dbuf_free caps)
+    (return ok)))
+
+(fn regex_is_match_str (params (read re Regex) (w text Str)) (ret Bool)
+  (body
+    (let (1 b) (buf_from_str text))
+    (let (w ok) (regex_is_match (read re) (read b)))
+    (dbuf_free b)
+    (return ok)))
+
+; Span of the leftmost-first match at or after `start`.
+(fn regex_find (params (read re Regex) (read text (DynBuf U8)) (w start U32)) (ret (Opt StrSpan))
+  (body
+    (let (1 caps) (dbuf_new U32 4))
+    (let (w ok) (rx_run (read re) (read text) start false (inout caps)))
+    (if (notb ok)
+      (then
+        (dbuf_free caps)
+        (return None)))
+    (let (w s) (dbuf_get caps 0))
+    (let (w e) (dbuf_get caps 1))
+    (dbuf_free caps)
+    (return (Some (StrSpan s (sub32 e s))))))
+
+; Number of non-overlapping matches.
+(fn regex_count (params (read re Regex) (read text (DynBuf U8))) (ret U32)
+  (body
+    (let (1 caps) (dbuf_new U32 4))
+    (var count U32 0)
+    (var p U32 0)
+    (while (le32 p (dbuf_len text))
+      (if (notb (rx_run (read re) (read text) p false (inout caps))) (then (break)))
+      (assign count (add32 count 1))
+      (let (w s) (dbuf_get caps 0))
+      (let (w e) (dbuf_get caps 1))
+      ; An empty match advances one byte so the loop ends.
+      (if (eq32 e s) (then (assign p (add32 e 1))) (else (assign p e))))
+    (dbuf_free caps)
+    (return count)))
+
+; Appends text with every non-overlapping match replaced by repl, in which
+; $0..$9 insert a group (nothing if unset) and $$ a dollar. Returns the
+; number of replacements.
+(fn regex_replace_all (params (read re Regex) (read text (DynBuf U8)) (read repl (DynBuf U8)) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (let (w n) (dbuf_len text))
+    (let (1 caps) (dbuf_new U32 4))
+    (var count U32 0)
+    (var p U32 0)
+    (var copied U32 0)
+    (while (le32 p n)
+      (if (notb (rx_run (read re) (read text) p false (inout caps))) (then (break)))
+      (let (w s) (dbuf_get caps 0))
+      (let (w e) (dbuf_get caps 1))
+      (var i U32 copied)
+      (while (lt32 i s)
+        (dbuf_push out (dbuf_get text i))
+        (assign i (add32 i 1)))
+      (var r U32 0)
+      (while (lt32 r (dbuf_len repl))
+        (let (w ch) (dbuf_get repl r))
+        (var done Bool false)
+        (if (andb (eq8 ch 36) (lt32 (add32 r 1) (dbuf_len repl)))
+          (then
+            (let (w nx) (dbuf_get repl (add32 r 1)))
+            (if (eq8 nx 36)
+              (then
+                (dbuf_push out 36)
+                (assign r (add32 r 2))
+                (assign done true)))
+            (if (byte_is_digit nx)
+              (then
+                (let (w g) (sub32 (cast U32 nx) 48))
+                (if (lt32 (add32 (mul32 g 2) 1) (dbuf_len caps))
+                  (then
+                    (let (w gs) (dbuf_get caps (mul32 g 2)))
+                    (let (w ge) (dbuf_get caps (add32 (mul32 g 2) 1)))
+                    (if (andb (ne32 gs 0xFFFFFFFF) (ne32 ge 0xFFFFFFFF))
+                      (then
+                        (var k U32 gs)
+                        (while (lt32 k ge)
+                          (dbuf_push out (dbuf_get text k))
+                          (assign k (add32 k 1)))))))
+                (assign r (add32 r 2))
+                (assign done true)))))
+        (if (notb done)
+          (then
+            (dbuf_push out ch)
+            (assign r (add32 r 1)))))
+      (assign count (add32 count 1))
+      (assign copied e)
+      (if (eq32 e s)
+        (then
+          (if (lt32 e n) (then (dbuf_push out (dbuf_get text e))))
+          (assign copied (add32 e 1))
+          (assign p (add32 e 1)))
+        (else (assign p e))))
+    (var i U32 copied)
+    (while (lt32 i n)
+      (dbuf_push out (dbuf_get text i))
+      (assign i (add32 i 1)))
+    (dbuf_free caps)
+    (return count)))

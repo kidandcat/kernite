@@ -1,0 +1,349 @@
+; std/bignum.kn - fixed-width unsigned big integers and Montgomery arithmetic.
+; Zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, strict C99 without UB.
+;
+; A number is a (DynBuf U32) of little-endian 32-bit limbs; the functions
+; that combine two numbers expect them to have the same number of limbs
+; (the width of the modulus). Products use native U64. Montgomery
+; multiplication (CIOS) works for any odd modulus, which covers RSA moduli
+; and the primes and group orders of the NIST curves (std/ecdsa.kn).
+;
+; This module is for signature *verification* (std/rsa.kn, std/ecdsa.kn):
+; all inputs are public, so the code is not constant-time.
+
+(import "result.kn")
+(import "str.kn")
+
+; n zero limbs.
+(fn bn_zero (params (w n U32)) (ret (DynBuf U32))
+  (body
+    (let (1 a) (dbuf_new U32 n))
+    (while (lt32 (dbuf_len a) n) (dbuf_push a 0))
+    (return a)))
+
+(fn bn_copy (params (read a (DynBuf U32))) (ret (DynBuf U32))
+  (body
+    (let (1 c) (dbuf_new U32 (dbuf_len a)))
+    (var i U32 0)
+    (while (lt32 i (dbuf_len a))
+      (dbuf_push c (dbuf_get a i))
+      (assign i (add32 i 1)))
+    (return c)))
+
+(fn bn_assign (params (inout dst (DynBuf U32)) (read src (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear dst)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len src))
+      (dbuf_push dst (dbuf_get src i))
+      (assign i (add32 i 1)))))
+
+(fn bn_is_zero (params (read a (DynBuf U32))) (ret Bool)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len a))
+      (if (ne32 (dbuf_get a i) 0) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+(fn bn_is_one (params (read a (DynBuf U32))) (ret Bool)
+  (body
+    (if (eq32 (dbuf_len a) 0) (then (return false)))
+    (if (ne32 (dbuf_get a 0) 1) (then (return false)))
+    (var i U32 1)
+    (while (lt32 i (dbuf_len a))
+      (if (ne32 (dbuf_get a i) 0) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; Compares two numbers of any widths.
+(fn bn_cmp (params (read a (DynBuf U32)) (read b (DynBuf U32))) (ret Ord)
+  (body
+    (var i U32 (dbuf_len a))
+    (if (lt32 i (dbuf_len b)) (then (assign i (dbuf_len b))))
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (var x U32 0)
+      (var y U32 0)
+      (if (lt32 i (dbuf_len a)) (then (assign x (dbuf_get a i))))
+      (if (lt32 i (dbuf_len b)) (then (assign y (dbuf_get b i))))
+      (if (lt32 x y) (then (return OrdLt)))
+      (if (gt32 x y) (then (return OrdGt))))
+    (return OrdEq)))
+
+(fn bn_lt (params (read a (DynBuf U32)) (read b (DynBuf U32))) (ret Bool)
+  (body (return (ord_is_lt (bn_cmp (read a) (read b))))))
+
+(fn bn_eq (params (read a (DynBuf U32)) (read b (DynBuf U32))) (ret Bool)
+  (body (return (ord_is_eq (bn_cmp (read a) (read b))))))
+
+; Number of significant bits.
+(fn bn_bit_len (params (read a (DynBuf U32))) (ret U32)
+  (body
+    (var i U32 (dbuf_len a))
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (var x U32 (dbuf_get a i))
+      (if (ne32 x 0)
+        (then
+          (var bits U32 0)
+          (while (ne32 x 0)
+            (assign bits (add32 bits 1))
+            (assign x (shr32 x 1)))
+          (return (add32 (mul32 i 32) bits)))))
+    (return 0)))
+
+(fn bn_bit (params (read a (DynBuf U32)) (w i U32)) (ret Bool)
+  (body
+    (let (w limb) (shr32 i 5))
+    (if (ge32 limb (dbuf_len a)) (then (return false)))
+    (return (ne32 (and32 (shr32 (dbuf_get a limb) (and32 i 31)) 1) 0))))
+
+; a += b (same width); returns the carry out.
+(fn bn_add_in (params (inout a (DynBuf U32)) (read b (DynBuf U32))) (ret U32)
+  (body
+    (var carry U64 0)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len a))
+      (let (w s) (add64 (add64 (cast U64 (dbuf_get a i)) (cast U64 (dbuf_get b i))) carry))
+      (dbuf_set a i (cast U32 s))
+      (assign carry (shr64 s 32))
+      (assign i (add32 i 1)))
+    (return (cast U32 carry))))
+
+; a -= b (same width); returns the borrow out (1 if b > a).
+(fn bn_sub_in (params (inout a (DynBuf U32)) (read b (DynBuf U32))) (ret U32)
+  (body
+    (var borrow U64 0)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len a))
+      (let (w x) (cast U64 (dbuf_get a i)))
+      (let (w y) (add64 (cast U64 (dbuf_get b i)) borrow))
+      (dbuf_set a i (cast U32 (sub64 x y)))
+      (if (lt64 x y) (then (assign borrow 1)) (else (assign borrow 0)))
+      (assign i (add32 i 1)))
+    (return (cast U32 borrow))))
+
+; Reads big-endian bytes b[off..off+len) into exactly `limbs` limbs (leading
+; zero bytes are skipped). Returns false if the value does not fit.
+(fn bn_from_be (params (read b (DynBuf U8)) (w off U32) (w len U32) (w limbs U32) (inout out (DynBuf U32))) (ret Bool)
+  (body
+    (dbuf_clear out)
+    (while (lt32 (dbuf_len out) limbs) (dbuf_push out 0))
+    (if (gt32 (add32 off len) (dbuf_len b)) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i len)
+      ; Byte i from the end.
+      (let (w byte) (dbuf_get b (sub32 (add32 off (sub32 len 1)) i)))
+      (let (w limb) (shr32 i 2))
+      (if (ge32 limb limbs)
+        (then (if (ne8 byte 0) (then (return false))))
+        (else (dbuf_set out limb (or32 (dbuf_get out limb) (shl32 (cast U32 byte) (mul32 (and32 i 3) 8))))))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; Parses a hex literal (an even or odd number of digits) into `limbs` limbs.
+(fn bn_from_hex (params (w hex Str) (w limbs U32)) (ret (DynBuf U32))
+  (body
+    (let (1 out) (bn_zero limbs))
+    (let (w n) (str_len hex))
+    (var i U32 0)
+    (while (lt32 i n)
+      ; Digit i from the end.
+      (var v U32 0)
+      (match (byte_hex_val (str_get hex (sub32 (sub32 n 1) i)))
+        ((Some d) (assign v (cast U32 d)))
+        ((None)))
+      (let (w limb) (shr32 i 3))
+      (if (lt32 limb limbs) (then (dbuf_set out limb (or32 (dbuf_get out limb) (shl32 v (mul32 (and32 i 7) 4))))))
+      (assign i (add32 i 1)))
+    (return out)))
+
+; Appends a as exactly nbytes big-endian bytes (high limbs beyond nbytes are
+; dropped).
+(fn bn_to_be (params (read a (DynBuf U32)) (w nbytes U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var i U32 nbytes)
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (let (w limb) (shr32 i 2))
+      (var byte U8 0)
+      (if (lt32 limb (dbuf_len a)) (then (assign byte (cast U8 (shr32 (dbuf_get a limb) (mul32 (and32 i 3) 8))))))
+      (dbuf_push out byte))))
+
+; ---- Montgomery arithmetic ------------------------------------------------------------
+
+; Context for an odd modulus n of `len` limbs: R = 2^(32 len), rr = R^2 mod n
+; and n0 = -n^-1 mod 2^32.
+(struct BnMont linear
+  (n (DynBuf U32))
+  (rr (DynBuf U32))
+  (n0 U32)
+  (len U32))
+
+(fn bn_mont_free (params (1 m BnMont)) (ret Unit)
+  (body
+    (unpack m (n rr n0 len))
+    (dbuf_free n)
+    (dbuf_free rr)))
+
+(fn bn_mont_len (params (read m BnMont)) (ret U32)
+  (body (return (get m len))))
+
+; Builds the context; the modulus must be odd and > 1 (ErrInvalid otherwise).
+(fn bn_mont_new (params (read n (DynBuf U32))) (ret (Res BnMont))
+  (body
+    (let (w len) (dbuf_len n))
+    (if (eq32 len 0) (then (return (Err ErrInvalid))))
+    (if (eq32 (and32 (dbuf_get n 0) 1) 0) (then (return (Err ErrInvalid))))
+    (if (bn_is_one (read n)) (then (return (Err ErrInvalid))))
+    ; Newton iteration for n[0]^-1 mod 2^32 (each step doubles the bits).
+    (let (w n_0) (dbuf_get n 0))
+    (var inv U32 1)
+    (var k U32 0)
+    (while (lt32 k 5)
+      (assign inv (mul32 inv (sub32 2 (mul32 n_0 inv))))
+      (assign k (add32 k 1)))
+    ; rr = 2^(64 len) mod n by doubling 1 with a conditional subtraction.
+    (let (1 rr) (bn_zero len))
+    (dbuf_set rr 0 1)
+    (var i U32 0)
+    (while (lt32 i (mul32 64 len))
+      (var carry U32 0)
+      (var j U32 0)
+      (while (lt32 j len)
+        (let (w v) (dbuf_get rr j))
+        (dbuf_set rr j (or32 (shl32 v 1) carry))
+        (assign carry (shr32 v 31))
+        (assign j (add32 j 1)))
+      (if (orb (ne32 carry 0) (notb (bn_lt (read rr) (read n))))
+        (then (let (w _b) (bn_sub_in (inout rr) (read n)))))
+      (assign i (add32 i 1)))
+    (return (Ok (BnMont (bn_copy (read n)) rr (sub32 0 inv) len)))))
+
+; out = a * b * R^-1 mod n, for a, b < n (CIOS). out may not alias a or b.
+(fn bn_mont_mul (params (read m BnMont) (read a (DynBuf U32)) (read b (DynBuf U32)) (inout out (DynBuf U32))) (ret Unit)
+  (body
+    (let (w len) (get m len))
+    (let (w n0) (get m n0))
+    (let (1 t) (bn_zero (add32 len 2)))
+    (var i U32 0)
+    (while (lt32 i len)
+      (let (w bi) (cast U64 (dbuf_get b i)))
+      (var c U64 0)
+      (var j U32 0)
+      (while (lt32 j len)
+        (let (w s) (add64 (add64 (cast U64 (dbuf_get t j)) (mul64 (cast U64 (dbuf_get a j)) bi)) c))
+        (dbuf_set t j (cast U32 s))
+        (assign c (shr64 s 32))
+        (assign j (add32 j 1)))
+      (let (w s1) (add64 (cast U64 (dbuf_get t len)) c))
+      (dbuf_set t len (cast U32 s1))
+      (dbuf_set t (add32 len 1) (cast U32 (shr64 s1 32)))
+      (let (w mm) (cast U64 (mul32 (dbuf_get t 0) n0)))
+      (let (w s2) (add64 (cast U64 (dbuf_get t 0)) (mul64 mm (cast U64 (dbuf_get (field m n) 0)))))
+      (assign c (shr64 s2 32))
+      (assign j 1)
+      (while (lt32 j len)
+        (let (w s) (add64 (add64 (cast U64 (dbuf_get t j)) (mul64 mm (cast U64 (dbuf_get (field m n) j)))) c))
+        (dbuf_set t (sub32 j 1) (cast U32 s))
+        (assign c (shr64 s 32))
+        (assign j (add32 j 1)))
+      (let (w s3) (add64 (cast U64 (dbuf_get t len)) c))
+      (dbuf_set t (sub32 len 1) (cast U32 s3))
+      (dbuf_set t len (add32 (dbuf_get t (add32 len 1)) (cast U32 (shr64 s3 32))))
+      (assign i (add32 i 1)))
+    (dbuf_clear out)
+    (var k U32 0)
+    (while (lt32 k len)
+      (dbuf_push out (dbuf_get t k))
+      (assign k (add32 k 1)))
+    (if (orb (ne32 (dbuf_get t len) 0) (notb (bn_lt (read out) (read (field m n)))))
+      (then (let (w _b) (bn_sub_in (inout out) (read (field m n))))))
+    (dbuf_free t)))
+
+; a := a * b * R^-1 mod n.
+(fn bn_mont_mul_in (params (read m BnMont) (inout a (DynBuf U32)) (read b (DynBuf U32))) (ret Unit)
+  (body
+    (let (1 r) (dbuf_new U32 (get m len)))
+    (bn_mont_mul (read m) (read a) (read b) (inout r))
+    (bn_assign (inout a) (read r))
+    (dbuf_free r)))
+
+(fn bn_mont_sqr_in (params (read m BnMont) (inout a (DynBuf U32))) (ret Unit)
+  (body
+    (let (1 r) (dbuf_new U32 (get m len)))
+    (bn_mont_mul (read m) (read a) (read a) (inout r))
+    (bn_assign (inout a) (read r))
+    (dbuf_free r)))
+
+; Into the Montgomery domain: a * R mod n (a < n).
+(fn bn_mont_to (params (read m BnMont) (inout a (DynBuf U32))) (ret Unit)
+  (body (bn_mont_mul_in (read m) (inout a) (read (field m rr)))))
+
+; Out of the Montgomery domain: a * R^-1 mod n.
+(fn bn_mont_from (params (read m BnMont) (inout a (DynBuf U32))) (ret Unit)
+  (body
+    (let (1 one) (bn_zero (get m len)))
+    (dbuf_set one 0 1)
+    (bn_mont_mul_in (read m) (inout a) (read one))
+    (dbuf_free one)))
+
+; R mod n: the Montgomery form of 1.
+(fn bn_mont_one (params (read m BnMont)) (ret (DynBuf U32))
+  (body
+    (let (1 one) (bn_zero (get m len)))
+    (dbuf_set one 0 1)
+    (bn_mont_to (read m) (inout one))
+    (return one)))
+
+; a := a^e in the Montgomery domain (a in Montgomery form; e as limbs, any
+; width). Left-to-right square-and-multiply.
+(fn bn_mont_pow_in (params (read m BnMont) (inout a (DynBuf U32)) (read e (DynBuf U32))) (ret Unit)
+  (body
+    (let (1 base) (bn_copy (read a)))
+    (let (1 acc) (bn_mont_one (read m)))
+    (var i U32 (bn_bit_len (read e)))
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (bn_mont_sqr_in (read m) (inout acc))
+      (if (bn_bit (read e) i) (then (bn_mont_mul_in (read m) (inout acc) (read base)))))
+    (bn_assign (inout a) (read acc))
+    (dbuf_free acc)
+    (dbuf_free base)))
+
+; a := a^e mod n in the normal domain (a < n).
+(fn bn_mod_pow_in (params (read m BnMont) (inout a (DynBuf U32)) (read e (DynBuf U32))) (ret Unit)
+  (body
+    (bn_mont_to (read m) (inout a))
+    (bn_mont_pow_in (read m) (inout a) (read e))
+    (bn_mont_from (read m) (inout a))))
+
+; a := (a + b) mod n, for a, b < n.
+(fn bn_mod_add_in (params (read m BnMont) (inout a (DynBuf U32)) (read b (DynBuf U32))) (ret Unit)
+  (body
+    (let (w carry) (bn_add_in (inout a) (read b)))
+    (if (orb (ne32 carry 0) (notb (bn_lt (read a) (read (field m n)))))
+      (then (let (w _b) (bn_sub_in (inout a) (read (field m n))))))))
+
+; a := (a - b) mod n, for a, b < n.
+(fn bn_mod_sub_in (params (read m BnMont) (inout a (DynBuf U32)) (read b (DynBuf U32))) (ret Unit)
+  (body
+    (let (w borrow) (bn_sub_in (inout a) (read b)))
+    (if (ne32 borrow 0) (then (let (w _c) (bn_add_in (inout a) (read (field m n))))))))
+
+; a := a mod n for a < 2n (one conditional subtraction).
+(fn bn_mod_reduce_once (params (read m BnMont) (inout a (DynBuf U32))) (ret Unit)
+  (body
+    (if (notb (bn_lt (read a) (read (field m n))))
+      (then (let (w _b) (bn_sub_in (inout a) (read (field m n))))))))
+
+; a := a^-1 mod n for a prime n (Fermat: a^(n-2)), in the Montgomery domain.
+(fn bn_mont_inv_prime_in (params (read m BnMont) (inout a (DynBuf U32))) (ret Unit)
+  (body
+    (let (1 e) (bn_copy (read (field m n))))
+    (let (1 two) (bn_zero (get m len)))
+    (dbuf_set two 0 2)
+    (let (w _b) (bn_sub_in (inout e) (read two)))
+    (dbuf_free two)
+    (bn_mont_pow_in (read m) (inout a) (read e))
+    (dbuf_free e)))

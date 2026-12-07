@@ -1,0 +1,395 @@
+; std/ecdsa.kn - ECDSA signature verification (FIPS 186-5 / SEC 1) on the
+; NIST curves P-256 (secp256r1) and P-384 (secp384r1).
+; Zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, strict C99 without UB.
+;
+; Field and scalar arithmetic use the generic Montgomery code of
+; std/bignum.kn; points are in Jacobian coordinates (a = -3 doubling) and
+; u1*G + u2*Q is computed with Shamir's trick. Verification only: public
+; inputs, not constant-time.
+
+(import "result.kn")
+(import "str.kn")
+(import "bignum.kn")
+
+; Curve ids.
+(fn ec_p256 (params) (ret U32) (body (return 1)))
+(fn ec_p384 (params) (ret U32) (body (return 2)))
+
+; Coordinate / scalar size in bytes (0 for an unknown id).
+(fn ec_coord_len (params (w curve U32)) (ret U32)
+  (body
+    (if (eq32 curve 1) (then (return 32)))
+    (if (eq32 curve 2) (then (return 48)))
+    (return 0)))
+
+(fn ec_hex_p (params (w curve U32)) (ret Str)
+  (body
+    (if (eq32 curve 1) (then (return "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")))
+    (return "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff")))
+
+(fn ec_hex_n (params (w curve U32)) (ret Str)
+  (body
+    (if (eq32 curve 1) (then (return "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")))
+    (return "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")))
+
+(fn ec_hex_b (params (w curve U32)) (ret Str)
+  (body
+    (if (eq32 curve 1) (then (return "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")))
+    (return "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef")))
+
+(fn ec_hex_gx (params (w curve U32)) (ret Str)
+  (body
+    (if (eq32 curve 1) (then (return "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")))
+    (return "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")))
+
+(fn ec_hex_gy (params (w curve U32)) (ret Str)
+  (body
+    (if (eq32 curve 1) (then (return "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")))
+    (return "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")))
+
+; Jacobian point (X : Y : Z) with coordinates in the Montgomery domain of p;
+; Z = 0 is the point at infinity.
+(struct EcPoint linear (x (DynBuf U32)) (y (DynBuf U32)) (z (DynBuf U32)))
+
+(fn ec_point_free (params (1 pt EcPoint)) (ret Unit)
+  (body
+    (unpack pt (x y z))
+    (dbuf_free x)
+    (dbuf_free y)
+    (dbuf_free z)))
+
+(fn ec_point_copy (params (read pt EcPoint)) (ret EcPoint)
+  (body (return (EcPoint (bn_copy (read (field pt x))) (bn_copy (read (field pt y))) (bn_copy (read (field pt z)))))))
+
+(fn ec_point_assign (params (inout dst EcPoint) (read src EcPoint)) (ret Unit)
+  (body
+    (bn_assign (inout (field dst x)) (read (field src x)))
+    (bn_assign (inout (field dst y)) (read (field src y)))
+    (bn_assign (inout (field dst z)) (read (field src z)))))
+
+(fn ec_is_inf (params (read pt EcPoint)) (ret Bool)
+  (body (return (bn_is_zero (read (field pt z))))))
+
+; a := k * a for a small k (by repeated modular addition).
+(fn ec_mul_small (params (read fp BnMont) (inout a (DynBuf U32)) (w k U32)) (ret Unit)
+  (body
+    (let (1 base) (bn_copy (read a)))
+    (var i U32 1)
+    (while (lt32 i k)
+      (bn_mod_add_in (read fp) (inout a) (read base))
+      (assign i (add32 i 1)))
+    (dbuf_free base)))
+
+; Doubling with a = -3 (dbl-2001-b): delta = Z^2, gamma = Y^2, beta = X gamma,
+; alpha = 3 (X - delta)(X + delta), X3 = alpha^2 - 8 beta,
+; Z3 = (Y + Z)^2 - gamma - delta, Y3 = alpha (4 beta - X3) - 8 gamma^2.
+(fn ec_double (params (read fp BnMont) (inout pt EcPoint)) (ret Unit)
+  (body
+    (if (ec_is_inf (read pt)) (then (return)))
+    (let (1 delta) (bn_copy (read (field pt z))))
+    (bn_mont_sqr_in (read fp) (inout delta))
+    (let (1 gamma) (bn_copy (read (field pt y))))
+    (bn_mont_sqr_in (read fp) (inout gamma))
+    (let (1 beta) (bn_copy (read (field pt x))))
+    (bn_mont_mul_in (read fp) (inout beta) (read gamma))
+    (let (1 t1) (bn_copy (read (field pt x))))
+    (bn_mod_sub_in (read fp) (inout t1) (read delta))
+    (let (1 t2) (bn_copy (read (field pt x))))
+    (bn_mod_add_in (read fp) (inout t2) (read delta))
+    (bn_mont_mul_in (read fp) (inout t1) (read t2))
+    (ec_mul_small (read fp) (inout t1) 3)
+    ; t1 = alpha
+    (let (1 x3) (bn_copy (read t1)))
+    (bn_mont_sqr_in (read fp) (inout x3))
+    (let (1 b8) (bn_copy (read beta)))
+    (ec_mul_small (read fp) (inout b8) 8)
+    (bn_mod_sub_in (read fp) (inout x3) (read b8))
+    ; Z3 = (Y + Z)^2 - gamma - delta
+    (let (1 z3) (bn_copy (read (field pt y))))
+    (bn_mod_add_in (read fp) (inout z3) (read (field pt z)))
+    (bn_mont_sqr_in (read fp) (inout z3))
+    (bn_mod_sub_in (read fp) (inout z3) (read gamma))
+    (bn_mod_sub_in (read fp) (inout z3) (read delta))
+    ; Y3 = alpha (4 beta - X3) - 8 gamma^2
+    (let (1 y3) (bn_copy (read beta)))
+    (ec_mul_small (read fp) (inout y3) 4)
+    (bn_mod_sub_in (read fp) (inout y3) (read x3))
+    (bn_mont_mul_in (read fp) (inout y3) (read t1))
+    (bn_mont_sqr_in (read fp) (inout gamma))
+    (ec_mul_small (read fp) (inout gamma) 8)
+    (bn_mod_sub_in (read fp) (inout y3) (read gamma))
+    (bn_assign (inout (field pt x)) (read x3))
+    (bn_assign (inout (field pt y)) (read y3))
+    (bn_assign (inout (field pt z)) (read z3))
+    (dbuf_free delta)
+    (dbuf_free gamma)
+    (dbuf_free beta)
+    (dbuf_free t1)
+    (dbuf_free t2)
+    (dbuf_free x3)
+    (dbuf_free b8)
+    (dbuf_free z3)
+    (dbuf_free y3)))
+
+; a := a + b (general Jacobian addition; doubles when a = b).
+(fn ec_add (params (read fp BnMont) (inout a EcPoint) (read b EcPoint)) (ret Unit)
+  (body
+    (if (ec_is_inf (read b)) (then (return)))
+    (if (ec_is_inf (read a))
+      (then
+        (ec_point_assign (inout a) (read b))
+        (return)))
+    (let (1 z1z1) (bn_copy (read (field a z))))
+    (bn_mont_sqr_in (read fp) (inout z1z1))
+    (let (1 z2z2) (bn_copy (read (field b z))))
+    (bn_mont_sqr_in (read fp) (inout z2z2))
+    (let (1 u1) (bn_copy (read (field a x))))
+    (bn_mont_mul_in (read fp) (inout u1) (read z2z2))
+    (let (1 u2) (bn_copy (read (field b x))))
+    (bn_mont_mul_in (read fp) (inout u2) (read z1z1))
+    (let (1 s1) (bn_copy (read (field a y))))
+    (bn_mont_mul_in (read fp) (inout s1) (read (field b z)))
+    (bn_mont_mul_in (read fp) (inout s1) (read z2z2))
+    (let (1 s2) (bn_copy (read (field b y))))
+    (bn_mont_mul_in (read fp) (inout s2) (read (field a z)))
+    (bn_mont_mul_in (read fp) (inout s2) (read z1z1))
+    ; H = U2 - U1, r = S2 - S1
+    (bn_mod_sub_in (read fp) (inout u2) (read u1))
+    (bn_mod_sub_in (read fp) (inout s2) (read s1))
+    (var mode U32 0)
+    (if (bn_is_zero (read u2))
+      (then (if (bn_is_zero (read s2)) (then (assign mode 1)) (else (assign mode 2)))))
+    (if (eq32 mode 0)
+      (then
+        (let (1 hh) (bn_copy (read u2)))
+        (bn_mont_sqr_in (read fp) (inout hh))
+        (let (1 hhh) (bn_copy (read hh)))
+        (bn_mont_mul_in (read fp) (inout hhh) (read u2))
+        (let (1 v) (bn_copy (read u1)))
+        (bn_mont_mul_in (read fp) (inout v) (read hh))
+        ; X3 = r^2 - HHH - 2V
+        (let (1 x3) (bn_copy (read s2)))
+        (bn_mont_sqr_in (read fp) (inout x3))
+        (bn_mod_sub_in (read fp) (inout x3) (read hhh))
+        (bn_mod_sub_in (read fp) (inout x3) (read v))
+        (bn_mod_sub_in (read fp) (inout x3) (read v))
+        ; Y3 = r (V - X3) - S1 HHH
+        (bn_mod_sub_in (read fp) (inout v) (read x3))
+        (bn_mont_mul_in (read fp) (inout v) (read s2))
+        (bn_mont_mul_in (read fp) (inout s1) (read hhh))
+        (bn_mod_sub_in (read fp) (inout v) (read s1))
+        ; Z3 = Z1 Z2 H
+        (let (1 z3) (bn_copy (read (field a z))))
+        (bn_mont_mul_in (read fp) (inout z3) (read (field b z)))
+        (bn_mont_mul_in (read fp) (inout z3) (read u2))
+        (bn_assign (inout (field a x)) (read x3))
+        (bn_assign (inout (field a y)) (read v))
+        (bn_assign (inout (field a z)) (read z3))
+        (dbuf_free hh)
+        (dbuf_free hhh)
+        (dbuf_free v)
+        (dbuf_free x3)
+        (dbuf_free z3)))
+    (if (eq32 mode 1) (then (ec_double (read fp) (inout a))))
+    (if (eq32 mode 2)
+      (then
+        ; a = -b: the sum is the point at infinity.
+        (let (1 zero) (bn_zero (bn_mont_len (read fp))))
+        (bn_assign (inout (field a z)) (read zero))
+        (dbuf_free zero)))
+    (dbuf_free z1z1)
+    (dbuf_free z2z2)
+    (dbuf_free u1)
+    (dbuf_free u2)
+    (dbuf_free s1)
+    (dbuf_free s2)))
+
+; Affine point from big-endian x, y at b[off..+2 len); checks x, y < p and
+; y^2 = x^3 - 3x + b. ErrInvalid otherwise.
+(fn ec_point_from_affine (params (read fp BnMont) (w curve U32) (read b (DynBuf U8)) (w off U32)) (ret (Res EcPoint))
+  (body
+    (let (w cl) (ec_coord_len curve))
+    (let (w limbs) (bn_mont_len (read fp)))
+    (let (1 x) (dbuf_new U32 limbs))
+    (let (1 y) (dbuf_new U32 limbs))
+    (let (w okx) (bn_from_be (read b) off cl limbs (inout x)))
+    (let (w oky) (bn_from_be (read b) (add32 off cl) cl limbs (inout y)))
+    (var ok Bool (andb okx oky))
+    (if (notb (bn_lt (read x) (read (field fp n)))) (then (assign ok false)))
+    (if (notb (bn_lt (read y) (read (field fp n)))) (then (assign ok false)))
+    (if (notb ok)
+      (then
+        (dbuf_free x)
+        (dbuf_free y)
+        (return (Err ErrInvalid))))
+    (bn_mont_to (read fp) (inout x))
+    (bn_mont_to (read fp) (inout y))
+    ; lhs = y^2, rhs = x^3 - 3x + b
+    (let (1 lhs) (bn_copy (read y)))
+    (bn_mont_sqr_in (read fp) (inout lhs))
+    (let (1 rhs) (bn_copy (read x)))
+    (bn_mont_sqr_in (read fp) (inout rhs))
+    (bn_mont_mul_in (read fp) (inout rhs) (read x))
+    (let (1 x3) (bn_copy (read x)))
+    (ec_mul_small (read fp) (inout x3) 3)
+    (bn_mod_sub_in (read fp) (inout rhs) (read x3))
+    (let (1 cb) (bn_from_hex (ec_hex_b curve) limbs))
+    (bn_mont_to (read fp) (inout cb))
+    (bn_mod_add_in (read fp) (inout rhs) (read cb))
+    (let (w on_curve) (bn_eq (read lhs) (read rhs)))
+    (dbuf_free lhs)
+    (dbuf_free rhs)
+    (dbuf_free x3)
+    (dbuf_free cb)
+    (if (notb on_curve)
+      (then
+        (dbuf_free x)
+        (dbuf_free y)
+        (return (Err ErrInvalid))))
+    (return (Ok (EcPoint x y (bn_mont_one (read fp)))))))
+
+; Reads a DER INTEGER at b[p] into `limbs` limbs; returns the offset after it
+; or 0 on error (also for negative values and non-minimal encodings).
+(fn ec_der_int (params (read b (DynBuf U8)) (w p U32) (w end U32) (w limbs U32) (inout out (DynBuf U32))) (ret U32)
+  (body
+    (if (ge32 (add32 p 2) end) (then (return 0)))
+    (if (ne8 (dbuf_get b p) 0x02) (then (return 0)))
+    (let (w len) (cast U32 (dbuf_get b (add32 p 1))))
+    (if (orb (eq32 len 0) (ge32 len 0x80)) (then (return 0)))
+    (let (w q) (add32 p 2))
+    (if (gt32 len (sub32 end q)) (then (return 0)))
+    (let (w first) (dbuf_get b q))
+    (if (ge8 first 0x80) (then (return 0)))
+    (if (andb (eq8 first 0) (gt32 len 1))
+      (then (if (lt8 (dbuf_get b (add32 q 1)) 0x80) (then (return 0)))))
+    (if (notb (bn_from_be (read b) q len limbs (inout out))) (then (return 0)))
+    (return (add32 q len))))
+
+; Verifies a DER ECDSA-Sig-Value (SEQUENCE { r INTEGER, s INTEGER }) at
+; sig[off..+len) over a message digest, with the public key given as an
+; uncompressed SEC 1 point (04 || X || Y) at key[koff..+klen). The digest is
+; truncated to the bit length of n (FIPS 186-5).
+(fn ecdsa_verify (params (w curve U32) (read key (DynBuf U8)) (w koff U32) (w klen U32) (read digest (DynBuf U8)) (read sig (DynBuf U8)) (w off U32) (w len U32)) (ret Bool)
+  (body
+    (let (w cl) (ec_coord_len curve))
+    (if (eq32 cl 0) (then (return false)))
+    (if (ne32 klen (add32 (mul32 cl 2) 1)) (then (return false)))
+    (if (ne8 (dbuf_get key koff) 4) (then (return false)))
+    (let (w limbs) (div32 cl 4))
+    ; Signature: 30 L 02 .. r 02 .. s (P-384 signatures stay below 128 bytes).
+    (let (w end) (add32 off len))
+    (if (orb (lt32 len 8) (gt32 end (dbuf_len sig))) (then (return false)))
+    (if (ne8 (dbuf_get sig off) 0x30) (then (return false)))
+    (if (ne32 (cast U32 (dbuf_get sig (add32 off 1))) (sub32 len 2)) (then (return false)))
+    (let (1 r) (dbuf_new U32 limbs))
+    (let (1 s) (dbuf_new U32 limbs))
+    (let (w p1) (ec_der_int (read sig) (add32 off 2) end limbs (inout r)))
+    (var p2 U32 0)
+    (if (ne32 p1 0) (then (assign p2 (ec_der_int (read sig) p1 end limbs (inout s)))))
+    (let (1 nn) (bn_from_hex (ec_hex_n curve) limbs))
+    (var ok Bool (eq32 p2 end))
+    (if ok
+      (then
+        (if (orb (bn_is_zero (read r)) (bn_is_zero (read s))) (then (assign ok false)))
+        (if (orb (notb (bn_lt (read r) (read nn))) (notb (bn_lt (read s) (read nn)))) (then (assign ok false)))))
+    (let (1 pm) (bn_from_hex (ec_hex_p curve) limbs))
+    (let (1 rp) (bn_mont_new (read pm)))
+    (let (1 rn) (bn_mont_new (read nn)))
+    (dbuf_free pm)
+    (dbuf_free nn)
+    (match rp
+      ((Err _)
+        (res_bn_mont_free_ec rn)
+        (dbuf_free r)
+        (dbuf_free s)
+        (return false))
+      ((Ok fp)
+        (match rn
+          ((Err _)
+            (bn_mont_free fp)
+            (dbuf_free r)
+            (dbuf_free s)
+            (return false))
+          ((Ok fn_)
+            (if ok (then (assign ok (ecdsa_verify_core curve (read fp) (read fn_) (read key) (add32 koff 1) (read digest) (read r) (read s)))))
+            (bn_mont_free fp)
+            (bn_mont_free fn_)
+            (dbuf_free r)
+            (dbuf_free s)
+            (return ok)))))))
+
+(fn res_bn_mont_free_ec (params (1 r (Res BnMont))) (ret Unit)
+  (body
+    (match r
+      ((Ok m) (bn_mont_free m))
+      ((Err _)))))
+
+(fn ecdsa_verify_core (params (w curve U32) (read fp BnMont) (read fnn BnMont) (read key (DynBuf U8)) (w xy_off U32) (read digest (DynBuf U8)) (read r (DynBuf U32)) (read s (DynBuf U32))) (ret Bool)
+  (body
+    (let (w cl) (ec_coord_len curve))
+    (let (w limbs) (div32 cl 4))
+    (let (1 rq) (ec_point_from_affine (read fp) curve (read key) xy_off))
+    (match rq
+      ((Err _) (return false))
+      ((Ok q)
+        ; e = leftmost min(hash, n) bytes of the digest (both are whole bytes).
+        (var elen U32 (dbuf_len digest))
+        (if (gt32 elen cl) (then (assign elen cl)))
+        (let (1 e) (dbuf_new U32 limbs))
+        (let (w _e) (bn_from_be (read digest) 0 elen limbs (inout e)))
+        (bn_mod_reduce_once (read fnn) (inout e))
+        ; w = s^-1, u1 = e w, u2 = r w (mod n)
+        (let (1 wi) (bn_copy (read s)))
+        (bn_mont_to (read fnn) (inout wi))
+        (bn_mont_inv_prime_in (read fnn) (inout wi))
+        (let (1 u1) (bn_copy (read e)))
+        (bn_mont_to (read fnn) (inout u1))
+        (bn_mont_mul_in (read fnn) (inout u1) (read wi))
+        (bn_mont_from (read fnn) (inout u1))
+        (let (1 u2) (bn_copy (read r)))
+        (bn_mont_to (read fnn) (inout u2))
+        (bn_mont_mul_in (read fnn) (inout u2) (read wi))
+        (bn_mont_from (read fnn) (inout u2))
+        ; G, G + Q, then the joint double-and-add.
+        (let (1 gx) (bn_from_hex (ec_hex_gx curve) limbs))
+        (let (1 gy) (bn_from_hex (ec_hex_gy curve) limbs))
+        (bn_mont_to (read fp) (inout gx))
+        (bn_mont_to (read fp) (inout gy))
+        (let (1 g) (EcPoint gx gy (bn_mont_one (read fp))))
+        (let (1 gq) (ec_point_copy (read g)))
+        (ec_add (read fp) (inout gq) (read q))
+        (let (1 acc) (EcPoint (bn_mont_one (read fp)) (bn_mont_one (read fp)) (bn_zero limbs)))
+        (var i U32 (mul32 cl 8))
+        (while (gt32 i 0)
+          (assign i (sub32 i 1))
+          (ec_double (read fp) (inout acc))
+          (let (w b1) (bn_bit (read u1) i))
+          (let (w b2) (bn_bit (read u2) i))
+          (if (andb b1 b2)
+            (then (ec_add (read fp) (inout acc) (read gq)))
+            (else
+              (if b1 (then (ec_add (read fp) (inout acc) (read g))))
+              (if b2 (then (ec_add (read fp) (inout acc) (read q)))))))
+        (var ok Bool (notb (ec_is_inf (read acc))))
+        (if ok
+          (then
+            ; x = X / Z^2 (out of the Montgomery domain), then compare x mod n with r.
+            (let (1 zi) (bn_copy (read (field acc z))))
+            (bn_mont_sqr_in (read fp) (inout zi))
+            (bn_mont_inv_prime_in (read fp) (inout zi))
+            (let (1 x) (bn_copy (read (field acc x))))
+            (bn_mont_mul_in (read fp) (inout x) (read zi))
+            (bn_mont_from (read fp) (inout x))
+            (bn_mod_reduce_once (read fnn) (inout x))
+            (assign ok (bn_eq (read x) (read r)))
+            (dbuf_free zi)
+            (dbuf_free x)))
+        (ec_point_free acc)
+        (ec_point_free gq)
+        (ec_point_free g)
+        (ec_point_free q)
+        (dbuf_free e)
+        (dbuf_free wi)
+        (dbuf_free u1)
+        (dbuf_free u2)
+        (return ok)))))

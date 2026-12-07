@@ -124,6 +124,23 @@ Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8`
 
 Open calls always return a `File`/`Socket` that must be closed, even when `io_is_valid`/`net_is_valid` says it failed. The `std/` wrappers (`std/fs.kn`, `std/net.kn`) return `(Res File)`/`(Res Socket)` instead and are easier to use.
 
+## Which `std/` module
+
+Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](std/README.md) has a quick reference per module.
+
+| Need | Module and entry points |
+|---|---|
+| Strings, parsing, formatting | `std/str.kn` (`buf_*`, `str_*`, `span_*`) |
+| Maps, JSON | `std/map.kn` (`intmap_*`, `strmap_*`), `std/json.kn` (`json_*`) |
+| Files, console, arguments | `std/fs.kn` (`fs_*`), `std/io.kn` (`stdout_*`, `cli_*`) |
+| Hashes, MAC, AEAD, signatures | `std/crypto.kn` (SHA-256, HMAC, HKDF, ChaCha20-Poly1305), `std/sha512.kn`, `std/aes.kn` (GCM), `std/curve25519.kn` (X25519, Ed25519) |
+| Compression | `std/deflate.kn`: `zlib_compress`/`zlib_decompress`, `gzip_compress`/`gzip_decompress`, `deflate_raw`/`inflate_raw` (decoders take a `max_out` limit) |
+| Regular expressions | `std/regex.kn`: `regex_compile_str -> (Res Regex)`, `regex_is_match`, `regex_find`, `regex_captures`, `regex_replace_all`, `regex_free` (linear time, no backtracking) |
+| Certificates | `std/x509.kn`: `certpool_new`, `certpool_add_pem`, `x509_verify_chain_str chain roots host now -> X509Status`; RSA/ECDSA verification in `std/rsa.kn`, `std/ecdsa.kn` |
+| TCP, UDP, DNS, HTTP | `std/net.kn` (`tcp_*`, `udp_*`), `std/dns.kn`, `std/http.kn` (`http_*`) |
+| TLS 1.3, HTTPS | `std/tls.kn` (`tls_client_connect_verified`, `tls_server_respond_chain`), `std/https.kn`: `certpool_add_system_roots`, `https_get_str url roots (https_now) (inout status) -> (Res HttpResponse)`, `https_serve_once listener seed chain max handler` |
+| Time, storage, SQL | `std/time.kn`, `std/pager.kn`, `std/db.kn` (`db_exec`) |
+
 ## Error codes
 
 Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules.

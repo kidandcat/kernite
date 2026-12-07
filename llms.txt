@@ -8,7 +8,7 @@ Start with AGENTS.md: it covers the rules that cause most compile errors (automa
 
 - [AGENTS.md](AGENTS.md): guide for agents writing Kernite (rules, primitives, error codes, workflow)
 - [README.md](README.md): language reference, compiler architecture, bootstrap, diagnostics format, verification status
-- [std/README.md](std/README.md): standard library modules (str, map, json, io, fs, crypto, net, http, time, pager, db, sha512, aes, curve25519, dns, tls)
+- [std/README.md](std/README.md): standard library modules (str, map, json, io, fs, crypto, net, http, time, pager, db, sha512, aes, curve25519, dns, tls, deflate, regex, bignum, rsa, ecdsa, x509, https)
 - [bootstrap/README.md](bootstrap/README.md): the C99 seed and how to regenerate the fixed point
 
 ## Examples
@@ -20,6 +20,9 @@ Start with AGENTS.md: it covers the rules that cause most compile errors (automa
 - [tests/unit/ints_test.kn](tests/unit/ints_test.kn): U8/U16/U32/U64/I32/I64 operation families, literals, cast and fits
 - [tests/unit/generics_test.kn](tests/unit/generics_test.kn): generic enums/structs ((Opt T), (Res T E), (Pair A B)), inference, try, linear instances
 - [tests/unit/fn_test.kn](tests/unit/fn_test.kn): first-class fns ((Fn (P...) R) pointers, fn names as values, indirect calls) and closures with an explicit (linear) environment
+- [tests/unit/https_test.kn](tests/unit/https_test.kn): HTTPS over loopback with X.509 chain validation, URL parsing, gzip bodies
+- [tests/unit/pki_test.kn](tests/unit/pki_test.kn): RSA/ECDSA vectors, PEM/DER, building Ed25519 certificate chains and every chain-validation status
+- [tests/unit/regex_test.kn](tests/unit/regex_test.kn) and [tests/unit/deflate_test.kn](tests/unit/deflate_test.kn): regex and DEFLATE/zlib/gzip usage
 
 ## Optional
 
