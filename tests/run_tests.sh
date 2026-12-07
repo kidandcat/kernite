@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=44
+TOTAL=45
 
 check_no_runtime() {
     local cfile="$1"
@@ -4232,5 +4232,96 @@ assert_fails auto_anf_read_param \
 (fn main (params) (ret U32) (body (let (w k) (bl (dbuf_new U8 3))) (return k)))" \
 "expected (read x) for a read parameter"
 echo "  [44/$TOTAL] ok: auto_anf (nested calls in let/return/var/assign/if/while/match; positions and messages point at the nested call)"
+
+# 45. try_and_break_in_match: (try x e cleanup...) propagates the failure
+#     variant; break inside a match inside a loop leaves the loop.
+TG="$OUT_DIR/try_src"
+mkdir -p "$TG"
+cat > "$TG/try.qtt" <<QTT
+(import "$ROOT/std/result.qtt")
+(fn parse_digit (params (w ch U8)) (ret ResU32)
+  (body
+    (if (lt8 ch '0') (then (return (ErrU32 ErrSyntax))))
+    (if (gt8 ch '9') (then (return (ErrU32 ErrSyntax))))
+    (return (OkU32 (sub32 (u8_to_u32 ch) 48)))))
+(fn parse2 (params (w a U8) (w b U8)) (ret ResU32)
+  (body
+    (try hi (parse_digit a))
+    (try lo (parse_digit b))
+    (return (OkU32 (add32 (mul32 hi 10) lo)))))
+(fn with_buf (params (w a U8)) (ret ResU32)
+  (body
+    (let (1 buf) (dbuf_new U8 4))
+    (dbuf_push buf a)
+    (try d (parse_digit (dbuf_get buf 0)) (dbuf_free buf))
+    (dbuf_free buf)
+    (return (OkU32 d))))
+(fn first_some (params (w x U32)) (ret OptU32)
+  (body
+    (let (w r) (if_some x))
+    (try v r)
+    (return (SomeU32 (add32 v 1)))))
+(fn if_some (params (w x U32)) (ret OptU32)
+  (body (if (eq32 x 0) (then (return NoneU32))) (return (SomeU32 x))))
+(fn main (params) (ret U32)
+  (body
+    (var acc U32 0)
+    (match (parse2 '4' '2') ((OkU32 v) (assign acc v)) ((ErrU32 e) (assign acc 1)))
+    (match (parse2 '4' 'x') ((OkU32 v) (assign acc (add32 acc 100))) ((ErrU32 e) (assign acc (add32 acc 50))))
+    (match (with_buf '7') ((OkU32 v) (assign acc (add32 acc v))) ((ErrU32 e) (assign acc 0)))
+    (match (with_buf 'z') ((OkU32 v) (assign acc 0)) ((ErrU32 e) (assign acc (add32 acc 1000))))
+    (match (first_some 0) ((SomeU32 v) (assign acc 0)) (NoneU32 (assign acc (add32 acc 10000))))
+    (match (first_some 5) ((SomeU32 v) (assign acc (add32 acc v))) (NoneU32 (assign acc 0)))
+    (return acc)))
+QTT
+build_and_run try_ok "$TG/try.qtt" 97 0
+cat > "$TG/brk.qtt" <<QTT
+(import "$ROOT/std/result.qtt")
+(fn pd (params (w x U32)) (ret ResU32)
+  (body (if (gt32 x 5) (then (return (ErrU32 ErrOverflow)))) (return (OkU32 x))))
+(fn sum (params (w n U32)) (ret ResU32)
+  (body
+    (var i U32 0)
+    (var acc U32 0)
+    (while true
+      (try v (pd i))
+      (assign acc (add32 acc v))
+      (assign i (add32 i 1))
+      (if (ge32 i n) (then (break))))
+    (return (OkU32 acc))))
+(enum Size (Small) (Big))
+(fn sign_of (params (w x U32)) (ret Size)
+  (body (if (gt32 x 2) (then (return Big))) (return Small)))
+(fn main (params) (ret U32)
+  (body
+    (var acc U32 0)
+    (match (sum 4) ((OkU32 v) (assign acc v)) ((ErrU32 e) (assign acc 99)))
+    (for (k 10)
+      (match (sign_of (fin_to_u32 k))
+        (Big (break))
+        (Small (assign acc (add32 acc 1)))))
+    (return acc)))
+QTT
+build_and_run try_brk "$TG/brk.qtt" 9 0
+if ! grep -Fq "goto qtt_brk_" "$OUT_DIR/try_brk.c"; then
+    echo "FAIL: break inside match did not lower to goto" >&2
+    exit 1
+fi
+assert_fails try_leak \
+"(import \"$ROOT/std/result.qtt\")
+(fn pd (params (w x U32)) (ret ResU32) (body (return (OkU32 x))))
+(fn leak (params (w a U32)) (ret ResU32)
+  (body (let (1 buf) (dbuf_new U8 4)) (try d (pd a)) (dbuf_free buf) (return (OkU32 d))))" \
+"Linear variable 'buf'"
+assert_fails try_ret \
+"(import \"$ROOT/std/result.qtt\")
+(fn pd (params (w x U32)) (ret ResU32) (body (return (OkU32 x))))
+(fn f (params (w a U32)) (ret U32) (body (try d (pd a)) (return d)))" \
+"try needs the enclosing fn to return a two-variant enum"
+assert_fails try_type \
+"(import \"$ROOT/std/result.qtt\")
+(fn f (params (w a U32)) (ret ResU32) (body (try d (add32 a 1)) (return (OkU32 d))))" \
+"try expects a two-variant enum (success first, failure second, like ResU32 or OptU32), found U32"
+echo "  [45/$TOTAL] ok: try_and_break_in_match (try propagates Err/None with cleanup; break in match leaves the loop)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

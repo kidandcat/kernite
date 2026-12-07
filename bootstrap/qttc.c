@@ -499,6 +499,9 @@ typedef struct {
     DynBuf_uint8_t diag_text;
     DynBuf_uint8_t diag_json;
     uint32_t diag_count;
+    DynBuf_uint32_t brk_stack;
+    uint32_t sw_depth;
+    uint32_t label_ctr;
 } Comp;
 
 typedef struct {
@@ -1610,8 +1613,14 @@ uint32_t anf_flatten_kid(Comp* restrict c, uint32_t s, uint32_t idx);
 uint32_t anf_add_else(Comp* restrict c, uint32_t s);
 uint32_t anf_while_cond(Comp* restrict c, uint32_t s);
 uint32_t anf_flatten_stmt(Comp* restrict c, uint32_t s);
+uint32_t try_enum2(const Comp* restrict c, uint32_t ty);
+uint32_t try_variant_form(Comp* restrict c, uint32_t like, VariantDefNode vd, uint32_t x_sp);
+bool rt_try(Comp* restrict c, uint32_t parent, uint32_t i, uint32_t s);
 bool rt_block(Comp* restrict c, uint32_t parent_sexp, uint32_t start_idx);
 bool rt_branches(Comp* restrict c, uint32_t s, const DynBuf_uint8_t* restrict open_buf, uint32_t th, uint32_t el, bool has_proof, uint32_t pr_name, uint32_t pr_ty);
+void rt_loop_open(Comp* restrict c);
+void rt_loop_close(Comp* restrict c);
+void rt_emit_break(Comp* restrict c);
 bool rt_stmt_match(Comp* restrict c, uint32_t s, uint32_t nargs);
 bool rt_stmt(Comp* restrict c, uint32_t s);
 bool rt_check_fn_body(Comp* restrict c, uint32_t d, uint32_t name, uint32_t proto);
@@ -1680,6 +1689,7 @@ Comp comp_new(void) {
     DynBuf_uint8_t err_fnd = DynBuf_uint8_t_new(64u);
     DynBuf_uint8_t diag_text = DynBuf_uint8_t_new(256u);
     DynBuf_uint8_t diag_json = DynBuf_uint8_t_new(256u);
+    DynBuf_uint32_t brk_stack = DynBuf_uint32_t_new(16u);
     Span sp0 = (Span){0u, 0u};
     DynBuf_Span_push(&spans, sp0);
     U32ListNode ul0 = (U32ListNode){0u, 0u, 0u};
@@ -1692,7 +1702,7 @@ Comp comp_new(void) {
     DynBuf_TermNode_push(&terms, tm0);
     ValNode vl0 = (ValNode){(ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u};
     DynBuf_ValNode_push(&vals, vl0);
-    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str, src_files, 0u, 0u, 0u, 0u, 0u, 0u, err_exp, err_fnd, diag_text, diag_json, 0u};
+    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str, src_files, 0u, 0u, 0u, 0u, 0u, 0u, err_exp, err_fnd, diag_text, diag_json, 0u, brk_stack, 0u, 0u};
     return c;
 }
 
@@ -1742,6 +1752,8 @@ void comp_free(Comp c) {
     DynBuf_uint8_t err_fnd = c.err_fnd;
     DynBuf_uint8_t diag_text = c.diag_text;
     DynBuf_uint8_t diag_json = c.diag_json;
+    DynBuf_uint32_t brk_stack = c.brk_stack;
+    free(brk_stack.data);
     free(src_files.data);
     free(err_exp.data);
     free(err_fnd.data);
@@ -16035,6 +16047,255 @@ uint32_t anf_flatten_stmt(Comp* restrict c, uint32_t s) {
     return s;
 }
 
+uint32_t try_enum2(const Comp* restrict c, uint32_t ty) {
+    uint32_t none = none_id();
+    ValNode tnd = DynBuf_ValNode_get(&c->vals, ty);
+    ValTag ttg = tnd.tag;
+    uint32_t en = 0u;
+    bool is_en = false;
+    ValTag match_scrut = ttg;
+    switch (match_scrut.tag) {
+        case ValTag_VlEnum: {
+            is_en = true;
+            uint32_t a = tnd.a;
+            en = a;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    if (is_en) {
+    } else {
+        return none;
+    }
+    uint32_t ei = find_enum(c, en);
+    EnumDefNode ed = DynBuf_EnumDefNode_get(&c->enums, ei);
+    uint32_t vlen = ed.vlen;
+    bool two = (vlen == 2u);
+    if (two) {
+        return ei;
+    } else {
+        return none;
+    }
+}
+
+uint32_t try_variant_form(Comp* restrict c, uint32_t like, VariantDefNode vd, uint32_t x_sp) {
+    uint32_t vn = vd.name;
+    uint32_t v_at = sexp_mk_atom(c, like, vn, 0u);
+    uint32_t tl = vd.tlen;
+    bool bare = (tl == 0u);
+    if (bare) {
+        (void)x_sp;
+        return v_at;
+    } else {
+    }
+    uint32_t x_at = sexp_mk_atom(c, like, x_sp, 0u);
+    DynBuf_uint32_t k = DynBuf_uint32_t_new(2u);
+    DynBuf_uint32_t_push(&k, v_at);
+    DynBuf_uint32_t_push(&k, x_at);
+    uint32_t r = sexp_mk_list(c, like, &k);
+    free(k.data);
+    return r;
+}
+
+bool rt_try(Comp* restrict c, uint32_t parent, uint32_t i, uint32_t s) {
+    uint32_t none = none_id();
+    uint32_t n = sexp_list_len(c, s);
+    bool short_ = (n < 3u);
+    if (short_) {
+        err_at(c, s, (QttStr){(const uint8_t*)"expected (try x expr cleanup...)", 32u});
+        (void)parent;
+        (void)i;
+        (void)none;
+        return false;
+    } else {
+    }
+    uint32_t xs = sexp_list_get(c, s, 1u);
+    uint32_t x_sp = sexp_atom_span(c, xs);
+    bool x_bad = (x_sp == none);
+    if (x_bad) {
+        err_at(c, xs, (QttStr){(const uint8_t*)"expected a name (or _) to bind the success value of try", 55u});
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    uint32_t e = sexp_list_get(c, s, 2u);
+    uint32_t scrut = e;
+    bool e_atom = sexp_is_atom(c, e);
+    if (e_atom) {
+    } else {
+        bool is_call = anf_is_call(c, e);
+        bool is_unk = anf_is_unknown_call(c, e);
+        bool callish = (is_call || is_unk);
+        if (callish) {
+        } else {
+            err_at(c, e, (QttStr){(const uint8_t*)"try expects a variable or a call", 32u});
+            (void)parent;
+            (void)i;
+            (void)scrut;
+            return false;
+        }
+        uint32_t t = anf_hoist(c, e);
+        bool he = c->has_err;
+        if (he) {
+            (void)parent;
+            (void)i;
+            (void)scrut;
+            (void)t;
+            return false;
+        } else {
+        }
+        scrut = t;
+    }
+    uint32_t ssp = sexp_atom_span(c, scrut);
+    uint32_t li = rt_find_local(c, ssp);
+    bool no_l = (li == none);
+    if (no_l) {
+        err_at(c, e, (QttStr){(const uint8_t*)"try expects a local variable or a call", 38u});
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    LocalNode l = DynBuf_LocalNode_get(&c->locals, li);
+    uint32_t lvl = l.level;
+    uint32_t sty = DynBuf_uint32_t_get(&c->rt_types, lvl);
+    uint32_t sei = try_enum2(c, sty);
+    bool s_bad = (sei == none);
+    if (s_bad) {
+        bool es = err_at_start(c, e);
+        if (es) {
+            err_append_str(c, (QttStr){(const uint8_t*)"try expects a two-variant enum (success first, failure second, like ResU32 or OptU32), found ", 93u});
+            DynBuf_uint8_t tb = DynBuf_uint8_t_new(32u);
+            Ctx ctx = rt_ctx_snapshot(c);
+            ctx_show_val_to_buf(c, ctx, sty, &tb);
+            buf_push_buf(&c->err_buf, &tb);
+            free(tb.data);
+        } else {
+        }
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    uint32_t rty = c->fn_ret;
+    uint32_t rei = try_enum2(c, rty);
+    bool r_bad = (rei == none);
+    if (r_bad) {
+        err_at(c, s, (QttStr){(const uint8_t*)"try needs the enclosing fn to return a two-variant enum whose second variant carries the failure (like ResU32)", 110u});
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    EnumDefNode sed = DynBuf_EnumDefNode_get(&c->enums, sei);
+    uint32_t svs = sed.vstart;
+    uint32_t sv1i = (uint32_t)(svs + 1u);
+    VariantDefNode ok_vd = DynBuf_VariantDefNode_get(&c->variants, svs);
+    VariantDefNode er_vd = DynBuf_VariantDefNode_get(&c->variants, sv1i);
+    EnumDefNode red = DynBuf_EnumDefNode_get(&c->enums, rei);
+    uint32_t rvs = red.vstart;
+    uint32_t rv1i = (uint32_t)(rvs + 1u);
+    VariantDefNode rer_vd = DynBuf_VariantDefNode_get(&c->variants, rv1i);
+    uint32_t ok_tl = ok_vd.tlen;
+    uint32_t er_tl = er_vd.tlen;
+    uint32_t rer_tl = rer_vd.tlen;
+    bool ok_many = (ok_tl > 1u);
+    bool er_many = (er_tl > 1u);
+    bool rer_many = (rer_tl > 1u);
+    bool many0 = (ok_many || er_many);
+    bool many = (many0 || rer_many);
+    if (many) {
+        err_at(c, s, (QttStr){(const uint8_t*)"try supports variants with at most one payload", 46u});
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    bool x_wild = sexp_atom_is(c, xs, (QttStr){(const uint8_t*)"_", 1u});
+    bool ok_bare = (ok_tl == 0u);
+    bool x_named = (!(x_wild));
+    bool bare_named = (ok_bare && x_named);
+    if (bare_named) {
+        err_at(c, xs, (QttStr){(const uint8_t*)"the success variant carries no value: write (try _ expr)", 56u});
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    bool er_bare = (er_tl == 0u);
+    bool rer_has = (rer_tl == 1u);
+    bool no_payload = (er_bare && rer_has);
+    if (no_payload) {
+        err_at(c, s, (QttStr){(const uint8_t*)"try cannot build the fn's failure value: the failure variant of the tried value carries no payload", 98u});
+        (void)parent;
+        (void)i;
+        return false;
+    } else {
+    }
+    DynBuf_uint8_t nb = DynBuf_uint8_t_new(16u);
+    buf_push_str(&nb, (QttStr){(const uint8_t*)"_anf", 4u});
+    buf_push_u32(&nb, s);
+    uint32_t err_sp = pool_intern_buf(c, &nb);
+    free(nb.data);
+    uint32_t ok_pat = try_variant_form(c, xs, ok_vd, x_sp);
+    uint32_t er_pat = try_variant_form(c, s, er_vd, err_sp);
+    uint32_t ret_val = try_variant_form(c, s, rer_vd, err_sp);
+    uint32_t plen = sexp_list_len(c, parent);
+    DynBuf_uint32_t k = DynBuf_uint32_t_new(16u);
+    DynBuf_uint32_t_push(&k, ok_pat);
+    uint32_t j = i;
+    uint32_t _anf36182 = (uint32_t)(j + 1u);
+    j = _anf36182;
+    while (true) {
+        bool done = (j >= plen);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t kj = sexp_list_get(c, parent, j);
+        DynBuf_uint32_t_push(&k, kj);
+        uint32_t j2 = (uint32_t)(j + 1u);
+        j = j2;
+    }
+    uint32_t ok_arm = sexp_mk_list(c, s, &k);
+    (&k)->len = 0u;
+    uint32_t ret_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"return", 6u});
+    uint32_t ret_at = sexp_mk_atom(c, s, ret_sp, 0u);
+    DynBuf_uint32_t_push(&k, ret_at);
+    DynBuf_uint32_t_push(&k, ret_val);
+    uint32_t ret_s = sexp_mk_list(c, s, &k);
+    (&k)->len = 0u;
+    DynBuf_uint32_t_push(&k, er_pat);
+    uint32_t m = 3u;
+    while (true) {
+        bool done_1 = (m >= n);
+        if (done_1) {
+            break;
+        } else {
+        }
+        uint32_t km = sexp_list_get(c, s, m);
+        DynBuf_uint32_t_push(&k, km);
+        uint32_t m2 = (uint32_t)(m + 1u);
+        m = m2;
+    }
+    DynBuf_uint32_t_push(&k, ret_s);
+    uint32_t er_arm = sexp_mk_list(c, s, &k);
+    (&k)->len = 0u;
+    uint32_t match_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"match", 5u});
+    uint32_t match_at = sexp_mk_atom(c, s, match_sp, 0u);
+    DynBuf_uint32_t_push(&k, match_at);
+    DynBuf_uint32_t_push(&k, scrut);
+    DynBuf_uint32_t_push(&k, ok_arm);
+    DynBuf_uint32_t_push(&k, er_arm);
+    uint32_t ms = sexp_mk_list(c, s, &k);
+    free(k.data);
+    bool d = rt_stmt(c, ms);
+    return d;
+}
+
 bool rt_block(Comp* restrict c, uint32_t parent_sexp, uint32_t start_idx) {
     uint32_t len = sexp_list_len(c, parent_sexp);
     bool diverged = false;
@@ -16049,6 +16310,12 @@ bool rt_block(Comp* restrict c, uint32_t parent_sexp, uint32_t start_idx) {
         if (diverged) {
             err_at(c, s, (QttStr){(const uint8_t*)"unreachable statement after return/break/continue", 49u});
             return false;
+        } else {
+        }
+        bool is_try = sexp_head_is(c, s, (QttStr){(const uint8_t*)"try", 3u});
+        if (is_try) {
+            bool td = rt_try(c, parent_sexp, i, s);
+            return td;
         } else {
         }
         uint32_t s2 = anf_flatten_stmt(c, s);
@@ -16236,6 +16503,65 @@ bool rt_branches(Comp* restrict c, uint32_t s, const DynBuf_uint8_t* restrict op
     free(after_else.data);
     free(after_then.data);
     return false;
+}
+
+void rt_loop_open(Comp* restrict c) {
+    uint32_t id = c->label_ctr;
+    uint32_t id1 = (uint32_t)(id + 1u);
+    c->label_ctr = id1;
+    uint32_t sw = c->sw_depth;
+    DynBuf_uint32_t_push(&c->brk_stack, id);
+    DynBuf_uint32_t_push(&c->brk_stack, sw);
+    DynBuf_uint32_t_push(&c->brk_stack, 0u);
+}
+
+void rt_loop_close(Comp* restrict c) {
+    uint32_t used = DynBuf_uint32_t_pop(&c->brk_stack);
+    uint32_t _sw = DynBuf_uint32_t_pop(&c->brk_stack);
+    uint32_t id = DynBuf_uint32_t_pop(&c->brk_stack);
+    bool is_used = (used != 0u);
+    if (is_used) {
+        DynBuf_uint8_t ln = DynBuf_uint8_t_new(32u);
+        buf_push_str(&ln, (QttStr){(const uint8_t*)"qtt_brk_", 8u});
+        buf_push_u32(&ln, id);
+        buf_push_str(&ln, (QttStr){(const uint8_t*)": ;", 3u});
+        rt_emit_line_buf(c, &ln);
+        free(ln.data);
+    } else {
+    }
+    (void)_sw;
+}
+
+void rt_emit_break(Comp* restrict c) {
+    uint32_t n = (&c->brk_stack)->len;
+    bool has = (n >= 3u);
+    if (has) {
+    } else {
+        rt_emit_line_str(c, (QttStr){(const uint8_t*)"break;", 6u});
+        return;
+    }
+    uint32_t ui = (uint32_t)(n - 1u);
+    uint32_t si = (uint32_t)(n - 2u);
+    uint32_t ii = (uint32_t)(n - 3u);
+    uint32_t sw0 = DynBuf_uint32_t_get(&c->brk_stack, si);
+    uint32_t sw = c->sw_depth;
+    bool in_switch = (sw0 < sw);
+    if (in_switch) {
+    } else {
+        rt_emit_line_str(c, (QttStr){(const uint8_t*)"break;", 6u});
+        (void)ui;
+        (void)ii;
+        return;
+    }
+    DynBuf_uint32_t_set(&c->brk_stack, ui, 1u);
+    uint32_t id = DynBuf_uint32_t_get(&c->brk_stack, ii);
+    DynBuf_uint8_t ln = DynBuf_uint8_t_new(32u);
+    buf_push_str(&ln, (QttStr){(const uint8_t*)"goto qtt_brk_", 13u});
+    buf_push_u32(&ln, id);
+    DynBuf_uint8_t_push(&ln, (uint8_t)59u);
+    rt_emit_line_buf(c, &ln);
+    free(ln.data);
+    return;
 }
 
 bool rt_stmt_match(Comp* restrict c, uint32_t s, uint32_t nargs) {
@@ -16601,6 +16927,9 @@ bool rt_stmt_match(Comp* restrict c, uint32_t s, uint32_t nargs) {
     buf_push_str(&hdr, (QttStr){(const uint8_t*)".tag) {", 7u});
     rt_emit_line_buf(c, &hdr);
     free(hdr.data);
+    uint32_t swd = c->sw_depth;
+    uint32_t swd1 = (uint32_t)(swd + 1u);
+    c->sw_depth = swd1;
     uint32_t _a347 = c->fn_indent;
     uint32_t _a348 = (uint32_t)(_a347 + 1u);
     c->fn_indent = _a348;
@@ -16768,6 +17097,9 @@ bool rt_stmt_match(Comp* restrict c, uint32_t s, uint32_t nargs) {
         uint32_t _a391 = (uint32_t)(idx + 1u);
         idx = _a391;
     }
+    uint32_t swe = c->sw_depth;
+    uint32_t swe1 = (uint32_t)(swe - 1u);
+    c->sw_depth = swe1;
     uint32_t _a392 = c->fn_indent;
     uint32_t _a393 = (uint32_t)(_a392 - 1u);
     c->fn_indent = _a393;
@@ -18299,7 +18631,7 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         rt_void_unused(c, loop_from);
         bool _a695 = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"break", 5u});
         if (_a695) {
-            rt_emit_line_str(c, (QttStr){(const uint8_t*)"break;", 6u});
+            rt_emit_break(c);
         } else {
             rt_emit_line_str(c, (QttStr){(const uint8_t*)"continue;", 9u});
         }
@@ -18473,6 +18805,7 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         uint32_t _a738 = (uint32_t)(_a737 + 1u);
         c->fn_loop_depth = _a738;
         DynBuf_uint32_t_push(&c->loop_scopes, from);
+        rt_loop_open(c);
         DynBuf_uint8_t hdr = DynBuf_uint8_t_new(32u);
         buf_push_str(&hdr, (QttStr){(const uint8_t*)"while (", 7u});
         uint32_t _a739 = cr_1.c_span;
@@ -18510,6 +18843,7 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         uint32_t _a748 = (uint32_t)(_a747 - 1u);
         c->fn_loop_depth = _a748;
         rt_emit_line_str(c, (QttStr){(const uint8_t*)"}", 1u});
+        rt_loop_close(c);
         (void)__8;
         return false;
     } else {
@@ -18565,6 +18899,7 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         uint32_t _a764 = (uint32_t)(_a763 + 1u);
         c->fn_loop_depth = _a764;
         DynBuf_uint32_t_push(&c->loop_scopes, from_1);
+        rt_loop_open(c);
         uint32_t vfin = mk_val(c, (ValTag){ .tag = ValTag_VlFin }, nv_1, 0u, 0u, 0u);
         uint32_t idx_4 = rt_push_local(c, x_3, vfin, false, 0u, 2u, false);
         LocalNode nl_4 = DynBuf_LocalNode_get(&c->locals, idx_4);
@@ -18621,6 +18956,7 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         uint32_t _a781 = (uint32_t)(_a780 - 1u);
         c->fn_loop_depth = _a781;
         rt_emit_line_str(c, (QttStr){(const uint8_t*)"}", 1u});
+        rt_loop_close(c);
         (void)__9;
         return false;
     } else {
@@ -18709,6 +19045,8 @@ bool rt_check_fn_body(Comp* restrict c, uint32_t d, uint32_t name, uint32_t prot
     (&c->rt_names)->len = 0u;
     (&c->loop_scopes)->len = 0u;
     (&c->cnames)->len = 0u;
+    (&c->brk_stack)->len = 0u;
+    c->sw_depth = 0u;
     (&c->fn_out)->len = 0u;
     i = 0u;
     while (true) {

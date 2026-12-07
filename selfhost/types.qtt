@@ -352,7 +352,12 @@
   (err_fnd (DynBuf U8))
   (diag_text (DynBuf U8))
   (diag_json (DynBuf U8))
-  (diag_count U32))
+  (diag_count U32)
+  ; Loops: (label id, match nesting at loop entry, label used) per open loop.
+  ; A break inside a match (a C switch) jumps to the loop's label instead.
+  (brk_stack (DynBuf U32))
+  (sw_depth U32)
+  (label_ctr U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -404,6 +409,7 @@
     (let (1 err_fnd) (dbuf_new U8 64))
     (let (1 diag_text) (dbuf_new U8 256))
     (let (1 diag_json) (dbuf_new U8 256))
+    (let (1 brk_stack) (dbuf_new U32 16))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -432,7 +438,7 @@
       false false false false
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str
-      src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0))
+      src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -452,7 +458,8 @@
       _ _ _ _
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str
-      src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _))
+      src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _))
+    (dbuf_free brk_stack)
     (dbuf_free src_files)
     (dbuf_free err_exp)
     (dbuf_free err_fnd)

@@ -31,6 +31,7 @@ $Q explain E0601                                 # what an error code means and 
    Not flattened (bind with `let` first, E0701): arguments to `read`/`inout`/erased (`0`) parameters, and compound arguments that are not calls. A linear value returned by a nested call must be consumed by the enclosing call; `(dbuf_len (dbuf_new U8 3))` leaks it (E0601). `(let (~ x) e)` binds with multiplicity `1` if the value is linear and `w` otherwise.
    A call whose result is not `Unit` must be bound or used: `(let (w ok) (io_write_buf f b))`. A `Unit` call is a statement on its own: `(dbuf_push b 1)`.
 2. **`if` takes `(then ...)` and an optional `(else ...)`** (E0002): `(if (lt32 i n) (then ...))`. Empty branches are fine.
+   **Error propagation with `try`:** `(try x (parse_u32 s))` binds `x` to the payload of the first (success) variant of a two-variant enum (`ResU32`, `OptU32`, `ResDb`, ...). On the second (failure) variant it runs the optional cleanup statements and returns the second variant of the fn's own return type, carrying the error: `(try v (pd a) (dbuf_free buf))`. Free the linear values that are alive at the `try` in its cleanup (E0601 otherwise). Use `_` for a success variant without payload (`ResUnit`).
 3. **Every path of a non-`Unit` fn ends in `(return x)`** (E0702). Nothing may follow `return`, `break` or `continue` in the same block. `Unit` fns may fall off the end or use `(return)`.
 4. **Binders carry a multiplicity**: `(let (w x) e)`, `(let (1 b) (dbuf_new U8 16))`, `(let (0 p) proof)`, optional type `(let (w x U32) e)`. Mutable locals: `(var i U32 0)` then `(assign i v)`.
 5. **Linear values (multiplicity `1`) are used exactly once (E0601).** `DynBuf`, `File`, `Socket` and every `struct`/`enum` declared `linear` must be consumed on every path: passed to a `(1 x T)` parameter, returned, freed (`dbuf_free`, `io_close`, `net_close`), or destructured with `(unpack s (f1 f2 ...))`. On early `return`, free the linear values that are still alive first.
@@ -68,6 +69,7 @@ Statements inside `(body ...)`:
 | `(get p f)` / `(set! p f v)` | read / write a struct field of place `p` |
 | `(setf s f v)` | functional update: new struct with field `f` replaced (consumes `s` if linear) |
 | `(unpack s (a b ...))` | destructure a struct into its fields (consumes `s`) |
+| `(try x e [cleanup...])` | `e` is a two-variant enum: bind the success payload to `x`, or run cleanup and return the failure in the fn's return type |
 | `(match x ((V a b) ...) (_ ...))` | exhaustive over the enum's variants; `_` is the wildcard clause |
 | `(if c (then ...) [(else ...)])` | `c` is a `Bool` variable or call; `else` is optional |
 | `(while c ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; a call in `c` is re-evaluated every iteration; `i : Fin n` in `for` |
