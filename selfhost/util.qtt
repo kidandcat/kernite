@@ -470,7 +470,7 @@
 ;  4 E0201 unknown name      5 E0202 duplicate name     6 E0301 argument count
 ;  7 E0401 type mismatch     8 E0402 cannot infer       9 E0501 proof
 ; 10 E0502 termination      11 E0503 match coverage    12 E0601 linearity
-; 13 E0602 borrow conflict  14 E0603 erased at runtime 15 E0701 ANF
+; 13 E0602 borrow conflict  14 E0603 erased at runtime 15 E0701 non-call compound argument
 ; 16 E0702 control flow     17 E0801 declaration rule
 (fn diag_classify (params (read m (DynBuf U8))) (ret U32)
   (body
@@ -585,7 +585,7 @@
     (let (w k12) (eq32 k 12)) (if k12 (then (return "linearity violation")) (else))
     (let (w k13) (eq32 k 13)) (if k13 (then (return "borrow conflict (Law of Exclusivity)")) (else))
     (let (w k14) (eq32 k 14)) (if k14 (then (return "erased value used at runtime")) (else))
-    (let (w k15) (eq32 k 15)) (if k15 (then (return "not in A-Normal Form")) (else))
+    (let (w k15) (eq32 k 15)) (if k15 (then (return "argument is not a variable, literal or call")) (else))
     (let (w k16) (eq32 k 16)) (if k16 (then (return "control flow")) (else))
     (return "declaration or typing rule")))
 
@@ -605,7 +605,7 @@
     (let (w k12) (eq32 k 12)) (if k12 (then (return "use each linear (1) value exactly once: pass it, return it, or free it (dbuf_free, io_close, net_close); borrow with (read x) or (inout x) to keep it")) (else))
     (let (w k13) (eq32 k 13)) (if k13 (then (return "a place borrowed inout cannot be borrowed again in the same call; copy what you need first")) (else))
     (let (w k14) (eq32 k 14)) (if k14 (then (return "erased (0) values exist only in types and proofs; bind runtime values with 1 or w")) (else))
-    (let (w k15) (eq32 k 15)) (if k15 (then (return "bind each nested call first: (let (w tmp) (f ...)), then pass tmp")) (else))
+    (let (w k15) (eq32 k 15)) (if k15 (then (return "nested calls are flattened automatically; any other compound argument must be bound first: (let (w tmp) ...), then pass tmp")) (else))
     (let (w k16) (eq32 k 16)) (if k16 (then (return "every path of a fn must end with (return x); nothing may follow return, break or continue")) (else))
     (return "")))
 

@@ -110,7 +110,11 @@
     (let (w b) (get nd b))
     (match k
       (SkAtom
-        (span_push_to (read c) (inout dst) a))
+        ; A temporary made by automatic ANF shows the expression it names.
+        (let (w shows) (ne32 b 0))
+        (if shows
+          (then (let (w orig) (sub32 b 1)) (sexp_show_to_buf (read c) orig (inout dst)))
+          (else (span_push_to (read c) (inout dst) a))))
       (SkNum
         (buf_push_u32 (inout dst) a))
       (SkStr
@@ -137,6 +141,61 @@
     (sexp_show_to_buf (read c) sid (inout tmp))
     (buf_push_buf (inout (field c err_buf)) (read tmp))
     (dbuf_free tmp)))
+
+; Appends a local's name; a temporary made by automatic ANF (`_anf<sexp id>`)
+; is shown as the nested call it holds.
+(fn err_append_var (params (inout c Comp) (w name_sp U32)) (ret Unit)
+  (body
+    (let (w sp) (dbuf_get (field c spans) name_sp))
+    (let (w off) (get sp off))
+    (let (w len) (get sp len))
+    (var is_tmp Bool false)
+    (let (w long) (gt32 len 4))
+    (if long
+      (then
+        (let (w o1) (add32 off 1))
+        (let (w o2) (add32 off 2))
+        (let (w o3) (add32 off 3))
+        (let (w c0) (dbuf_get (field c pool) off))
+        (let (w c1) (dbuf_get (field c pool) o1))
+        (let (w c2) (dbuf_get (field c pool) o2))
+        (let (w c3) (dbuf_get (field c pool) o3))
+        (let (w e0) (eq8 c0 '_'))
+        (let (w e1) (eq8 c1 'a'))
+        (let (w e2) (eq8 c2 'n'))
+        (let (w e3) (eq8 c3 'f'))
+        (let (w e01) (andb e0 e1))
+        (let (w e23) (andb e2 e3))
+        (let (w all) (andb e01 e23))
+        (assign is_tmp all))
+      (else))
+    (var sid U32 0)
+    (if is_tmp
+      (then
+        (var i U32 4)
+        (while true
+          (let (w done) (ge32 i len))
+          (if done (then (break)) (else))
+          (let (w oi) (add32 off i))
+          (let (w ch) (dbuf_get (field c pool) oi))
+          (let (w lo) (ge8 ch '0'))
+          (let (w hi) (le8 ch '9'))
+          (let (w dig) (andb lo hi))
+          (if dig (then) (else (assign is_tmp false) (break)))
+          (let (w d) (u8_to_u32 ch))
+          (let (w d0) (sub32 d 48))
+          (let (w s10) (mul32 sid 10))
+          (let (w s2) (add32 s10 d0))
+          (assign sid s2)
+          (let (w i2) (add32 i 1))
+          (assign i i2)))
+      (else))
+    (let (w ns) (dbuf_len (field c sexps)))
+    (let (w in_range) (lt32 sid ns))
+    (let (w show) (andb is_tmp in_range))
+    (if show
+      (then (err_append_sexp (inout c) sid))
+      (else (err_append_span (inout c) name_sp)))))
 
 (fn is_tok_delim (params (w b U8)) (ret Bool)
   (body

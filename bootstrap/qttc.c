@@ -1478,6 +1478,7 @@ uint32_t sexp_head_span(const Comp* restrict c, uint32_t id);
 bool sexp_head_is(const Comp* restrict c, uint32_t id, QttStr s);
 void sexp_show_to_buf(const Comp* restrict c, uint32_t id, DynBuf_uint8_t* restrict dst);
 void err_append_sexp(Comp* restrict c, uint32_t sid);
+void err_append_var(Comp* restrict c, uint32_t name_sp);
 bool is_tok_delim(uint8_t b);
 bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint32_t* restrict out_forms);
 bool is_visited_import(const Comp* restrict c, uint32_t path_span);
@@ -1596,6 +1597,19 @@ void rt_pop_scope_div(Comp* restrict c, uint32_t from, uint32_t depth);
 void rt_save_linear(const Comp* restrict c, DynBuf_uint32_t* restrict out);
 void rt_restore_linear(Comp* restrict c, const DynBuf_uint32_t* restrict st);
 bool rt_finish(Comp* restrict c, bool has_ret, uint32_t ret_c);
+bool span_in_word_list(const Comp* restrict c, uint32_t sp, QttStr words);
+bool anf_is_call(const Comp* restrict c, uint32_t e);
+bool anf_is_unknown_call(const Comp* restrict c, uint32_t e);
+bool anf_arg_erased(const Comp* restrict c, uint32_t hsp, uint32_t argi);
+uint32_t sexp_mk_atom(Comp* restrict c, uint32_t like, uint32_t sp, uint32_t shows);
+uint32_t sexp_mk_list(Comp* restrict c, uint32_t like, const DynBuf_uint32_t* restrict kids);
+uint32_t sexp_replace_kid(Comp* restrict c, uint32_t e, uint32_t idx, uint32_t with_id);
+uint32_t anf_hoist(Comp* restrict c, uint32_t e);
+uint32_t anf_flatten_args(Comp* restrict c, uint32_t e, uint32_t start);
+uint32_t anf_flatten_kid(Comp* restrict c, uint32_t s, uint32_t idx);
+uint32_t anf_add_else(Comp* restrict c, uint32_t s);
+uint32_t anf_while_cond(Comp* restrict c, uint32_t s);
+uint32_t anf_flatten_stmt(Comp* restrict c, uint32_t s);
 bool rt_block(Comp* restrict c, uint32_t parent_sexp, uint32_t start_idx);
 bool rt_branches(Comp* restrict c, uint32_t s, const DynBuf_uint8_t* restrict open_buf, uint32_t th, uint32_t el, bool has_proof, uint32_t pr_name, uint32_t pr_ty);
 bool rt_stmt_match(Comp* restrict c, uint32_t s, uint32_t nargs);
@@ -3043,7 +3057,7 @@ QttStr diag_code_title(uint32_t k) {
     }
     bool k15 = (k == 15u);
     if (k15) {
-        return (QttStr){(const uint8_t*)"not in A-Normal Form", 20u};
+        return (QttStr){(const uint8_t*)"argument is not a variable, literal or call", 43u};
     } else {
     }
     bool k16 = (k == 16u);
@@ -3127,7 +3141,7 @@ QttStr diag_code_hint(uint32_t k) {
     }
     bool k15 = (k == 15u);
     if (k15) {
-        return (QttStr){(const uint8_t*)"bind each nested call first: (let (w tmp) (f ...)), then pass tmp", 65u};
+        return (QttStr){(const uint8_t*)"nested calls are flattened automatically; any other compound argument must be bound first: (let (w tmp) ...), then pass tmp", 123u};
     } else {
     }
     bool k16 = (k == 16u);
@@ -3738,7 +3752,13 @@ void sexp_show_to_buf(const Comp* restrict c, uint32_t id, DynBuf_uint8_t* restr
     SexpKind match_scrut = k;
     switch (match_scrut.tag) {
         case SexpKind_SkAtom: {
-            span_push_to(c, dst, a);
+            bool shows = (b != 0u);
+            if (shows) {
+                uint32_t orig = (uint32_t)(b - 1u);
+                sexp_show_to_buf(c, orig, dst);
+            } else {
+                span_push_to(c, dst, a);
+            }
             break;
         }
         case SexpKind_SkNum: {
@@ -3781,6 +3801,69 @@ void err_append_sexp(Comp* restrict c, uint32_t sid) {
     sexp_show_to_buf(c, sid, &tmp);
     buf_push_buf(&c->err_buf, &tmp);
     free(tmp.data);
+}
+
+void err_append_var(Comp* restrict c, uint32_t name_sp) {
+    Span sp = DynBuf_Span_get(&c->spans, name_sp);
+    uint32_t off = sp.off;
+    uint32_t len = sp.len;
+    bool is_tmp = false;
+    bool long_ = (len > 4u);
+    if (long_) {
+        uint32_t o1 = (uint32_t)(off + 1u);
+        uint32_t o2 = (uint32_t)(off + 2u);
+        uint32_t o3 = (uint32_t)(off + 3u);
+        uint8_t c0 = DynBuf_uint8_t_get(&c->pool, off);
+        uint8_t c1 = DynBuf_uint8_t_get(&c->pool, o1);
+        uint8_t c2 = DynBuf_uint8_t_get(&c->pool, o2);
+        uint8_t c3 = DynBuf_uint8_t_get(&c->pool, o3);
+        bool e0 = (c0 == (uint8_t)95u);
+        bool e1 = (c1 == (uint8_t)97u);
+        bool e2 = (c2 == (uint8_t)110u);
+        bool e3 = (c3 == (uint8_t)102u);
+        bool e01 = (e0 && e1);
+        bool e23 = (e2 && e3);
+        bool all = (e01 && e23);
+        is_tmp = all;
+    } else {
+    }
+    uint32_t sid = 0u;
+    if (is_tmp) {
+        uint32_t i = 4u;
+        while (true) {
+            bool done = (i >= len);
+            if (done) {
+                break;
+            } else {
+            }
+            uint32_t oi = (uint32_t)(off + i);
+            uint8_t ch = DynBuf_uint8_t_get(&c->pool, oi);
+            bool lo = (ch >= (uint8_t)48u);
+            bool hi = (ch <= (uint8_t)57u);
+            bool dig = (lo && hi);
+            if (dig) {
+            } else {
+                is_tmp = false;
+                break;
+            }
+            uint32_t d = (uint32_t)(ch);
+            uint32_t d0 = (uint32_t)(d - 48u);
+            uint32_t s10 = (uint32_t)(sid * 10u);
+            uint32_t s2 = (uint32_t)(s10 + d0);
+            sid = s2;
+            uint32_t i2 = (uint32_t)(i + 1u);
+            i = i2;
+        }
+    } else {
+    }
+    uint32_t ns = (&c->sexps)->len;
+    bool in_range = (sid < ns);
+    bool show = (is_tmp && in_range);
+    if (show) {
+        err_append_sexp(c, sid);
+    } else {
+        err_append_span(c, name_sp);
+    }
 }
 
 bool is_tok_delim(uint8_t b) {
@@ -10135,7 +10218,7 @@ uint32_t rt_use_var(Comp* restrict c, uint32_t s, uint32_t name_sp, uint32_t u) 
         bool es_2 = err_start(c, ln_1, cl_1);
         if (es_2) {
             err_append_str(c, (QttStr){(const uint8_t*)"Linear variable '", 17u});
-            err_append_span(c, name_sp);
+            err_append_var(c, name_sp);
             err_append_str(c, (QttStr){(const uint8_t*)"' consumed at statement ", 24u});
             err_append_u32(c, cat);
             err_append_str(c, (QttStr){(const uint8_t*)", cannot be accessed at statement ", 34u});
@@ -10166,7 +10249,7 @@ uint32_t rt_use_var(Comp* restrict c, uint32_t s, uint32_t name_sp, uint32_t u) 
             bool es_3 = err_start(c, ln_1, cl_1);
             if (es_3) {
                 err_append_str(c, (QttStr){(const uint8_t*)"Linear variable '", 17u});
-                err_append_span(c, name_sp);
+                err_append_var(c, name_sp);
                 err_append_str(c, (QttStr){(const uint8_t*)"' cannot be consumed inside a loop body (it is bound outside the loop and would be consumed many times)", 103u});
             } else {
             }
@@ -10218,7 +10301,7 @@ uint32_t rt_use_var(Comp* restrict c, uint32_t s, uint32_t name_sp, uint32_t u) 
         bool es_5 = err_start(c, ln_1, cl_1);
         if (es_5) {
             err_append_str(c, (QttStr){(const uint8_t*)"Linear variable '", 17u});
-            err_append_span(c, name_sp);
+            err_append_var(c, name_sp);
             err_append_str(c, (QttStr){(const uint8_t*)"' (multiplicity 1) used in an unrestricted (w) position at statement ", 69u});
             err_append_u32(c, st);
         } else {
@@ -10960,9 +11043,9 @@ AtomRes rt_atom(Comp* restrict c, uint32_t s, bool has_exp, uint32_t exp_v, uint
             uint32_t _a31 = nd.col;
             bool es = err_start(c, _a30, _a31);
             if (es) {
-                err_append_str(c, (QttStr){(const uint8_t*)"arguments in fn must be atomic (A-Normal Form): bind '", 54u});
+                err_append_str(c, (QttStr){(const uint8_t*)"argument '", 10u});
                 err_append_sexp(c, s);
-                err_append_str(c, (QttStr){(const uint8_t*)"' with let first", 16u});
+                err_append_str(c, (QttStr){(const uint8_t*)"' is not a variable, literal or call (A-Normal Form); bind it with let first", 76u});
             } else {
             }
             AtomRes r_12 = (AtomRes){0u, 0u, 0u};
@@ -15237,7 +15320,7 @@ bool rt_close_scope(Comp* restrict c, uint32_t s, uint32_t from, uint32_t depth)
             if (es) {
                 err_append_str(c, (QttStr){(const uint8_t*)"Linear variable '", 17u});
                 uint32_t _a216 = l.name;
-                err_append_span(c, _a216);
+                err_append_var(c, _a216);
                 err_append_str(c, (QttStr){(const uint8_t*)"' (bound at statement ", 22u});
                 uint32_t _a217 = l.bound_at;
                 err_append_u32(c, _a217);
@@ -15355,7 +15438,7 @@ bool rt_finish(Comp* restrict c, bool has_ret, uint32_t ret_c) {
                 } else {
                     err_append_str(c, (QttStr){(const uint8_t*)"Linear variable '", 17u});
                     uint32_t _a239 = l.name;
-                    err_append_span(c, _a239);
+                    err_append_var(c, _a239);
                     err_append_str(c, (QttStr){(const uint8_t*)"' (bound at statement ", 22u});
                     uint32_t _a240 = l.bound_at;
                     err_append_u32(c, _a240);
@@ -15400,6 +15483,558 @@ bool rt_finish(Comp* restrict c, bool has_ret, uint32_t ret_c) {
     return true;
 }
 
+bool span_in_word_list(const Comp* restrict c, uint32_t sp, QttStr words) {
+    Span s = DynBuf_Span_get(&c->spans, sp);
+    uint32_t off = s.off;
+    uint32_t len = s.len;
+    uint32_t n = (words).len;
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t j = i;
+        while (true) {
+            bool jd = (j >= n);
+            if (jd) {
+                break;
+            } else {
+            }
+            uint8_t ch = (uint8_t)((j) < (words).len ? (words).data[j] : 0u);
+            bool sp_ch = (ch == (uint8_t)32u);
+            if (sp_ch) {
+                break;
+            } else {
+            }
+            uint32_t j2 = (uint32_t)(j + 1u);
+            j = j2;
+        }
+        uint32_t wl = (uint32_t)(j - i);
+        bool same_len = (wl == len);
+        if (same_len) {
+            uint32_t k = 0u;
+            bool same = true;
+            while (true) {
+                bool kd = (k >= len);
+                if (kd) {
+                    break;
+                } else {
+                }
+                uint32_t ik = (uint32_t)(i + k);
+                uint8_t a = (uint8_t)((ik) < (words).len ? (words).data[ik] : 0u);
+                uint32_t ok = (uint32_t)(off + k);
+                uint8_t b = DynBuf_uint8_t_get(&c->pool, ok);
+                bool diff = (a != b);
+                if (diff) {
+                    same = false;
+                    break;
+                } else {
+                }
+                uint32_t k2 = (uint32_t)(k + 1u);
+                k = k2;
+            }
+            if (same) {
+                return true;
+            } else {
+            }
+        } else {
+        }
+        uint32_t j1 = (uint32_t)(j + 1u);
+        i = j1;
+    }
+    return false;
+}
+
+bool anf_is_call(const Comp* restrict c, uint32_t e) {
+    bool is_l = sexp_is_list(c, e);
+    if (is_l) {
+    } else {
+        return false;
+    }
+    uint32_t hsp = sexp_head_span(c, e);
+    uint32_t none = none_id();
+    bool no_head = (hsp == none);
+    if (no_head) {
+        return false;
+    } else {
+    }
+    QttStr prims = rt_primitive_names();
+    bool is_prim = span_in_word_list(c, hsp, prims);
+    bool is_form = span_in_word_list(c, hsp, (QttStr){(const uint8_t*)"let if if_lt while match return var assign set! unpack local for break continue consume", 87u});
+    bool not_form = (!(is_form));
+    bool prim = (is_prim && not_form);
+    if (prim) {
+        return true;
+    } else {
+    }
+    uint32_t fi = find_fn(c, hsp);
+    bool is_fn = (fi != none);
+    if (is_fn) {
+        return true;
+    } else {
+    }
+    uint32_t si = find_struct(c, hsp);
+    bool is_st = (si != none);
+    if (is_st) {
+        return true;
+    } else {
+    }
+    uint32_t vi = find_variant(c, hsp);
+    bool is_v = (vi != none);
+    return is_v;
+}
+
+bool anf_is_unknown_call(const Comp* restrict c, uint32_t e) {
+    bool is_l = sexp_is_list(c, e);
+    if (is_l) {
+    } else {
+        return false;
+    }
+    uint32_t hsp = sexp_head_span(c, e);
+    uint32_t none = none_id();
+    bool no_head = (hsp == none);
+    if (no_head) {
+        return false;
+    } else {
+    }
+    Span sp = DynBuf_Span_get(&c->spans, hsp);
+    uint32_t off = sp.off;
+    uint8_t ch = DynBuf_uint8_t_get(&c->pool, off);
+    bool lo1 = (ch >= (uint8_t)97u);
+    bool lo2 = (ch <= (uint8_t)122u);
+    bool lower = (lo1 && lo2);
+    if (lower) {
+    } else {
+        return false;
+    }
+    QttStr prims = rt_primitive_names();
+    bool is_prim = span_in_word_list(c, hsp, prims);
+    if (is_prim) {
+        return false;
+    } else {
+    }
+    bool is_form = span_in_word_list(c, hsp, (QttStr){(const uint8_t*)"read inout field the refl cons lam match params", 47u});
+    if (is_form) {
+        return false;
+    } else {
+    }
+    uint32_t fi = find_fn(c, hsp);
+    bool is_fn = (fi != none);
+    if (is_fn) {
+        return false;
+    } else {
+    }
+    uint32_t gi = find_gdef(c, hsp);
+    bool is_def = (gi != none);
+    if (is_def) {
+        return false;
+    } else {
+    }
+    return true;
+}
+
+bool anf_arg_erased(const Comp* restrict c, uint32_t hsp, uint32_t argi) {
+    uint32_t none = none_id();
+    uint32_t fi = find_fn(c, hsp);
+    bool not_fn = (fi == none);
+    if (not_fn) {
+        (void)argi;
+        return false;
+    } else {
+    }
+    FnSigNode sig = DynBuf_FnSigNode_get(&c->fns, fi);
+    uint32_t pstart = sig.pstart;
+    uint32_t plen = sig.plen;
+    uint32_t pi = (uint32_t)(argi - 1u);
+    bool out = (pi >= plen);
+    if (out) {
+        (void)pstart;
+        return false;
+    } else {
+    }
+    uint32_t pidx = (uint32_t)(pstart + pi);
+    ParamDef pd = DynBuf_ParamDef_get(&c->fn_params, pidx);
+    uint32_t m = pd.mode;
+    bool er = (m == 0u);
+    bool borrow = (m >= 3u);
+    bool skip = (er || borrow);
+    return skip;
+}
+
+uint32_t sexp_mk_atom(Comp* restrict c, uint32_t like, uint32_t sp, uint32_t shows) {
+    SexpNode nd = DynBuf_SexpNode_get(&c->sexps, like);
+    uint32_t ln = nd.line;
+    uint32_t cl = nd.col;
+    uint32_t eln = nd.eline;
+    uint32_t ecl = nd.ecol;
+    uint32_t id = (&c->sexps)->len;
+    SexpNode nn = (SexpNode){(SexpKind){ .tag = SexpKind_SkAtom }, ln, cl, sp, shows, eln, ecl};
+    DynBuf_SexpNode_push(&c->sexps, nn);
+    return id;
+}
+
+uint32_t sexp_mk_list(Comp* restrict c, uint32_t like, const DynBuf_uint32_t* restrict kids) {
+    SexpNode nd = DynBuf_SexpNode_get(&c->sexps, like);
+    uint32_t ln = nd.line;
+    uint32_t cl = nd.col;
+    uint32_t eln = nd.eline;
+    uint32_t ecl = nd.ecol;
+    uint32_t start = (&c->sexp_kids)->len;
+    uint32_t n = (kids)->len;
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t k = DynBuf_uint32_t_get(kids, i);
+        DynBuf_uint32_t_push(&c->sexp_kids, k);
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    uint32_t id = (&c->sexps)->len;
+    SexpNode nn = (SexpNode){(SexpKind){ .tag = SexpKind_SkList }, ln, cl, start, n, eln, ecl};
+    DynBuf_SexpNode_push(&c->sexps, nn);
+    return id;
+}
+
+uint32_t sexp_replace_kid(Comp* restrict c, uint32_t e, uint32_t idx, uint32_t with_id) {
+    uint32_t n = sexp_list_len(c, e);
+    DynBuf_uint32_t kids = DynBuf_uint32_t_new(8u);
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t k = sexp_list_get(c, e, i);
+        bool is_idx = (i == idx);
+        if (is_idx) {
+            DynBuf_uint32_t_push(&kids, with_id);
+        } else {
+            DynBuf_uint32_t_push(&kids, k);
+        }
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    uint32_t r = sexp_mk_list(c, e, &kids);
+    free(kids.data);
+    return r;
+}
+
+uint32_t anf_hoist(Comp* restrict c, uint32_t e) {
+    DynBuf_uint8_t nb = DynBuf_uint8_t_new(16u);
+    buf_push_str(&nb, (QttStr){(const uint8_t*)"_anf", 4u});
+    buf_push_u32(&nb, e);
+    uint32_t name_sp = pool_intern_buf(c, &nb);
+    free(nb.data);
+    uint32_t tilde = pool_intern_str(c, (QttStr){(const uint8_t*)"~", 1u});
+    uint32_t q_at = sexp_mk_atom(c, e, tilde, 0u);
+    uint32_t x_at = sexp_mk_atom(c, e, name_sp, 0u);
+    DynBuf_uint32_t bk = DynBuf_uint32_t_new(2u);
+    DynBuf_uint32_t_push(&bk, q_at);
+    DynBuf_uint32_t_push(&bk, x_at);
+    uint32_t bnd = sexp_mk_list(c, e, &bk);
+    free(bk.data);
+    uint32_t let_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"let", 3u});
+    uint32_t let_at = sexp_mk_atom(c, e, let_sp, 0u);
+    DynBuf_uint32_t lk = DynBuf_uint32_t_new(3u);
+    DynBuf_uint32_t_push(&lk, let_at);
+    DynBuf_uint32_t_push(&lk, bnd);
+    DynBuf_uint32_t_push(&lk, e);
+    uint32_t let_s = sexp_mk_list(c, e, &lk);
+    free(lk.data);
+    uint32_t flat = anf_flatten_stmt(c, let_s);
+    bool he = c->has_err;
+    if (he) {
+        (void)flat;
+        return e;
+    } else {
+    }
+    bool _d = rt_stmt(c, flat);
+    uint32_t shows = (uint32_t)(e + 1u);
+    uint32_t use_at = sexp_mk_atom(c, e, name_sp, shows);
+    (void)_d;
+    return use_at;
+}
+
+uint32_t anf_flatten_args(Comp* restrict c, uint32_t e, uint32_t start) {
+    uint32_t hsp = sexp_head_span(c, e);
+    uint32_t n = sexp_list_len(c, e);
+    uint32_t cur = e;
+    uint32_t i = start;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t k = sexp_list_get(c, e, i);
+        bool is_call0 = anf_is_call(c, k);
+        bool is_unk = anf_is_unknown_call(c, k);
+        bool is_call = (is_call0 || is_unk);
+        bool erased = anf_arg_erased(c, hsp, i);
+        bool keep = (!(erased));
+        bool hoist = (is_call && keep);
+        if (hoist) {
+            uint32_t t = anf_hoist(c, k);
+            bool he = c->has_err;
+            if (he) {
+                (void)cur;
+                (void)t;
+                return e;
+            } else {
+            }
+            uint32_t nc = sexp_replace_kid(c, cur, i, t);
+            cur = nc;
+        } else {
+        }
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    return cur;
+}
+
+uint32_t anf_flatten_kid(Comp* restrict c, uint32_t s, uint32_t idx) {
+    uint32_t n = sexp_list_len(c, s);
+    bool short_ = (n <= idx);
+    if (short_) {
+        return s;
+    } else {
+    }
+    uint32_t k = sexp_list_get(c, s, idx);
+    bool is_call = anf_is_call(c, k);
+    if (is_call) {
+    } else {
+        return s;
+    }
+    uint32_t t = anf_hoist(c, k);
+    bool he = c->has_err;
+    if (he) {
+        (void)t;
+        return s;
+    } else {
+    }
+    uint32_t r = sexp_replace_kid(c, s, idx, t);
+    return r;
+}
+
+uint32_t anf_add_else(Comp* restrict c, uint32_t s) {
+    uint32_t n = sexp_list_len(c, s);
+    bool n3 = (n == 3u);
+    if (n3) {
+    } else {
+        return s;
+    }
+    uint32_t th = sexp_list_get(c, s, 2u);
+    bool is_th = sexp_head_is(c, th, (QttStr){(const uint8_t*)"then", 4u});
+    if (is_th) {
+    } else {
+        return s;
+    }
+    uint32_t else_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"else", 4u});
+    uint32_t else_at = sexp_mk_atom(c, th, else_sp, 0u);
+    DynBuf_uint32_t ek = DynBuf_uint32_t_new(1u);
+    DynBuf_uint32_t_push(&ek, else_at);
+    uint32_t el = sexp_mk_list(c, th, &ek);
+    free(ek.data);
+    DynBuf_uint32_t kids = DynBuf_uint32_t_new(4u);
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t k = sexp_list_get(c, s, i);
+        DynBuf_uint32_t_push(&kids, k);
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    DynBuf_uint32_t_push(&kids, el);
+    uint32_t r = sexp_mk_list(c, s, &kids);
+    free(kids.data);
+    return r;
+}
+
+uint32_t anf_while_cond(Comp* restrict c, uint32_t s) {
+    uint32_t n = sexp_list_len(c, s);
+    bool short_ = (n < 2u);
+    if (short_) {
+        return s;
+    } else {
+    }
+    uint32_t cond = sexp_list_get(c, s, 1u);
+    bool is_call0 = anf_is_call(c, cond);
+    bool is_unk = anf_is_unknown_call(c, cond);
+    bool is_call = (is_call0 || is_unk);
+    if (is_call) {
+    } else {
+        return s;
+    }
+    DynBuf_uint8_t nb = DynBuf_uint8_t_new(16u);
+    buf_push_str(&nb, (QttStr){(const uint8_t*)"_anf", 4u});
+    buf_push_u32(&nb, cond);
+    uint32_t name_sp = pool_intern_buf(c, &nb);
+    free(nb.data);
+    uint32_t tilde = pool_intern_str(c, (QttStr){(const uint8_t*)"~", 1u});
+    uint32_t q_at = sexp_mk_atom(c, cond, tilde, 0u);
+    uint32_t x_at = sexp_mk_atom(c, cond, name_sp, 0u);
+    DynBuf_uint32_t k = DynBuf_uint32_t_new(4u);
+    DynBuf_uint32_t_push(&k, q_at);
+    DynBuf_uint32_t_push(&k, x_at);
+    uint32_t bnd = sexp_mk_list(c, cond, &k);
+    (&k)->len = 0u;
+    uint32_t let_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"let", 3u});
+    uint32_t let_at = sexp_mk_atom(c, cond, let_sp, 0u);
+    DynBuf_uint32_t_push(&k, let_at);
+    DynBuf_uint32_t_push(&k, bnd);
+    DynBuf_uint32_t_push(&k, cond);
+    uint32_t let_s = sexp_mk_list(c, cond, &k);
+    (&k)->len = 0u;
+    uint32_t then_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"then", 4u});
+    uint32_t then_at = sexp_mk_atom(c, cond, then_sp, 0u);
+    DynBuf_uint32_t_push(&k, then_at);
+    uint32_t then_l = sexp_mk_list(c, cond, &k);
+    (&k)->len = 0u;
+    uint32_t break_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"break", 5u});
+    uint32_t break_at = sexp_mk_atom(c, cond, break_sp, 0u);
+    DynBuf_uint32_t_push(&k, break_at);
+    uint32_t break_l = sexp_mk_list(c, cond, &k);
+    (&k)->len = 0u;
+    uint32_t else_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"else", 4u});
+    uint32_t else_at = sexp_mk_atom(c, cond, else_sp, 0u);
+    DynBuf_uint32_t_push(&k, else_at);
+    DynBuf_uint32_t_push(&k, break_l);
+    uint32_t else_l = sexp_mk_list(c, cond, &k);
+    (&k)->len = 0u;
+    uint32_t if_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"if", 2u});
+    uint32_t if_at = sexp_mk_atom(c, cond, if_sp, 0u);
+    uint32_t shows = (uint32_t)(cond + 1u);
+    uint32_t use_at = sexp_mk_atom(c, cond, name_sp, shows);
+    DynBuf_uint32_t_push(&k, if_at);
+    DynBuf_uint32_t_push(&k, use_at);
+    DynBuf_uint32_t_push(&k, then_l);
+    DynBuf_uint32_t_push(&k, else_l);
+    uint32_t if_s = sexp_mk_list(c, cond, &k);
+    (&k)->len = 0u;
+    uint32_t w0 = sexp_list_get(c, s, 0u);
+    uint32_t true_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"true", 4u});
+    uint32_t true_at = sexp_mk_atom(c, cond, true_sp, 0u);
+    DynBuf_uint32_t_push(&k, w0);
+    DynBuf_uint32_t_push(&k, true_at);
+    DynBuf_uint32_t_push(&k, let_s);
+    DynBuf_uint32_t_push(&k, if_s);
+    uint32_t i = 2u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t ki = sexp_list_get(c, s, i);
+        DynBuf_uint32_t_push(&k, ki);
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    uint32_t r = sexp_mk_list(c, s, &k);
+    free(k.data);
+    return r;
+}
+
+uint32_t anf_flatten_stmt(Comp* restrict c, uint32_t s) {
+    bool is_l = sexp_is_list(c, s);
+    if (is_l) {
+    } else {
+        return s;
+    }
+    uint32_t hsp = sexp_head_span(c, s);
+    uint32_t none = none_id();
+    bool no_head = (hsp == none);
+    if (no_head) {
+        return s;
+    } else {
+    }
+    uint32_t n = sexp_list_len(c, s);
+    bool is_let = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"let", 3u});
+    if (is_let) {
+        bool n3 = (n == 3u);
+        if (n3) {
+        } else {
+            return s;
+        }
+        uint32_t rhs = sexp_list_get(c, s, 2u);
+        bool rhs_call = anf_is_call(c, rhs);
+        if (rhs_call) {
+        } else {
+            return s;
+        }
+        uint32_t rhs2 = anf_flatten_args(c, rhs, 1u);
+        bool same = (rhs2 == rhs);
+        if (same) {
+            return s;
+        } else {
+        }
+        uint32_t r = sexp_replace_kid(c, s, 2u, rhs2);
+        return r;
+    } else {
+    }
+    bool is_ret = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"return", 6u});
+    if (is_ret) {
+        uint32_t r1 = anf_flatten_kid(c, s, 1u);
+        return r1;
+    } else {
+    }
+    bool is_if = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"if", 2u});
+    if (is_if) {
+        uint32_t r2 = anf_flatten_kid(c, s, 1u);
+        uint32_t r2b = anf_add_else(c, r2);
+        return r2b;
+    } else {
+    }
+    bool is_wh = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"while", 5u});
+    if (is_wh) {
+        uint32_t r7 = anf_while_cond(c, s);
+        return r7;
+    } else {
+    }
+    bool is_mt = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"match", 5u});
+    if (is_mt) {
+        uint32_t r8 = anf_flatten_kid(c, s, 1u);
+        return r8;
+    } else {
+    }
+    bool is_asg = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"assign", 6u});
+    if (is_asg) {
+        uint32_t r3 = anf_flatten_kid(c, s, 2u);
+        return r3;
+    } else {
+    }
+    bool is_var = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"var", 3u});
+    if (is_var) {
+        uint32_t r6 = anf_flatten_kid(c, s, 3u);
+        return r6;
+    } else {
+    }
+    bool is_set = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"set!", 4u});
+    if (is_set) {
+        uint32_t r4 = anf_flatten_kid(c, s, 3u);
+        return r4;
+    } else {
+    }
+    bool is_call = anf_is_call(c, s);
+    if (is_call) {
+        uint32_t r5 = anf_flatten_args(c, s, 1u);
+        return r5;
+    } else {
+    }
+    return s;
+}
+
 bool rt_block(Comp* restrict c, uint32_t parent_sexp, uint32_t start_idx) {
     uint32_t len = sexp_list_len(c, parent_sexp);
     bool diverged = false;
@@ -15416,7 +16051,14 @@ bool rt_block(Comp* restrict c, uint32_t parent_sexp, uint32_t start_idx) {
             return false;
         } else {
         }
-        bool d = rt_stmt(c, s);
+        uint32_t s2 = anf_flatten_stmt(c, s);
+        bool he0 = c->has_err;
+        if (he0) {
+            (void)s2;
+            return false;
+        } else {
+        }
+        bool d = rt_stmt(c, s2);
         bool _a245 = c->has_err;
         if (_a245) {
             (void)d;
@@ -15576,7 +16218,7 @@ bool rt_branches(Comp* restrict c, uint32_t s, const DynBuf_uint8_t* restrict op
             if (es) {
                 err_append_str(c, (QttStr){(const uint8_t*)"Linear variable '", 17u});
                 uint32_t _a276 = l.name;
-                err_append_span(c, _a276);
+                err_append_var(c, _a276);
                 err_append_str(c, (QttStr){(const uint8_t*)"' is consumed in one branch of the if but not in the other", 58u});
             } else {
             }
@@ -16195,12 +16837,17 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         }
         uint32_t b0 = sexp_list_get(c, bnd, 0u);
         uint32_t b1 = sexp_list_get(c, bnd, 1u);
-        uint32_t m = parse_pmode(c, b0);
+        bool is_auto = sexp_atom_is(c, b0, (QttStr){(const uint8_t*)"~", 1u});
+        uint32_t m = 1u;
+        if (is_auto) {
+        } else {
+            uint32_t pm = parse_pmode(c, b0);
+            m = pm;
+        }
         bool _a409 = c->has_err;
         if (_a409) {
             (void)rhs;
             (void)b1;
-            (void)m;
             return false;
         } else {
         }
@@ -16208,7 +16855,6 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         bool _a410 = c->has_err;
         if (_a410) {
             (void)rhs;
-            (void)m;
             (void)x;
             return false;
         } else {
@@ -16223,7 +16869,6 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
             bool _a412 = c->has_err;
             if (_a412) {
                 (void)rhs;
-                (void)m;
                 (void)x;
                 (void)has_ann;
                 (void)ann_v;
@@ -16323,6 +16968,15 @@ bool rt_stmt(Comp* restrict c, uint32_t s) {
         if (_a430) {
             err_at(c, s, (QttStr){(const uint8_t*)"type has no runtime representation; bind it with multiplicity 0", 63u});
             return false;
+        } else {
+        }
+        if (is_auto) {
+            uint32_t aty = er.ty;
+            bool alin = rt_is_linear_ty(c, aty);
+            if (alin) {
+            } else {
+                m = 2u;
+            }
         } else {
         }
         bool _a431 = (m == 2u);

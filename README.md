@@ -3,13 +3,13 @@
 Experimental, **self-hosted** prototype of the design *"Verified Language without a Runtime (MVS + QTT) for LLMs and Embedded Systems"*. No external compiler or dependencies:
 
 * **C99 seed (`bootstrap/qttc.c`)**: fixed-point C99 output of the self-hosted compiler (`stage0` is built directly with any ISO C99 compiler such as `cc`, `gcc`, `clang` or `zig cc`);
-* **Self-hosted compiler (`selfhost/`, 8 modules, 12,278 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
+* **Self-hosted compiler (`selfhost/`, 8 modules, 12,763 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
 * **Built-in standard library (`std/`, 17 modules, 17,853 lines)** written in pure `qtt-lang` with no `extern` to external libraries ([`std/README.md`](std/README.md));
-* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **684,072 bytes**, SHA-256 `f6b6fd7a2656fd0fb2bc884fcb7ee968878a169e8c19e30632dbb3c7d3ce03ef`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **704,152 bytes**, SHA-256 `561a846a1fb4de4ac5f07ea851f3cebdf1436f628666161c92ff733e265fb4f5`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Main features:
 
-* flat S-expression syntax in A-Normal Form, with string (`"..."`) and character (`'a'`) literals, plus `(import "...")` with path normalization, relative/project-root resolution and diamond deduplication;
+* flat S-expression syntax; nested calls in `fn` bodies are flattened to A-Normal Form by the compiler (automatic ANF), with string (`"..."`) and character (`'a'`) literals, plus `(import "...")` with path normalization, relative/project-root resolution and diamond deduplication;
 * **dependent types** (`Nat`, `Vec n a`, propositional equality `Eq`, `Π`) via normalization by evaluation (NbE), dependent pattern matching with index refinement, and structural termination checking;
 * **QTT multiplicities** `{0, 1, w}` and **MVS** modes `read` / `inout` with the Law of Exclusivity (including disjoint per-field borrows `(field x f)`), algebraic `enum` types with exhaustive `match`, linear dynamic buffers `(DynBuf T)`, linear file I/O (`File`), linear TCP/UDP sockets (`Socket`) and a minimal C FFI (`extern`, `c_include`);
 * **strict C99** (`cc -std=c99 -Wall -Werror -pedantic`): embedded programs without `DynBuf`/`File`/`Socket` emit no `malloc`, `free`, `stdlib.h`, `stdio.h`, GC, RC or runtime of any kind, and every multiplicity-`0` term disappears completely. `_POSIX_C_SOURCE 200112L` is only emitted if the program uses `Socket`, `io_fsync`, `io_truncate` or `time_now_mono_ms`.
@@ -90,7 +90,7 @@ rm -rf build/regen
 | `examples/uart_driver.qtt` | UART driver as a `struct linear`: `setf` consumes the handle and is compiled *in place*, `inout` → `Uart* restrict`, `consume` closes the resource. | exit `8` |
 | `examples/set_pixel.qtt` | Example 1 from the PDF: `n` and `h_ok : Lt idx n` (multiplicity `0`) disappear; C identical to the PDF. | exit `7` |
 | `tests/fail/*.qtt` | 25 negative programs (linearity, variable and field aliasing, `DynBuf`/`File` leaks, use-after-free, non-exhaustive `match`, indices without proof, non-termination, etc.). | 25/25 rejected by `stage2` |
-| `tests/run_tests.sh` | Full shell suite (**43/43 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) + `agent_tooling` (`qttc sig`/`doc`, the AGENTS.md example) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`43/43`) and `leaks --atExit` (`0 leaks`). | 43/43 OK |
+| `tests/run_tests.sh` | Full shell suite (**44/44 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) + `agent_tooling` (`qttc sig`/`doc`, the AGENTS.md example) + `auto_anf` (nested calls flattened, error positions inside them) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`44/44`) and `leaks --atExit` (`0 leaks`). | 44/44 OK |
 
 ## The language
 
@@ -111,10 +111,10 @@ Parameters carry `q ∈ {0, 1, w, inout, read}`. The `inout` and `read` modes ar
 
 **Logical types and expressions** (`def`/`theorem` and `0` arguments): `Type Nat Z (S n) U32 U8 Bool Unit Str File Socket (DynBuf T)`, `(Pi (q x A) B)`, `(-> A B)`, `(Eq A x y)`, `refl`, `(Vec n A)`, `nil`, `(cons h t)`, `(Fin n)`, `(Array n A)`, `(lam (x ...) e)`, `(match x (Z e) ((S k) e))`, `(match xs (nil e) ((cons k h t) e))`, `(cong f p)`, `(sym p)`, `(trans p q)`, `(subst (lam (z) P) p e)`, `(the T e)` and application `(f a b)`. The prelude defines `add`, `ltb` and `Lt a b := Eq Nat (ltb a b) 1`.
 
-**`fn` statements and expressions** (ANF):
-* Bindings and MVS mutation: `(let (q x [T]) e)`, `(unpack x (v1 v2 ...))` (destructures and consumes a linear struct), `(local buf (Array N T) init)`, `(var x T init)`, `(assign x v)`, `(set! place f v)`, `(consume x)`, `(arr_set xs i v [proof])`.
+**`fn` statements and expressions.** The checker works on A-Normal Form, but you do not have to write it: in `let`, `return`, `var`, `assign`, `set!`, call statements and the heads of `if`, `while` and `match`, each nested call is bound to a fresh temporary just before the statement, left to right (`(let (w y) (mul32 (add32 x 1) 2))`). A `while` condition that is a call is re-evaluated on every iteration (`(while true (let ...) (if t (then) (else (break))) ...)`). Arguments to `read`/`inout`/erased parameters and compound arguments that are not calls are not flattened (E0701). Type and linearity errors inside a nested call point at that call and print it (`type mismatch in '(add32 2 3)'`, `Linear variable '(dbuf_new U8 3)' ... is never consumed`). The binder `(let (~ x) e)` takes multiplicity `1` if the value is linear and `w` otherwise.
+* Bindings and MVS mutation: `(let (q x [T]) e)` (`q` is `0`, `1`, `w` or `~`), `(unpack x (v1 v2 ...))` (destructures and consumes a linear struct), `(local buf (Array N T) init)`, `(var x T init)`, `(assign x v)`, `(set! place f v)`, `(consume x)`, `(arr_set xs i v [proof])`.
 * Places and borrows: variables `x` or field paths `(field place f)` in `(read p)`, `(inout p)`, `(get p f)`, `(set! p f v)` and `dbuf_*`/`io_*`/`net_*` operations. Two distinct fields of the same struct (`(field st a)` and `(field st b)`) are disjoint under the Law of Exclusivity.
-* Control flow: `(if c (then ...) (else ...))`, `(if_lt (h i n) (then ...) (else ...))`, `(match x ((V a b) ...) (_ ...))` (exhaustive over `enum`, linear if the enum is linear), `(for (i n) ...)` (`i : Fin n`), `(while cond ...)`, `(break)`, `(continue)`, `(return [x])` (allowed anywhere, with linear consumption checked).
+* Control flow: `(if c (then ...) [(else ...)])` (the `else` is optional), `(if_lt (h i n) (then ...) (else ...))`, `(match x ((V a b) ...) (_ ...))` (exhaustive over `enum`, linear if the enum is linear), `(for (i n) ...)` (`i : Fin n`), `(while cond ...)`, `(break)`, `(continue)`, `(return [x])` (allowed anywhere, with linear consumption checked).
 * Operators: `add32 sub32 mul32 div32 mod32 and32 or32 xor32 shl32 shr32 lt32 le32 gt32 ge32 eq32 ne32`, `eq8 ne8 lt8 le8 gt8 ge8`, `notb andb orb`, `nat_add`, `fin_weaken`, `fin_shift`, `fin_to_u32`, `fin_to_nat`, `nat_to_u32`, `u32_to_nat`, `u8_to_u32`, `u32_to_u8`.
 * Strings (`Str`): `"..."` literals with escapes and `'c'` (byte literal); `str_len`, `str_get`, `str_eq` (no heap or runtime).
 * Linear dynamic buffers (`(DynBuf T)`): `dbuf_new`, `dbuf_free` (mandatory linear consumption), `dbuf_len`, `dbuf_get`, `dbuf_set`, `dbuf_push`, `dbuf_pop`, `dbuf_clear`, `dbuf_trunc`. `#include <stdlib.h>` is only emitted if the program uses `DynBuf`, `File` or `Socket`.
@@ -144,7 +144,7 @@ multi.qtt:8:16: error[E0201]: unknown function or operation 'ad32'; did you mean
 * `--json` prints one object: `{"version": 1, "ok": false, "file": ..., "error_count": N, "diagnostics": [...]}`. Each diagnostic carries `code`, `severity`, `file`, `range.start`/`range.end` (`line`, `col`), `title`, `message`, `expected`, `found` (for arity and type mismatches, else `null`) and `hint`. On failure it goes to stderr with exit code 1. `check --json` on success prints `{"ok": true, ...}` to stdout.
 * `qttc explain <CODE>` prints the title and the usual fix for one code; `qttc explain all` lists them all.
 
-The codes are E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate definition, E0301 argument count, E0401 type mismatch, E0402 cannot infer, E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased value at runtime, E0701 not in ANF, E0702 control flow and E0801 other declaration or typing rules.
+The codes are E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate definition, E0301 argument count, E0401 type mismatch, E0402 cannot infer, E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased value at runtime, E0701 compound argument that is not a call (not flattened), E0702 control flow and E0801 other declaration or typing rules.
 
 One file reached through two different paths (for example a symlink, or `std/x.qtt` from two directories) is imported once. Deduplication is by content as well as by normalized path.
 
@@ -161,20 +161,20 @@ The self-hosted compiler follows a *data-oriented* design without GC or RC: ever
 |---|---:|---|
 | `selfhost/types.qtt` | 500 | Data structures, arenas and linear `Comp` (`comp_new`, `comp_free`) |
 | `selfhost/util.qtt` | 967 | String pool (`Span`), buffers, formatting, C99 escaping, diagnostics (codes, hints, text/JSON rendering), path normalization and reading |
-| `selfhost/sexp.qtt` | 724 | S-expression lexer/parser (strings/chars) and `(import ...)` expansion with deduplication |
+| `selfhost/sexp.qtt` | 783 | S-expression lexer/parser (strings/chars) and `(import ...)` expansion with deduplication |
 | `selfhost/core.qtt` | 1,142 | QTT kernel: NbE (`eval`, `app`, `nat_case`, `vec_case`), `quote`, `conv`, `show` |
 | `selfhost/elab.qtt` | 1,938 | Dependent type checker, match with index refinement, `cong`/`sym`/`trans`/`subst`, structural termination |
 | `selfhost/rt_base.qtt` | 1,328 | Runtime types, `(field ...)` places, MVS exclusivity, calls and signature registration (pass 1) |
-| `selfhost/rt.qtt` | 4,449 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
+| `selfhost/rt.qtt` | 4,875 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
 | `selfhost/qttc.qtt` | 1,230 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`/`--json`, `sig`, `doc`, `explain`) |
-| **Total** | **12,278** | Complete self-hosted compiler |
+| **Total** | **12,763** | Complete self-hosted compiler |
 
 ## Verified portability
 
 The emitted C99 uses only fixed-width types (`uint8_t`, `uint32_t`, `bool`), unsigned literals (`u`), UB-free arithmetic and explicit conversions independent of `char` signedness and pointer/long size (`ILP32`/`LP64`). It compiles cleanly with `-std=c99 -Wall -Werror -pedantic` (and also with `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
 
 * **Run in v4 (fixed point `bootstrap/qttc.c` + full suite)**:
-  * macOS `arm64` (Apple Clang, native, `43/43`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `43/43` and `leaks --atExit` with `0 leaks`).
+  * macOS `arm64` (Apple Clang, native, `44/44`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `44/44` and `leaks --atExit` with `0 leaks`).
 * **Run in earlier phases**:
   * macOS `x86_64` (Apple Clang via Rosetta 2, base suite `19/19`), Linux `aarch64` (GNU GCC 12.2.0 / glibc in a Docker container, `./bootstrap.sh` `19/19`), Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU), Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU), and cross-compilation (`riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, `powerpc-linux-musleabihf`).
 

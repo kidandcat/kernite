@@ -22,13 +22,15 @@ $Q explain E0601                                 # what an error code means and 
 
 ## The rules that cause most errors
 
-1. **A-Normal Form in `fn` bodies (E0701).** Arguments are atoms (variables, literals, `"strings"`, `'c'`), never nested calls. Bind every intermediate with `let`:
+1. **Nested calls are fine; the compiler flattens them (automatic ANF).** In `let`, `return`, `var`, `assign`, `set!`, call statements and the heads of `if`, `while` and `match`, every nested call is bound to a fresh temporary before the statement, left to right:
    ```lisp
-   (let (w t) (add32 x 1))
-   (let (w y) (mul32 t 2))      ; not (mul32 (add32 x 1) 2)
+   (let (w y) (mul32 (add32 x 1) 2))
+   (while (lt32 (mul32 i i) n) (assign i (add32 i 1)))   ; re-evaluated every iteration
+   (return (Box (dbuf_new U8 4) (add32 n k)))
    ```
-   A call whose result is not `Unit` must be bound: `(let (w ok) (io_write_buf f b))`. A `Unit` call is a statement on its own: `(dbuf_push b 1)`.
-2. **`if` always has both branches** (E0002): `(if c (then ...) (else))`. An empty `(then)` or `(else)` is fine. The condition must be a variable or literal: `(let (w c) (lt32 i n)) (if c ...)`.
+   Not flattened (bind with `let` first, E0701): arguments to `read`/`inout`/erased (`0`) parameters, and compound arguments that are not calls. A linear value returned by a nested call must be consumed by the enclosing call; `(dbuf_len (dbuf_new U8 3))` leaks it (E0601). `(let (~ x) e)` binds with multiplicity `1` if the value is linear and `w` otherwise.
+   A call whose result is not `Unit` must be bound or used: `(let (w ok) (io_write_buf f b))`. A `Unit` call is a statement on its own: `(dbuf_push b 1)`.
+2. **`if` takes `(then ...)` and an optional `(else ...)`** (E0002): `(if (lt32 i n) (then ...))`. Empty branches are fine.
 3. **Every path of a non-`Unit` fn ends in `(return x)`** (E0702). Nothing may follow `return`, `break` or `continue` in the same block. `Unit` fns may fall off the end or use `(return)`.
 4. **Binders carry a multiplicity**: `(let (w x) e)`, `(let (1 b) (dbuf_new U8 16))`, `(let (0 p) proof)`, optional type `(let (w x U32) e)`. Mutable locals: `(var i U32 0)` then `(assign i v)`.
 5. **Linear values (multiplicity `1`) are used exactly once (E0601).** `DynBuf`, `File`, `Socket` and every `struct`/`enum` declared `linear` must be consumed on every path: passed to a `(1 x T)` parameter, returned, freed (`dbuf_free`, `io_close`, `net_close`), or destructured with `(unpack s (f1 f2 ...))`. On early `return`, free the linear values that are still alive first.
@@ -61,14 +63,14 @@ Statements inside `(body ...)`:
 
 | Form | Meaning |
 |---|---|
-| `(let (q x [T]) e)` | bind (q = `0`, `1` or `w`) |
+| `(let (q x [T]) e)` | bind (q = `0`, `1`, `w`, or `~` = `1` if linear else `w`) |
 | `(var x T init)` / `(assign x v)` | mutable local |
 | `(get p f)` / `(set! p f v)` | read / write a struct field of place `p` |
 | `(setf s f v)` | functional update: new struct with field `f` replaced (consumes `s` if linear) |
 | `(unpack s (a b ...))` | destructure a struct into its fields (consumes `s`) |
 | `(match x ((V a b) ...) (_ ...))` | exhaustive over the enum's variants; `_` is the wildcard clause |
-| `(if c (then ...) (else ...))` | `c` is a `Bool` atom |
-| `(while c ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; `while true` + `break` is the common idiom; `i : Fin n` in `for` |
+| `(if c (then ...) [(else ...)])` | `c` is a `Bool` variable or call; `else` is optional |
+| `(while c ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; a call in `c` is re-evaluated every iteration; `i : Fin n` in `for` |
 | `(local a (Array N T) init)`, `(arr_get a i [h])`, `(arr_set a i v [h])` | stack arrays: the index is a `Fin N`, or a `Nat` with a proof `h : Lt i N` |
 | `(if_lt (h i n) (then ...) (else ...))` | runtime comparison that binds the proof `h : Lt i n` in `then` |
 | `(return x)` / `(return)` | |

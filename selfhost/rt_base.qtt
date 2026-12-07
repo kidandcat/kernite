@@ -263,7 +263,7 @@
         (if es
           (then
             (err_append_str (inout c) "Linear variable '")
-            (err_append_span (inout c) name_sp)
+            (err_append_var (inout c) name_sp)
             (err_append_str (inout c) "' consumed at statement ")
             (err_append_u32 (inout c) cat)
             (err_append_str (inout c) ", cannot be accessed at statement ")
@@ -293,7 +293,7 @@
             (if es
               (then
                 (err_append_str (inout c) "Linear variable '")
-                (err_append_span (inout c) name_sp)
+                (err_append_var (inout c) name_sp)
                 (err_append_str (inout c) "' cannot be consumed inside a loop body (it is bound outside the loop and would be consumed many times)"))
               (else))
             (return 0))
@@ -329,7 +329,7 @@
         (if es
           (then
             (err_append_str (inout c) "Linear variable '")
-            (err_append_span (inout c) name_sp)
+            (err_append_var (inout c) name_sp)
             (err_append_str (inout c) "' (multiplicity 1) used in an unrestricted (w) position at statement ")
             (err_append_u32 (inout c) st))
           (else))
@@ -867,9 +867,9 @@
   (else)) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
       (SkList (let (w _a30) (get nd line)) (let (w _a31) (get nd col)) (let (w es) (err_start (inout c) _a30 _a31)) (if es
   (then
-    (err_append_str (inout c) "arguments in fn must be atomic (A-Normal Form): bind '")
+    (err_append_str (inout c) "argument '")
     (err_append_sexp (inout c) s)
-    (err_append_str (inout c) "' with let first"))
+    (err_append_str (inout c) "' is not a variable, literal or call (A-Normal Form); bind it with let first"))
   (else)) (let (w r) (AtomRes 0 0 0)) (return r)))))
 
 (fn rt_typed_atom (params (inout c Comp) (w s U32) (w exp_v U32) (w u U32)) (ret AtomRes)

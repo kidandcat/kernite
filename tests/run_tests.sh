@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=43
+TOTAL=44
 
 check_no_runtime() {
     local cfile="$1"
@@ -243,11 +243,16 @@ assert_ok excl_2 \
 (fn main (params) (ret U32) (body (local x (Array 2 U8) 0) (r2 (read x) (read x)) (return 0)))"
 echo "  [10/$TOTAL] ok: exclusivity_two_inouts"
 
-# 11. anf_is_required
-assert_fails anf_1 \
-"(fn f (params (w a U32)) (ret U32) (body (let (w b) (add32 a (add32 a a))) (return b)))" \
+# 11. anf_auto_flattening (nested calls are bound to temporaries; while
+#     conditions are re-evaluated each iteration and must stay atomic)
+assert_ok anf_1 \
+"(fn f (params (w a U32)) (ret U32) (body (let (w b) (add32 a (add32 a a))) (return b)))"
+assert_ok anf_2 \
+"(fn f (params (w a U32)) (ret U32) (body (var i U32 0) (while (lt32 i a) (assign i (add32 i 1))) (return i)))"
+assert_fails anf_3 \
+"(fn f (params (w a U32)) (ret U32) (body (let (w b) (add32 a (1 2))) (return b)))" \
 "A-Normal Form"
-echo "  [11/$TOTAL] ok: anf_is_required"
+echo "  [11/$TOTAL] ok: anf_auto_flattening"
 
 # 12. strings_and_chars_run
 cat << 'EOF' > "$OUT_DIR/strings_chars.qtt"
@@ -3999,7 +4004,7 @@ cat > "$DG/multi.qtt" <<'EOF'
 
 (fn h (params (w x U32)) (ret U32)
   (body
-    (let (w y) (add32 x (add32 x 1)))
+    (let (w y) (add32 x (1 2)))
     (return y)))
 
 (fn k (params (w x U32)) (ret U32)
@@ -4033,10 +4038,10 @@ rc=$(diag_run "$DG/multi.txt" check "$DG/multi.qtt")
 if [ "$rc" -ne 1 ]; then echo "FAIL: multi.qtt exit $rc, expected 1" >&2; exit 1; fi
 diag_expect "$DG/multi.txt" "multi.qtt:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1"
 diag_expect "$DG/multi.txt" "error[E0201]: unknown function or operation 'ad32'; did you mean 'add32'?"
-diag_expect "$DG/multi.txt" "multi.qtt:13:25: error[E0701]: arguments in fn must be atomic"
+diag_expect "$DG/multi.txt" "multi.qtt:13:25: error[E0701]: argument '(1 2)' is not a variable, literal or call"
 diag_expect "$DG/multi.txt" "error[E0401]: type mismatch in 'b': expected U32, found U8"
 diag_expect "$DG/multi.txt" "wrong number of arguments to 'f': expected 1, found 2"
-diag_expect "$DG/multi.txt" "  hint: bind each nested call first"
+diag_expect "$DG/multi.txt" "  hint: nested calls are flattened automatically"
 diag_expect "$DG/multi.txt" "5 errors"
 rc=$(diag_run "$DG/multi.json" check --json "$DG/multi.qtt")
 if [ "$rc" -ne 1 ]; then echo "FAIL: multi.qtt --json exit $rc, expected 1" >&2; exit 1; fi
@@ -4159,5 +4164,73 @@ rc=$?
 set -e
 if [ "$rc" -ne 42 ]; then echo "FAIL: agent_tour returned $rc, expected 42" >&2; exit 1; fi
 echo "  [43/$TOTAL] ok: agent_tooling (qttc sig/doc with modes, prefix filter, doc comments; AGENTS.md example -> exit 42)"
+
+# 44. auto_anf: nested calls are bound to temporaries left to right, in let,
+#     return, var, assign, set!, call statements and if/while/match heads.
+AG="$OUT_DIR/auto_anf_src"
+mkdir -p "$AG"
+cat > "$AG/nested.qtt" <<'QTT'
+(struct P (x U32) (y U32))
+(struct Box linear (b (DynBuf U8)) (n U32))
+(enum Sign (Neg) (Zero) (Pos))
+(fn sq (params (w a U32)) (ret U32) (body (return (mul32 a a))))
+(fn sign (params (w a U32) (w b U32)) (ret Sign)
+  (body
+    (if (lt32 a b) (then (return (Neg))))
+    (if (eq32 a b) (then (return (Zero))))
+    (return (Pos))))
+(fn grow (params (1 x Box) (w k U32)) (ret Box)
+  (body
+    (unpack x (b n))
+    (dbuf_push b (u32_to_u8 (add32 k 48)))
+    (return (Box b (add32 n k)))))
+(fn total (params (read x Box)) (ret U32)
+  (body (return (add32 (get x n) (dbuf_len (field x b))))))
+(fn drop (params (1 x Box)) (ret Unit)
+  (body (unpack x (b n)) (dbuf_free b) (return unit)))
+(fn main (params) (ret U32)
+  (body
+    (let (w a) (add32 (sq 3) (sq (add32 1 3))))
+    (let (~ p) (P (sub32 a 20) (mul32 2 1)))
+    (var acc U32 (add32 (get p x) (get p y)))
+    (if (lt32 acc 100) (then (assign acc (add32 acc (sq 2)))))
+    (var i U32 0)
+    (while (lt32 (mul32 i i) 50)
+      (assign i (add32 i 1))
+      (if (eq32 (mod32 i 2) 0) (then (continue)))
+      (assign acc (add32 acc 1)))
+    (match (sign acc (sq 4))
+      (Neg (assign acc (add32 acc 100)))
+      (_ (assign acc (sub32 acc 1))))
+    (let (1 bx) (grow (grow (Box (dbuf_new U8 4) 1) 2) (add32 1 2)))
+    (let (w t) (total (read bx)))
+    (drop bx)
+    (return (add32 acc t))))
+QTT
+build_and_run auto_anf "$AG/nested.qtt" 123 0
+if ! grep -Fq "_anf" "$OUT_DIR/auto_anf.c"; then
+    echo "FAIL: auto_anf.c has no hoisted temporaries" >&2
+    exit 1
+fi
+cat > "$AG/bad_type.qtt" <<'QTT'
+(fn f (params (w a U32) (w b Bool)) (ret U32) (body (return a)))
+(fn main (params) (ret U32)
+  (body
+    (let (w k) (f 1 (add32 2 3)))
+    (return k)))
+QTT
+assert_fails auto_anf_type "$(cat "$AG/bad_type.qtt")" "4:21: error[E0401]: type mismatch in '(add32 2 3)': expected Bool, found U32"
+assert_fails auto_anf_unknown \
+"(fn sq (params (w a U32)) (ret U32) (body (return (mul32 a a))))
+(fn main (params) (ret U32) (body (let (w y) (add32 (sqq 1) 1)) (return y)))" \
+"unknown function or operation 'sqq'; did you mean 'sq'?"
+assert_fails auto_anf_linear_tmp \
+"(fn main (params) (ret U32) (body (let (w k) (dbuf_len (dbuf_new U8 3))) (return k)))" \
+"Linear variable '(dbuf_new U8 3)'"
+assert_fails auto_anf_read_param \
+"(fn bl (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32) (body (let (w k) (bl (dbuf_new U8 3))) (return k)))" \
+"expected (read x) for a read parameter"
+echo "  [44/$TOTAL] ok: auto_anf (nested calls in let/return/var/assign/if/while/match; positions and messages point at the nested call)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"
