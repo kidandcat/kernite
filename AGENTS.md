@@ -20,6 +20,7 @@ $Q fmt -w my.qtt                                 # canonical layout in place (--
 
 * `check` reports every broken fn body in one run (up to 20). Fix them all, then re-run.
 * With `--json`, each diagnostic carries `code`, `file`, `range` (1-based `line`/`col`), `message`, `expected`/`found` (arity and type mismatches) and `hint`. The format is documented in README.md, section "Diagnostics".
+* With an MCP client, register `tools/qttc_mcp.py` (`python3 tools/qttc_mcp.py`) to get the same commands as tools: `qttc_check`, `qttc_sig`, `qttc_doc`, `qttc_explain`, `qttc_fmt`, `qttc_build`, `qttc_test`.
 * Put unit tests in a file without `main` that imports the module under test: `(fn test_x (params) (ret Bool) ...)`. `qttc test` emits a runner that prints `test_x ... ok`/`FAIL` and a summary (see `tests/unit/`).
 * Run `qttc fmt -w` on files you write. Layout is canonical (two spaces per open list, one space between tokens); line breaks stay where you put them.
 * Look up signatures with `qttc sig` instead of guessing parameter modes; it reads only the source, so it works even when the file does not type-check.

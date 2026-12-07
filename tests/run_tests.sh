@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=48
+TOTAL=49
 
 check_no_runtime() {
     local cfile="$1"
@@ -4463,5 +4463,18 @@ qt_reject bad_sig "(fn test_a (params (w x U32)) (ret Bool) (body (return true))
 qt_reject no_tests "(fn f (params) (ret U32) (body (return 0)))" "no tests found"
 qt_reject type_error "(fn test_a (params) (ret Bool) (body (return (eq32 x 1))))" "unknown variable 'x'"
 echo "  [48/$TOTAL] ok: qttc_test (test_ fns run by a generated main, exit 1 on failure, tests/unit/std_str_test.qtt, bad files rejected)"
+
+# 49. mcp_server: tools/qttc_mcp.py answers MCP over stdio (initialize,
+#     tools/list, and check/sig/doc/explain/fmt/build/test calls).
+if command -v python3 > /dev/null 2>&1; then
+    if ! QTTC="$QTTC" python3 "$ROOT/tools/qttc_mcp_smoke.py" > "$OUT_DIR/mcp_smoke.txt" 2>&1; then
+        echo "FAIL: MCP server smoke test:" >&2
+        cat "$OUT_DIR/mcp_smoke.txt" >&2
+        exit 1
+    fi
+    echo "  [49/$TOTAL] ok: mcp_server (MCP stdio: initialize, tools/list, check/sig/doc/explain/fmt/build/test, errors)"
+else
+    echo "  [49/$TOTAL] skipped: mcp_server (python3 not found)"
+fi
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"
