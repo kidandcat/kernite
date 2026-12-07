@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=42
+TOTAL=43
 
 check_no_runtime() {
     local cfile="$1"
@@ -4106,5 +4106,58 @@ rc=$(diag_run "$DG/usage.txt" check "$DG/dedup.qtt" "$DG/multi.qtt")
 if [ "$rc" -ne 2 ]; then echo "FAIL: two input files exit $rc, expected 2" >&2; exit 1; fi
 diag_expect "$DG/usage.txt" "usage: qttc check [--json] <file.qtt>"
 echo "  [42/$TOTAL] ok: diagnostics (5 errors in one run, codes, --json ranges/expected/found, import paths, explain)"
+
+# ---- 43. Agent tooling: qttc sig / qttc doc, and the AGENTS.md example ----
+SG="$OUT_DIR/sig"
+rm -rf "$SG"; mkdir -p "$SG"
+cat > "$SG/lib.qtt" <<'EOF'
+; Unrelated comment, separated by a blank line.
+
+; Adds one.
+; Wraps at 2^32.
+(fn lib_inc (params (w x U32)) (ret U32)
+  (body
+    (let (w y) (add32 x 1))
+    (return y)))
+
+(struct LibBox linear (data (DynBuf U8)))
+(def lib_two (params) (ret Nat) 2)
+EOF
+cat > "$SG/main.qtt" <<'EOF'
+(import "lib.qtt")
+(fn main_fill (params (inout b (DynBuf U8)) (read src (DynBuf U8)) (1 box LibBox)) (ret Unit)
+  (body
+    (unpack box (data))
+    (dbuf_free data)
+    (does_not_typecheck)))
+EOF
+"$QTTC" sig "$SG/main.qtt" > "$SG/sig.txt"
+diag_expect "$SG/sig.txt" ";; $SG/lib.qtt"
+diag_expect "$SG/sig.txt" "(fn lib_inc (params (w x U32)) (ret U32))"
+diag_expect "$SG/sig.txt" "(struct LibBox linear (data (DynBuf U8)))"
+diag_expect "$SG/sig.txt" "(def lib_two (params) (ret Nat))"
+diag_expect "$SG/sig.txt" "(fn main_fill (params (inout b (DynBuf U8)) (read src (DynBuf U8)) (1 box LibBox)) (ret Unit))"
+if grep -Fq "body" "$SG/sig.txt"; then echo "FAIL: qttc sig printed a body" >&2; exit 1; fi
+"$QTTC" sig "$SG/main.qtt" lib_ > "$SG/sig_prefix.txt"
+if [ "$(grep -c '^(' "$SG/sig_prefix.txt")" -ne 2 ]; then
+    echo "FAIL: qttc sig prefix filter:" >&2; cat "$SG/sig_prefix.txt" >&2; exit 1
+fi
+"$QTTC" doc "$SG/main.qtt" lib_inc > "$SG/doc.txt"
+diag_expect "$SG/doc.txt" "; Adds one."
+diag_expect "$SG/doc.txt" "; Wraps at 2^32."
+if grep -Fq "Unrelated" "$SG/doc.txt"; then echo "FAIL: qttc doc crossed a blank line" >&2; exit 1; fi
+rc=$(diag_run "$SG/none.txt" sig "$SG/main.qtt" zzz)
+if [ "$rc" -ne 1 ]; then echo "FAIL: qttc sig with no match exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$SG/none.txt" "no declaration matches 'zzz'"
+"$QTTC" sig "$ROOT/std/tls.qtt" tls_client_connect_ed25519 > "$SG/tls.txt"
+diag_expect "$SG/tls.txt" "(fn tls_client_connect_ed25519 (params"
+"$QTTC" build "$ROOT/examples/agent_tour.qtt" -o "$SG/agent_tour.c"
+compile_c "$SG/agent_tour.c" "$SG/agent_tour"
+set +e
+run_bin "$SG/agent_tour"
+rc=$?
+set -e
+if [ "$rc" -ne 42 ]; then echo "FAIL: agent_tour returned $rc, expected 42" >&2; exit 1; fi
+echo "  [43/$TOTAL] ok: agent_tooling (qttc sig/doc with modes, prefix filter, doc comments; AGENTS.md example -> exit 42)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

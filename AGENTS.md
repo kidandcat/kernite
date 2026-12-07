@@ -1,0 +1,103 @@
+# AGENTS.md: writing qtt-lang as an AI agent
+
+qtt-lang is a verified language with no runtime: QTT multiplicities + mutable value semantics, compiled by `qttc` to strict C99 with no GC and no reference counting. This page is what an agent needs to write code that passes `qttc check` on the first or second try. For the full language description see [README.md](README.md); the standard library is in [std/README.md](std/README.md).
+
+## Workflow
+
+```sh
+./bootstrap.sh                                   # once: builds build/stage2 (the compiler) from the C99 seed
+Q=./build/stage2
+$Q check --json my.qtt                           # type/linearity check; JSON diagnostics on stderr, exit 1 on error
+$Q build my.qtt -o my.c && cc -std=c99 my.c -o my
+$Q sig std/str.qtt                               # every declaration of a module (and its imports), bodies omitted
+$Q sig std/map.qtt strmap_                       # only names starting with a prefix
+$Q doc selfhost/qttc.qtt diag_                   # like sig, plus the ; comment block above each declaration
+$Q explain E0601                                 # what an error code means and the usual fix
+./tests/run_tests.sh ./build/stage2              # full test suite
+```
+
+* `check` reports every broken fn body in one run (up to 20). Fix them all, then re-run.
+* With `--json`, each diagnostic carries `code`, `file`, `range` (1-based `line`/`col`), `message`, `expected`/`found` (arity and type mismatches) and `hint`. The format is documented in README.md, section "Diagnostics".
+* Look up signatures with `qttc sig` instead of guessing parameter modes; it reads only the source, so it works even when the file does not type-check.
+
+## The rules that cause most errors
+
+1. **A-Normal Form in `fn` bodies (E0701).** Arguments are atoms (variables, literals, `"strings"`, `'c'`), never nested calls. Bind every intermediate with `let`:
+   ```lisp
+   (let (w t) (add32 x 1))
+   (let (w y) (mul32 t 2))      ; not (mul32 (add32 x 1) 2)
+   ```
+   A call whose result is not `Unit` must be bound: `(let (w ok) (io_write_buf f b))`. A `Unit` call is a statement on its own: `(dbuf_push b 1)`.
+2. **`if` always has both branches** (E0002): `(if c (then ...) (else))`. An empty `(then)` or `(else)` is fine. The condition must be a variable or literal: `(let (w c) (lt32 i n)) (if c ...)`.
+3. **Every path of a non-`Unit` fn ends in `(return x)`** (E0702). Nothing may follow `return`, `break` or `continue` in the same block. `Unit` fns may fall off the end or use `(return)`.
+4. **Binders carry a multiplicity**: `(let (w x) e)`, `(let (1 b) (dbuf_new U8 16))`, `(let (0 p) proof)`, optional type `(let (w x U32) e)`. Mutable locals: `(var i U32 0)` then `(assign i v)`.
+5. **Linear values (multiplicity `1`) are used exactly once (E0601).** `DynBuf`, `File`, `Socket` and every `struct`/`enum` declared `linear` must be consumed on every path: passed to a `(1 x T)` parameter, returned, freed (`dbuf_free`, `io_close`, `net_close`), or destructured with `(unpack s (f1 f2 ...))`. On early `return`, free the linear values that are still alive first.
+6. **Borrowing user fns vs primitives.** User fn parameters have modes `0`, `1`, `w`, `read`, `inout`, and the call site must say how it passes:
+   ```lisp
+   (fn stack_push (params (inout s Stack) (w v U32)) (ret Unit) ...)
+   (stack_push (inout st) 10)       ; inout param: (inout place)
+   (let (w n) (stack_sum (read st)))  ; read param:  (read place)
+   (stack_free st)                  ; 1 param: bare variable (moves it)
+   ```
+   Built-in primitives (`dbuf_*`, `io_*`, `net_*`, `str_*`) take **bare places** instead: `(dbuf_push b 1)`, `(dbuf_push (field s items) v)`, `(io_write_buf f data)`. Writing `(inout b)` there is E0002 "expected a variable or (field p f)".
+7. **Two `inout` borrows of the same place in one call are rejected** (E0602, Law of Exclusivity). Distinct fields of one struct, `(field s a)` and `(field s b)`, are disjoint and fine.
+8. **No implicit conversions** (E0401): `U8`, `U32`, `Bool`, `Nat` and `Fin n` are distinct. Convert with `u8_to_u32`, `u32_to_u8`, `nat_to_u32`, `u32_to_nat`, `fin_to_u32`, `fin_to_nat`. Character literals `'a'` are `U8`.
+9. **Names are global** across all imported files (E0202). `std/` prefixes every name with its module (`str_`, `strmap_`, `json_`, `tls_`, ...); do the same.
+10. **Erased (`0`) things never reach runtime** (E0603): `def`/`theorem` results and `0` parameters exist only for types and proofs.
+
+## Declarations
+
+```lisp
+(import "../std/str.qtt")                         ; relative to this file, then to the current directory
+(struct Point (x U32) (y U32))                    ; value struct: copied freely
+(struct Stack linear (items (DynBuf U32)) (n U32)); linear: owns resources
+(enum Shape (Dot Point) (Rect Point Point))       ; tagged union; add `linear` if a payload is linear
+(fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) (body ...))
+(def name (params (w n Nat)) (ret Nat) expr)      ; compile-time only (erased), total, structurally recursive
+(theorem name (params ...) (ret (Eq Nat a b)) proof)
+```
+
+Statements inside `(body ...)`:
+
+| Form | Meaning |
+|---|---|
+| `(let (q x [T]) e)` | bind (q = `0`, `1` or `w`) |
+| `(var x T init)` / `(assign x v)` | mutable local |
+| `(get p f)` / `(set! p f v)` | read / write a struct field of place `p` |
+| `(setf s f v)` | functional update: new struct with field `f` replaced (consumes `s` if linear) |
+| `(unpack s (a b ...))` | destructure a struct into its fields (consumes `s`) |
+| `(match x ((V a b) ...) (_ ...))` | exhaustive over the enum's variants; `_` is the wildcard clause |
+| `(if c (then ...) (else ...))` | `c` is a `Bool` atom |
+| `(while c ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; `while true` + `break` is the common idiom; `i : Fin n` in `for` |
+| `(local a (Array N T) init)`, `(arr_get a i [h])`, `(arr_set a i v [h])` | stack arrays: the index is a `Fin N`, or a `Nat` with a proof `h : Lt i N` |
+| `(if_lt (h i n) (then ...) (else ...))` | runtime comparison that binds the proof `h : Lt i n` in `then` |
+| `(return x)` / `(return)` | |
+
+Constructors are called like fns: `(Point 1 2)`, `(Rect p0 p1)`, `(Stack items 0)`; nullary variants are bare atoms: `NoneU32`.
+
+## Primitives
+
+Arithmetic is on `U32` (wrapping) and never has undefined behaviour: `div32 x 0 = 0`, `mod32 x 0 = x`, shifts by 32 or more give `0`.
+
+| Group | Primitives |
+|---|---|
+| U32 arithmetic | `add32 sub32 mul32 div32 mod32 and32 or32 xor32 shl32 shr32` : `U32 U32 -> U32` |
+| U32 compare | `lt32 le32 gt32 ge32 eq32 ne32` : `U32 U32 -> Bool` |
+| U8 compare | `eq8 ne8 lt8 le8 gt8 ge8` : `U8 U8 -> Bool` |
+| Bool | `notb` : `Bool -> Bool`; `andb orb` : `Bool Bool -> Bool` |
+| Conversions | `u8_to_u32 u32_to_u8 nat_to_u32 u32_to_nat fin_to_u32 fin_to_nat fin_weaken fin_shift nat_add` |
+| `Str` (static literals) | `(str_len s) -> U32`, `(str_get s i) -> U8` (0 past the end), `(str_eq s t) -> Bool` |
+| `(DynBuf T)` (linear) | `(dbuf_new T cap)`, `(dbuf_free b)`, `(dbuf_len b) -> U32`, `(dbuf_get b i) -> T`, `(dbuf_set b i v)`, `(dbuf_push b v)`, `(dbuf_pop b) -> T`, `(dbuf_clear b)`, `(dbuf_trunc b n)`. Out-of-range `get`/`set`/`trunc` and `pop` on empty call `QTT_TRAP()` (default `abort()`). |
+| Files (`File`, linear) | `(io_open_read path)`, `io_open_write`, `io_open_append`, `io_open_rw` (`path` is a `(DynBuf U8)`) -> `File`; `(io_is_valid f) -> Bool`; `(io_read_byte f) -> U32` (256 = EOF); `(io_read_buf f out n) -> U32`; `(io_write_buf f data) -> Bool`; `(io_seek f off) -> Bool`; `(io_file_size f) -> U32`; `(io_fsync f)`, `(io_truncate f n)` -> `Bool`; `(io_remove path) -> Bool`; `(io_close f)` |
+| Process | `(io_print_stdout b)`, `(io_print_stderr b)` (b: `(DynBuf U8)`), `io_flush_stdout`, `io_flush_stderr`, `(io_argc) -> U32`, `(io_argv i out) -> Bool` (appends argument `i` to `out`), `(io_read_stdin_byte) -> U32` (256 = EOF), `(io_random_bytes out n) -> Bool`, `(time_now_unix_sec) -> U32`, `(time_now_mono_ms) -> U32` |
+| Sockets (`Socket`, linear) | `(net_tcp_listen ipv4_be port)`, `(net_tcp_connect host port)`, `(net_tcp_accept listener)`, `(net_udp_bind ipv4_be port)` -> `Socket`; `(net_is_valid s) -> Bool`; `(net_local_port s) -> U32`; `(net_send_buf s data) -> Bool`; `(net_recv_buf s out max) -> U32` (0xFFFFFFFF on error); `(net_udp_send_to s ip port data) -> Bool`; `(net_udp_recv_from s out max meta) -> U32`; `(net_set_recv_timeout s ms) -> Bool`; `(net_close s)` |
+
+Open calls always return a `File`/`Socket` that must be closed, even when `io_is_valid`/`net_is_valid` says it failed. The `std/` wrappers (`std/fs.qtt`, `std/net.qtt`) return `ResFile`/`ResSocket` instead and are easier to use.
+
+## Error codes
+
+Run `qttc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules.
+
+## A complete example
+
+[`examples/agent_tour.qtt`](examples/agent_tour.qtt) shows value and linear structs, an enum with `match`, `inout`/`read`/`1` parameters, a `while` loop and `unpack`. The test suite builds and runs it (exit code 42). For bigger, idiomatic code read `std/str.qtt`, `std/map.qtt` and `std/json.qtt`.

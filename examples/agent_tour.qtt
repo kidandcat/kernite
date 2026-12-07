@@ -1,0 +1,74 @@
+; A tour of the everyday fn-level language, used by AGENTS.md.
+; `qttc build examples/agent_tour.qtt` -> exit code 42 when run.
+
+; Value struct (copied freely) and a sum type.
+(struct Point (x U32) (y U32))
+(enum Shape (Dot Point) (Rect Point Point))
+
+; A linear struct: it owns a DynBuf, so it must be consumed exactly once.
+(struct Stack linear (items (DynBuf U32)) (pushes U32))
+
+(fn stack_new (params) (ret Stack)
+  (body
+    (let (1 items) (dbuf_new U32 8))
+    (let (1 s) (Stack items 0))
+    (return s)))
+
+; inout: the caller keeps ownership, the callee may mutate.
+(fn stack_push (params (inout s Stack) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push (field s items) v)
+    (let (w n) (get s pushes))
+    (let (w n2) (add32 n 1))
+    (set! s pushes n2)))
+
+; read: shared borrow, no mutation.
+(fn stack_sum (params (read s Stack)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field s items)))
+    (var acc U32 0)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w v) (dbuf_get (field s items) i))
+      (let (w acc2) (add32 acc v))
+      (assign acc acc2)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return acc)))
+
+; 1: takes ownership; unpack destructures and the buffer must then be freed.
+(fn stack_free (params (1 s Stack)) (ret Unit)
+  (body
+    (unpack s (items pushes))
+    (dbuf_free items)))
+
+(fn area (params (w sh Shape)) (ret U32)
+  (body
+    (match sh
+      ((Dot p) (return 1))
+      ((Rect a b)
+        (let (w ax) (get a x))
+        (let (w bx) (get b x))
+        (let (w ay) (get a y))
+        (let (w by) (get b y))
+        (let (w w0) (sub32 bx ax))
+        (let (w h0) (sub32 by ay))
+        (let (w ar) (mul32 w0 h0))
+        (return ar)))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 st) (stack_new))
+    (stack_push (inout st) 10)
+    (stack_push (inout st) 20)
+    (let (w total) (stack_sum (read st)))
+    (stack_free st)
+    (let (w p0) (Point 1 1))
+    (let (w p1) (Point 4 5))
+    (let (w r) (Rect p0 p1))
+    (let (w a) (area r))
+    ; total = 30, a = 12
+    (let (w res) (add32 total a))
+    (return res)))

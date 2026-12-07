@@ -697,9 +697,244 @@
     (io_print_stderr b)
     (dbuf_free b)))
 
+; ---- qttc sig / qttc doc --------------------------------------------------
+; Byte offset where 1-based line `ln` starts in `src` (len if past the end).
+(fn src_line_start (params (read src (DynBuf U8)) (w ln U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len src))
+    (var line U32 1)
+    (var i U32 0)
+    (while true
+      (let (w at) (ge32 line ln))
+      (if at (then (break)) (else))
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w b) (dbuf_get src i))
+      (let (w nl) (eq8 b '\n'))
+      (if nl (then (let (w l2) (add32 line 1)) (assign line l2)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return i)))
+
+; First non-blank byte offset in [from, to).
+(fn skip_blanks (params (read src (DynBuf U8)) (w from U32) (w to U32)) (ret U32)
+  (body
+    (var i U32 from)
+    (while true
+      (let (w done) (ge32 i to))
+      (if done (then (break)) (else))
+      (let (w b) (dbuf_get src i))
+      (let (w sp) (eq8 b ' '))
+      (let (w tb) (eq8 b '\t'))
+      (let (w bl) (orb sp tb))
+      (let (w nb) (notb bl))
+      (if nb (then (break)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return i)))
+
+; Appends the block of `;` comment lines directly above line `ln` (no blank
+; line in between), each trimmed of indentation: the doc comment of a form.
+(fn doc_comment_to (params (read src (DynBuf U8)) (w ln U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w s) (src_line_start (read src) ln))
+    (var top U32 s)
+    (while true
+      (let (w at0) (eq32 top 0))
+      (if at0 (then (break)) (else))
+      ; previous line is [ps, top - 1)
+      (let (w pe) (sub32 top 1))
+      (var ps U32 pe)
+      (while true
+        (let (w z) (eq32 ps 0))
+        (if z (then (break)) (else))
+        (let (w pm1) (sub32 ps 1))
+        (let (w b) (dbuf_get src pm1))
+        (let (w nl) (eq8 b '\n'))
+        (if nl (then (break)) (else))
+        (assign ps pm1))
+      (let (w fst) (skip_blanks (read src) ps pe))
+      (let (w empty) (ge32 fst pe))
+      (if empty (then (break)) (else))
+      (let (w b0) (dbuf_get src fst))
+      (let (w is_c) (eq8 b0 ';'))
+      (let (w not_c) (notb is_c))
+      (if not_c (then (break)) (else))
+      (assign top ps))
+    (var i U32 top)
+    (while true
+      (let (w done) (ge32 i s))
+      (if done (then (break)) (else))
+      ; one line [i, e)
+      (var e U32 i)
+      (while true
+        (let (w ed) (ge32 e s))
+        (if ed (then (break)) (else))
+        (let (w b) (dbuf_get src e))
+        (let (w nl) (eq8 b '\n'))
+        (if nl (then (break)) (else))
+        (let (w e2) (add32 e 1))
+        (assign e e2))
+      (let (w fst) (skip_blanks (read src) i e))
+      (var k U32 fst)
+      (while true
+        (let (w kd) (ge32 k e))
+        (if kd (then (break)) (else))
+        (let (w b) (dbuf_get src k))
+        (dbuf_push out b)
+        (let (w k2) (add32 k 1))
+        (assign k k2))
+      (dbuf_push out '\n')
+      (let (w i2) (add32 e 1))
+      (assign i i2))))
+
+(fn sig_is_decl (params (read c Comp) (w d U32)) (ret Bool)
+  (body
+    (let (w a) (sexp_head_is (read c) d "fn")) (if a (then (return true)) (else))
+    (let (w b) (sexp_head_is (read c) d "def")) (if b (then (return true)) (else))
+    (let (w e) (sexp_head_is (read c) d "struct")) (if e (then (return true)) (else))
+    (let (w f) (sexp_head_is (read c) d "enum")) (if f (then (return true)) (else))
+    (let (w g) (sexp_head_is (read c) d "theorem")) (if g (then (return true)) (else))
+    (let (w h) (sexp_head_is (read c) d "extern")) (if h (then (return true)) (else))
+    (return false)))
+
+; True if the declared name starts with `filter` (an empty filter matches all).
+(fn sig_name_matches (params (read c Comp) (w d U32) (read filter (DynBuf U8))) (ret Bool)
+  (body
+    (let (w fl) (dbuf_len filter))
+    (let (w all) (eq32 fl 0))
+    (if all (then (return true)) (else))
+    (let (w len) (sexp_list_len (read c) d))
+    (let (w short) (lt32 len 2))
+    (if short (then (return false)) (else))
+    (let (w nm) (sexp_list_get (read c) d 1))
+    (let (1 nb) (dbuf_new U8 32))
+    (sexp_show_to_buf (read c) nm (inout nb))
+    (let (w nl) (dbuf_len nb))
+    (let (w too_short) (lt32 nl fl))
+    (if too_short (then (dbuf_free nb) (return false)) (else))
+    (var i U32 0)
+    (var same Bool true)
+    (while true
+      (let (w done) (ge32 i fl))
+      (if done (then (break)) (else))
+      (let (w x) (dbuf_get nb i))
+      (let (w y) (dbuf_get filter i))
+      (let (w diff) (ne8 x y))
+      (if diff (then (assign same false) (break)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (dbuf_free nb)
+    (return same)))
+
+; The declaration without its body: fn drops (body ...), def/theorem drop the
+; defining term; struct/enum/extern are printed whole.
+(fn sig_item_to (params (read c Comp) (w d U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w len) (sexp_list_len (read c) d))
+    (let (w is_def) (sexp_head_is (read c) d "def"))
+    (let (w is_thm) (sexp_head_is (read c) d "theorem"))
+    (let (w drop_last) (orb is_def is_thm))
+    (var n U32 len)
+    (let (w has_last) (gt32 len 3))
+    (let (w cut) (andb drop_last has_last))
+    (if cut (then (let (w n1) (sub32 len 1)) (assign n n1)) (else))
+    (dbuf_push out '(')
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w kid) (sexp_list_get (read c) d i))
+      (let (w is_body) (sexp_head_is (read c) kid "body"))
+      (if is_body
+        (then)
+        (else
+          (let (w gt0) (gt32 i 0))
+          (if gt0 (then (dbuf_push out ' ')) (else))
+          (sexp_show_to_buf (read c) kid (inout out))))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (dbuf_push out ')')))
+
+; Lists the declarations of a file and of everything it imports, grouped by
+; file. Returns how many were printed; parse/import errors are left in c.
+(fn sig_program (params (inout c Comp) (read src (DynBuf U8)) (read base_dir (DynBuf U8)) (w main_sp U32) (read filter (DynBuf U8)) (w with_doc Bool) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (let (w prel_sp) (pool_intern_str (inout c) "<prelude>"))
+    (let (w _f0) (src_file_register (inout c) prel_sp))
+    (let (w _f1) (src_file_register (inout c) main_sp))
+    (let (w main_key) (src_content_key (inout c) (read src)))
+    (dbuf_push (field c visited_imports) main_key)
+    (let (1 raw_forms) (dbuf_new U32 128))
+    (let (w pok) (parse_src (inout c) (read src) (inout raw_forms)))
+    (let (w pbad) (notb pok))
+    (if pbad (then (dbuf_free raw_forms) (return 0)) (else))
+    (let (1 forms) (dbuf_new U32 256))
+    (let (w eok) (expand_imports (inout c) (read raw_forms) (read base_dir) (inout forms)))
+    (dbuf_free raw_forms)
+    (let (w ebad) (notb eok))
+    (if ebad (then (dbuf_free forms) (return 0)) (else))
+    (let (1 doc_src) (dbuf_new U8 4096))
+    (let (1 path) (dbuf_new U8 128))
+    (var cur_f U32 4294967295)
+    (var count U32 0)
+    (let (w nf) (dbuf_len forms))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i nf))
+      (if done (then (break)) (else))
+      (let (w d) (dbuf_get forms i))
+      (let (w is_decl) (sig_is_decl (read c) d))
+      (let (w matches) (sig_name_matches (read c) d (read filter)))
+      (let (w show) (andb is_decl matches))
+      (if show
+        (then
+          (let (w nd) (dbuf_get (field c sexps) d))
+          (let (w ln_enc) (get nd line))
+          (let (w f) (shr32 ln_enc 20))
+          (let (w ln) (and32 ln_enc 1048575))
+          (let (w new_file) (ne32 f cur_f))
+          (if new_file
+            (then
+              (assign cur_f f)
+              (dbuf_clear path)
+              (let (w fsp) (dbuf_get (field c src_files) f))
+              (span_push_to (read c) (inout path) fsp)
+              (let (w gt0) (gt32 count 0))
+              (if gt0 (then (dbuf_push out '\n')) (else))
+              (buf_push_str (inout out) ";; ")
+              (buf_push_buf (inout out) (read path))
+              (dbuf_push out '\n')
+              (if with_doc
+                (then
+                  (dbuf_clear doc_src)
+                  (let (w rd) (read_file_to_buf (read path) (inout doc_src)))
+                  (if rd (then) (else (dbuf_clear doc_src))))
+                (else)))
+            (else))
+          (if with_doc
+            (then
+              (let (w gt0b) (gt32 count 0))
+              (let (w same_f) (notb new_file))
+              (let (w sep) (andb gt0b same_f))
+              (if sep (then (dbuf_push out '\n')) (else))
+              (doc_comment_to (read doc_src) ln (inout out)))
+            (else))
+          (sig_item_to (read c) d (inout out))
+          (dbuf_push out '\n')
+          (let (w c2) (add32 count 1))
+          (assign count c2))
+        (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (dbuf_free path)
+    (dbuf_free doc_src)
+    (dbuf_free forms)
+    (return count)))
+
 (fn print_usage (params) (ret Unit)
   (body
-    (print_err_str "usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc explain <CODE|all>\n")))
+    (print_err_str "usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc sig <file.qtt> [name-prefix]\n       qttc doc <file.qtt> [name-prefix]\n       qttc explain <CODE|all>\n")))
 
 ; `qttc explain E0601` prints the title and the usual fix of an error code.
 (fn explain_code (params (read code (DynBuf U8))) (ret U32)
@@ -758,6 +993,9 @@
     (let (w is_check) (buf_eq_str (read cmd) "check"))
     (let (w is_build) (buf_eq_str (read cmd) "build"))
     (let (w is_explain) (buf_eq_str (read cmd) "explain"))
+    (let (w is_sig) (buf_eq_str (read cmd) "sig"))
+    (let (w is_doc) (buf_eq_str (read cmd) "doc"))
+    (let (w is_list) (orb is_sig is_doc))
     (dbuf_free cmd)
     (if is_explain
       (then
@@ -767,7 +1005,8 @@
         (dbuf_free code)
         (return xr))
       (else))
-    (let (w _a144) (orb is_check is_build))
+    (let (w _a144a) (orb is_check is_build))
+    (let (w _a144) (orb _a144a is_list))
     (let (w _a145) (notb _a144))
     (let (w _a145b) (notb g1))
     (let (w _a145c) (orb _a145 _a145b))
@@ -776,9 +1015,12 @@
         (print_usage)
         (return 2))
       (else))
-    ; Arguments after the command: --json, -o <out.c> and exactly one input file.
+    ; Arguments after the command: --json, -o <out.c> (build), one input file and,
+    ; for sig/doc, an optional name prefix.
     (let (1 in_path) (dbuf_new U8 128))
     (let (1 out_path) (dbuf_new U8 128))
+    (let (1 filter) (dbuf_new U8 32))
+    (var have_filter Bool false)
     (var json Bool false)
     (var have_in Bool false)
     (var have_out Bool false)
@@ -799,7 +1041,8 @@
               (let (w oi) (add32 ai 1))
               (let (w no_val) (ge32 oi argc))
               (let (w out_twice) (orb no_val have_out))
-              (let (w o_bad) (orb out_twice is_check))
+              (let (w not_build) (notb is_build))
+              (let (w o_bad) (orb out_twice not_build))
               (if o_bad
                 (then (assign bad_args true))
                 (else
@@ -807,11 +1050,19 @@
                   (assign have_out true)
                   (assign ai oi))))
             (else
+              (let (w can_filter0) (notb have_filter))
+              (let (w can_filter) (andb is_list can_filter0))
+              (let (w to_filter) (andb have_in can_filter))
+              (if to_filter
+                (then
+                  (buf_push_buf (inout filter) (read arg))
+                  (assign have_filter true))
+                (else
               (if have_in
                 (then (assign bad_args true))
                 (else
                   (buf_push_buf (inout in_path) (read arg))
-                  (assign have_in true)))))))
+                  (assign have_in true)))))))))
       (dbuf_free arg)
       (let (w ai2) (add32 ai 1))
       (assign ai ai2))
@@ -822,6 +1073,7 @@
         (print_usage)
         (dbuf_free in_path)
         (dbuf_free out_path)
+        (dbuf_free filter)
         (return 2))
       (else))
     (let (1 src) (dbuf_new U8 4096))
@@ -838,6 +1090,7 @@
         (dbuf_free src)
         (dbuf_free in_path)
         (dbuf_free out_path)
+        (dbuf_free filter)
         (return 2))
       (else))
     (let (1 norm_in) (dbuf_new U8 128))
@@ -849,6 +1102,38 @@
     (dbuf_free norm_in)
     (dbuf_push (field comp visited_imports) ip_sp)
     (let (w disp_sp) (pool_intern_buf (inout comp) (read in_path)))
+    (if is_list
+      (then
+        (let (1 lo) (dbuf_new U8 4096))
+        (let (w cnt) (sig_program (inout comp) (read src) (read base_dir) disp_sp (read filter) is_doc (inout lo)))
+        (dbuf_free src)
+        (dbuf_free base_dir)
+        (let (w lerr) (get comp has_err))
+        (var lrc U32 0)
+        (if lerr
+          (then
+            (diag_flush (inout comp))
+            (io_print_stderr (field comp diag_text))
+            (assign lrc 1))
+          (else
+            (let (w none_found) (eq32 cnt 0))
+            (if none_found
+              (then
+                (let (1 em) (dbuf_new U8 64))
+                (buf_push_str (inout em) "error: no declaration matches '")
+                (buf_push_buf (inout em) (read filter))
+                (buf_push_str (inout em) "'\n")
+                (io_print_stderr em)
+                (dbuf_free em)
+                (assign lrc 1))
+              (else (io_print_stdout lo)))))
+        (dbuf_free lo)
+        (comp_free comp)
+        (dbuf_free in_path)
+        (dbuf_free out_path)
+        (dbuf_free filter)
+        (return lrc))
+      (else))
     (let (w ok) (compile_program (inout comp) (read src) (read base_dir) disp_sp))
     (dbuf_free src)
     (dbuf_free base_dir)
@@ -889,6 +1174,7 @@
         (comp_free comp)
         (dbuf_free in_path)
         (dbuf_free out_path)
+        (dbuf_free filter)
         (return 1))
       (else))
     (if is_check
@@ -908,6 +1194,7 @@
         (comp_free comp)
         (dbuf_free in_path)
         (dbuf_free out_path)
+        (dbuf_free filter)
         (return 0))
       (else))
     (let (w to_stdout) (notb have_out))
@@ -917,6 +1204,7 @@
         (comp_free comp)
         (dbuf_free in_path)
         (dbuf_free out_path)
+        (dbuf_free filter)
         (return 0))
       (else))
     (let (1 wf) (io_open_write out_path))
@@ -929,6 +1217,7 @@
         (comp_free comp)
         (dbuf_free in_path)
         (dbuf_free out_path)
+        (dbuf_free filter)
         (return 2))
       (else))
     (let (w wok) (io_write_buf wf (field comp out_c)))
@@ -936,5 +1225,6 @@
     (comp_free comp)
     (dbuf_free in_path)
     (dbuf_free out_path)
+        (dbuf_free filter)
     (if wok (then (return 0)) (else))
     (return 2)))

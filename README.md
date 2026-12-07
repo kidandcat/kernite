@@ -3,9 +3,9 @@
 Experimental, **self-hosted** prototype of the design *"Verified Language without a Runtime (MVS + QTT) for LLMs and Embedded Systems"*. No external compiler or dependencies:
 
 * **C99 seed (`bootstrap/qttc.c`)**: fixed-point C99 output of the self-hosted compiler (`stage0` is built directly with any ISO C99 compiler such as `cc`, `gcc`, `clang` or `zig cc`);
-* **Self-hosted compiler (`selfhost/`, 8 modules, 11,988 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
+* **Self-hosted compiler (`selfhost/`, 8 modules, 12,278 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
 * **Built-in standard library (`std/`, 17 modules, 17,853 lines)** written in pure `qtt-lang` with no `extern` to external libraries ([`std/README.md`](std/README.md));
-* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **671,066 bytes**, SHA-256 `8495fb5d8a22167b6df711c9e68c525693a4ea2719bcac0fabd7b5cccb1de9ad`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **684,072 bytes**, SHA-256 `f6b6fd7a2656fd0fb2bc884fcb7ee968878a169e8c19e30632dbb3c7d3ce03ef`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Main features:
 
@@ -54,6 +54,8 @@ Only a C99 compiler is required (`cc`, `gcc`, `clang`, `zig cc`):
 ./build/stage2 check examples/proofs.qtt
 ./build/stage2 check --json examples/proofs.qtt   # machine-readable diagnostics
 ./build/stage2 explain E0601                      # what an error code means and how to fix it
+./build/stage2 sig std/str.qtt                    # declarations with parameter modes, bodies omitted
+./build/stage2 doc std/map.qtt strmap_            # same, filtered by name prefix, with doc comments
 ./build/stage2 build examples/set_pixel.qtt -o set_pixel.c
 cc -std=c99 -Wall -Werror -pedantic set_pixel.c -o set_pixel && ./set_pixel; echo $?   # 7
 
@@ -88,7 +90,7 @@ rm -rf build/regen
 | `examples/uart_driver.qtt` | UART driver as a `struct linear`: `setf` consumes the handle and is compiled *in place*, `inout` → `Uart* restrict`, `consume` closes the resource. | exit `8` |
 | `examples/set_pixel.qtt` | Example 1 from the PDF: `n` and `h_ok : Lt idx n` (multiplicity `0`) disappear; C identical to the PDF. | exit `7` |
 | `tests/fail/*.qtt` | 25 negative programs (linearity, variable and field aliasing, `DynBuf`/`File` leaks, use-after-free, non-exhaustive `match`, indices without proof, non-termination, etc.). | 25/25 rejected by `stage2` |
-| `tests/run_tests.sh` | Full shell suite (**42/42 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`42/42`) and `leaks --atExit` (`0 leaks`). | 42/42 OK |
+| `tests/run_tests.sh` | Full shell suite (**43/43 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) + `agent_tooling` (`qttc sig`/`doc`, the AGENTS.md example) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`43/43`) and `leaks --atExit` (`0 leaks`). | 43/43 OK |
 
 ## The language
 
@@ -146,6 +148,11 @@ The codes are E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown na
 
 One file reached through two different paths (for example a symlink, or `std/x.qtt` from two directories) is imported once. Deduplication is by content as well as by normalized path.
 
+**Agent tooling.** [`AGENTS.md`](AGENTS.md) is a compact guide for AI agents: the rules behind most compile errors, the primitive table with modes and return types, and the workflow. [`llms.txt`](llms.txt) indexes the docs.
+
+* `qttc sig <file> [prefix]` lists every `fn`, `def`, `theorem`, `struct`, `enum` and `extern` of a file and of everything it imports. Bodies are omitted and the output is grouped by file. It reads only the source, so it also works on files that do not type-check.
+* `qttc doc` adds the `;` comment block directly above each declaration.
+
 ## Self-Hosted Compiler (`selfhost/`)
 
 The self-hosted compiler follows a *data-oriented* design without GC or RC: every arena lives in a single `struct Comp linear` with flat `DynBuf`s (Sexp AST, Terms, Vals, Closures, Elims, persistent environments indexed by `U32`, def/struct/enum/fn tables and C99 emission buffers). At the end, `comp_free` destructures `Comp` with `unpack` and deterministically frees each arena — statically verified by QTT linearity.
@@ -159,15 +166,15 @@ The self-hosted compiler follows a *data-oriented* design without GC or RC: ever
 | `selfhost/elab.qtt` | 1,938 | Dependent type checker, match with index refinement, `cong`/`sym`/`trans`/`subst`, structural termination |
 | `selfhost/rt_base.qtt` | 1,328 | Runtime types, `(field ...)` places, MVS exclusivity, calls and signature registration (pass 1) |
 | `selfhost/rt.qtt` | 4,449 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
-| `selfhost/qttc.qtt` | 940 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`) |
-| **Total** | **11,988** | Complete self-hosted compiler |
+| `selfhost/qttc.qtt` | 1,230 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`/`--json`, `sig`, `doc`, `explain`) |
+| **Total** | **12,278** | Complete self-hosted compiler |
 
 ## Verified portability
 
 The emitted C99 uses only fixed-width types (`uint8_t`, `uint32_t`, `bool`), unsigned literals (`u`), UB-free arithmetic and explicit conversions independent of `char` signedness and pointer/long size (`ILP32`/`LP64`). It compiles cleanly with `-std=c99 -Wall -Werror -pedantic` (and also with `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
 
 * **Run in v4 (fixed point `bootstrap/qttc.c` + full suite)**:
-  * macOS `arm64` (Apple Clang, native, `42/42`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `42/42` and `leaks --atExit` with `0 leaks`).
+  * macOS `arm64` (Apple Clang, native, `43/43`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `43/43` and `leaks --atExit` with `0 leaks`).
 * **Run in earlier phases**:
   * macOS `x86_64` (Apple Clang via Rosetta 2, base suite `19/19`), Linux `aarch64` (GNU GCC 12.2.0 / glibc in a Docker container, `./bootstrap.sh` `19/19`), Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU), Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU), and cross-compilation (`riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, `powerpc-linux-musleabihf`).
 

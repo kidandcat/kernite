@@ -465,7 +465,7 @@
     (return false)))
 
 ; Stable error codes. The table below is the single source of truth; it is
-; also printed by `qttc explain` and documented in docs/errors.md.
+; also printed by `qttc explain` and summarized in AGENTS.md.
 ;  1 E0001 syntax            2 E0002 malformed form     3 E0101 import
 ;  4 E0201 unknown name      5 E0202 duplicate name     6 E0301 argument count
 ;  7 E0401 type mismatch     8 E0402 cannot infer       9 E0501 proof
