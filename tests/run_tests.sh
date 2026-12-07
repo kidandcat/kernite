@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=40
+TOTAL=41
 
 check_no_runtime() {
     local cfile="$1"
@@ -3878,5 +3878,109 @@ cat << 'EOF' > "$OUT_DIR/std_tls_handshake.qtt"
 EOF
 build_and_run std_tls_handshake "$OUT_DIR/std_tls_handshake.qtt" 42 0
 echo "  [40/$TOTAL] ok: std_tls_handshake -> exit 42 (Live TLS 1.3 0x1301 & 0x1303 handshakes + pin reject verified)"
+
+# 41. runtime_safety_total_arith_and_dynbuf_traps
+cat > "$OUT_DIR/total_arith.qtt" <<'EOF'
+(fn calc (params (w x U32) (w y U32)) (ret U32)
+  (body
+    (let (w d) (div32 x y))
+    (let (w m) (mod32 x y))
+    (let (w l) (shl32 x y))
+    (let (w r) (shr32 x y))
+    (let (w d2) (div32 x 4))
+    (let (w l2) (shl32 x 3))
+    (let (w s1) (add32 d m))
+    (let (w s2) (add32 l r))
+    (let (w s3) (add32 s1 s2))
+    (let (w s4) (add32 d2 l2))
+    (let (w s5) (add32 s3 s4))
+    (return s5)))
+
+(fn main (params) (ret U32)
+  (body
+    ; x/0 = 0, x%0 = x, shifts >= 32 give 0, str_get out of range gives 0
+    (let (w a) (calc 100 0))
+    (let (w a_ok) (eq32 a 1125))
+    (if a_ok (then) (else (return 1)))
+    (let (w b) (calc 1 40))
+    (let (w b_ok) (eq32 b 9))
+    (if b_ok (then) (else (return 2)))
+    (let (w t) (str_get "hi" 7))
+    (let (w t_ok) (eq8 t 0))
+    (if t_ok (then) (else (return 3)))
+    (let (w h) (str_get "hi" 1))
+    (let (w h_ok) (eq8 h 'i'))
+    (if h_ok (then (return 42)) (else (return 4)))))
+EOF
+build_and_run total_arith "$OUT_DIR/total_arith.qtt" 42 1
+if ! grep -Fq "(uint32_t)(x / 4u)" "$OUT_DIR/total_arith.c"; then
+    echo "FAIL: total_arith.c should emit an unguarded division for a nonzero literal divisor" >&2
+    exit 1
+fi
+if ! grep -Fq "(y) != 0u ? (x) / (y) : 0u" "$OUT_DIR/total_arith.c"; then
+    echo "FAIL: total_arith.c missing guarded division" >&2
+    exit 1
+fi
+# Unsanitized and UBSan builds must agree (no UB on the edge cases).
+if $CC -fsanitize=undefined -fno-sanitize-recover=undefined -x c /dev/null -c -o /dev/null >/dev/null 2>&1 && [ -z "$RUN_PREFIX" ] && [ -z "$CC_ARCH_FLAGS" ]; then
+    compile_c "$OUT_DIR/total_arith.c" "$OUT_DIR/total_arith_ubsan" "-fsanitize=undefined -fno-sanitize-recover=undefined"
+    set +e
+    "$OUT_DIR/total_arith_ubsan"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 42 ]; then
+        echo "FAIL: total_arith under UBSan returned $rc, expected 42" >&2
+        exit 1
+    fi
+fi
+
+trap_case() {
+    local name="$1"
+    local stmts="$2"
+    local expect_rc="$3"
+    local qfile="$OUT_DIR/${name}.qtt"
+    cat > "$qfile" <<EOF
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 0))
+    (dbuf_push b 7)
+    (dbuf_push b 9)
+    (var r U32 42)
+$stmts
+    (dbuf_free b)
+    (return r)))
+EOF
+    "$QTTC" build "$qfile" -o "$OUT_DIR/${name}.c"
+    compile_c "$OUT_DIR/${name}.c" "$OUT_DIR/${name}" "-DQTT_TRAP()=exit(77)"
+    set +e
+    run_bin "$OUT_DIR/${name}"
+    local rc=$?
+    set -e
+    if [ "$rc" -ne "$expect_rc" ]; then
+        echo "FAIL: $name returned $rc, expected $expect_rc" >&2
+        exit 1
+    fi
+}
+trap_case dbuf_in_bounds '    (dbuf_set b 1 11)
+    (let (w x) (dbuf_get b 1))
+    (let (w y) (dbuf_pop b))
+    (dbuf_trunc b 1)
+    (let (w z) (dbuf_get b 0))
+    (let (w s) (add32 x y))
+    (let (w s2) (add32 s z))
+    (let (w ok) (eq32 s2 29))
+    (if ok (then) (else (assign r 1)))' 42
+trap_case dbuf_get_oob '    (let (w x) (dbuf_get b 2))' 77
+trap_case dbuf_set_oob '    (dbuf_set b 2 1)' 77
+trap_case dbuf_pop_empty '    (let (w x) (dbuf_pop b))
+    (let (w y) (dbuf_pop b))
+    (let (w z) (dbuf_pop b))' 77
+trap_case dbuf_trunc_grow '    (dbuf_trunc b 3)' 77
+# Without an override QTT_TRAP() defaults to abort().
+if ! grep -Fq "#define QTT_TRAP() abort()" "$OUT_DIR/dbuf_get_oob.c"; then
+    echo "FAIL: dbuf_get_oob.c missing default QTT_TRAP()" >&2
+    exit 1
+fi
+echo "  [41/$TOTAL] ok: runtime_safety_total_arith_and_dynbuf_traps (div/mod/shift/str_get total; get/set/pop/trunc trap)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

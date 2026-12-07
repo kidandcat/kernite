@@ -502,7 +502,7 @@
     (let (w _a126) (get c used_file))
     (let (w _a126b) (orb _a126 _u_net_hdr))
     (let (w _a127) (orb _a125 _a126b))
-    (if _a127 (then (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n")) (else))
+    (if _a127 (then (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n#ifndef QTT_TRAP\n#define QTT_TRAP() abort()\n#endif\n")) (else))
     (let (w _need_time) (orb _u_tunix_hdr _u_tmono_hdr))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
     (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))

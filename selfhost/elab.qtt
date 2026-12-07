@@ -272,31 +272,41 @@
       (else))
     (return name_sp)))
 
-(fn record_dbuf_new (params (inout c Comp) (w elem_ct_sp U32)) (ret U32)
+; Returns true the first time NAME ++ SUFFIX is requested, so each DynBuf helper
+; is emitted at most once per program.
+(fn dbuf_helper_claim (params (inout c Comp) (w name_sp U32) (w suffix Str)) (ret Bool)
   (body
-    (let (w name_sp) (record_dbuf (inout c) elem_ct_sp))
     (let (1 keyb) (dbuf_new U8 40))
     (span_push_to (read c) (inout keyb) name_sp)
-    (buf_push_str (inout keyb) "_new")
+    (buf_push_str (inout keyb) suffix)
     (let (w key_sp) (pool_intern_buf (inout c) (read keyb)))
     (dbuf_free keyb)
     (let (w seen) (span_list_contains (read c) (read (field c dbuf_helpers)) key_sp))
-    (let (w not_seen) (notb seen))
-    (if not_seen
+    (if seen (then (return false)) (else))
+    (dbuf_push (field c dbuf_helpers) key_sp)
+    (return true)))
+
+; Allocation failure and size overflow trap through QTT_TRAP() (default: abort()).
+(fn record_dbuf_new (params (inout c Comp) (w elem_ct_sp U32)) (ret U32)
+  (body
+    (let (w name_sp) (record_dbuf (inout c) elem_ct_sp))
+    (let (w fresh) (dbuf_helper_claim (inout c) name_sp "_new"))
+    (if fresh
       (then
-        (dbuf_push (field c dbuf_helpers) key_sp)
-        (let (1 tmp) (dbuf_new U8 256))
+        (let (1 tmp) (dbuf_new U8 384))
         (buf_push_str (inout tmp) "static inline ")
         (span_push_to (read c) (inout tmp) name_sp)
         (dbuf_push tmp ' ')
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "_new(uint32_t cap) {\n    ")
         (span_push_to (read c) (inout tmp) name_sp)
-        (buf_push_str (inout tmp) " b;\n    b.len = 0u;\n    b.cap = cap;\n    b.data = cap ? (")
+        (buf_push_str (inout tmp) " b;\n    b.len = 0u;\n    b.cap = cap;\n    b.data = NULL;\n    if (cap) {\n        size_t bytes = (size_t)cap * sizeof(")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) "*)malloc((size_t)cap * sizeof(")
+        (buf_push_str (inout tmp) ");\n        if (bytes / sizeof(")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) ")) : NULL;\n    return b;\n}\n\n")
+        (buf_push_str (inout tmp) ") != (size_t)cap) QTT_TRAP();\n        b.data = (")
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (buf_push_str (inout tmp) "*)malloc(bytes);\n        if (!b.data) QTT_TRAP();\n    }\n    return b;\n}\n\n")
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp))
       (else))
@@ -305,31 +315,94 @@
 (fn record_dbuf_push (params (inout c Comp) (w elem_ct_sp U32)) (ret U32)
   (body
     (let (w name_sp) (record_dbuf (inout c) elem_ct_sp))
-    (let (1 keyb) (dbuf_new U8 40))
-    (span_push_to (read c) (inout keyb) name_sp)
-    (buf_push_str (inout keyb) "_push")
-    (let (w key_sp) (pool_intern_buf (inout c) (read keyb)))
-    (dbuf_free keyb)
-    (let (w seen) (span_list_contains (read c) (read (field c dbuf_helpers)) key_sp))
-    (let (w not_seen) (notb seen))
-    (if not_seen
+    (let (w fresh) (dbuf_helper_claim (inout c) name_sp "_push"))
+    (if fresh
       (then
-        (dbuf_push (field c dbuf_helpers) key_sp)
-        (let (1 tmp) (dbuf_new U8 256))
+        (let (1 tmp) (dbuf_new U8 512))
         (buf_push_str (inout tmp) "static inline void ")
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "_push(")
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "* restrict b, ")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) " v) {\n    if (b->len == b->cap) {\n        uint32_t nc = b->cap ? b->cap * 2u : 8u;\n        b->data = (")
+        (buf_push_str (inout tmp) " v) {\n    if (b->len == b->cap) {\n        uint32_t nc;\n        size_t bytes;\n        ")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) "*)realloc(b->data, (size_t)nc * sizeof(")
+        (buf_push_str (inout tmp) "* nd;\n        if (b->cap > 2147483647u) QTT_TRAP();\n        nc = b->cap ? b->cap * 2u : 8u;\n        bytes = (size_t)nc * sizeof(")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) "));\n        b->cap = nc;\n    }\n    b->data[b->len++] = v;\n}\n\n")
+        (buf_push_str (inout tmp) ");\n        if (bytes / sizeof(")
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (buf_push_str (inout tmp) ") != (size_t)nc) QTT_TRAP();\n        nd = (")
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (buf_push_str (inout tmp) "*)realloc(b->data, bytes);\n        if (!nd) QTT_TRAP();\n        b->data = nd;\n        b->cap = nc;\n    }\n    b->data[b->len++] = v;\n}\n\n")
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp))
       (else))
+    (return name_sp)))
+
+(fn dbuf_checked_suffix (params (w kind U32)) (ret Str)
+  (body
+    (let (w k0) (eq32 kind 0))
+    (if k0 (then (return "_get")) (else))
+    (let (w k1) (eq32 kind 1))
+    (if k1 (then (return "_set")) (else))
+    (let (w k2) (eq32 kind 2))
+    (if k2 (then (return "_pop")) (else))
+    (return "_trunc")))
+
+; Bounds-checked accessors. kind: 0 = get, 1 = set, 2 = pop, 3 = trunc.
+; An out-of-range index, a pop on an empty buffer, or a trunc past the length
+; traps through QTT_TRAP() instead of touching memory outside the buffer.
+(fn record_dbuf_checked (params (inout c Comp) (w elem_ct_sp U32) (w kind U32)) (ret U32)
+  (body
+    (let (w name_sp) (record_dbuf (inout c) elem_ct_sp))
+    (let (w suffix) (dbuf_checked_suffix kind))
+    (let (w fresh) (dbuf_helper_claim (inout c) name_sp suffix))
+    (let (w stale) (notb fresh))
+    (if stale (then (return name_sp)) (else))
+    (let (w k_get) (eq32 kind 0))
+    (let (w k_set) (eq32 kind 1))
+    (let (w k_pop) (eq32 kind 2))
+    (let (w k_trunc) (eq32 kind 3))
+    (let (1 tmp) (dbuf_new U8 256))
+    (buf_push_str (inout tmp) "static inline ")
+    (if k_get
+      (then
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_get(const ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t i) {\n    if (i >= b->len) QTT_TRAP();\n    return b->data[i];\n}\n\n"))
+      (else))
+    (if k_set
+      (then
+        (buf_push_str (inout tmp) "void ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_set(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t i, ")
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (buf_push_str (inout tmp) " v) {\n    if (i >= b->len) QTT_TRAP();\n    b->data[i] = v;\n}\n\n"))
+      (else))
+    (if k_pop
+      (then
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_pop(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b) {\n    if (b->len == 0u) QTT_TRAP();\n    b->len--;\n    return b->data[b->len];\n}\n\n"))
+      (else))
+    (if k_trunc
+      (then
+        (buf_push_str (inout tmp) "void ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_trunc(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t n) {\n    if (n > b->len) QTT_TRAP();\n    b->len = n;\n}\n\n"))
+      (else))
+    (buf_push_buf (inout (field c helpers_c)) (read tmp))
+    (dbuf_free tmp)
     (return name_sp)))
 
 (fn ctx_empty (params) (ret Ctx)
