@@ -4,19 +4,19 @@ Biblioteca estándar **100% integrada en puro `qtt-lang`**, sin `extern` a libre
 
 ## Principios de diseño
 
-1. **Todo integrado en puro `qtt-lang`**: las estructuras de datos, parsers, tablas hash, serializadores, algoritmos criptográficos (SHA-256, HMAC, HKDF, PBKDF2, ChaCha20, Poly1305, AEAD) y el protocolo HTTP/1.1 están escritos íntegramente en `.qtt`. Solo las operaciones inevitables del sistema operativo (E/S de consola/ficheros y lectura de `/dev/urandom` en ISO C99 `<stdio.h>`, y sockets TCP bloqueantes sobre `Socket` lineal con `<sys/socket.h>`/`<netdb.h>` únicamente cuando se usa `std/net`) usan primitivas lineales mínimas del compilador.
-2. **Ownership lineal sin fugas (`0 leaks` garantizado en compilación)**: todo recurso con heap o descriptor (`DynBuf`, `File`, `Socket`, `IntMap`, `StrMap`, `JsonDoc`, `Sha256State`, `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResBuf`, `ResFile`, `ResSocket`, `ResJson`, `ResHttpReq`, `ResHttpResp`) es un tipo `linear` que debe consumirse o liberarse deterministamente (`*_free`, `sha256_final`, `fs_close`, `tcp_close`, `match` exhaustivo).
+1. **Todo integrado en puro `qtt-lang`**: las estructuras de datos, parsers, tablas hash, serializadores, algoritmos criptográficos (SHA-256, HMAC, HKDF, PBKDF2, ChaCha20, Poly1305, AEAD), HTTP/1.1, aritmética de calendario ISO-8601 (`std/time`), paginación con Write-Ahead Log CRC32 (`std/pager`) y motor relacional SQL + KV (`std/db`) están escritos íntegramente en `.qtt`. Solo las operaciones inevitables del sistema operativo (E/S de consola/ficheros/random-access/`fsync`/`truncate`, lectura de `/dev/urandom`, reloj del sistema y sockets TCP bloqueantes) usan primitivas mínimas del compilador (`File`, `Socket`, `time_now_*`).
+2. **Ownership lineal sin fugas (`0 leaks` garantizado en compilación)**: todo recurso con heap, fichero o descriptor (`DynBuf`, `File`, `Socket`, `IntMap`, `StrMap`, `JsonDoc`, `Sha256State`, `HttpHeaders`, `HttpRequest`, `HttpResponse`, `Pager`, `Db`, `DbResult`, `ResBuf`, `ResFile`, `ResSocket`, `ResJson`, `ResHttpReq`, `ResHttpResp`, `ResPager`, `ResDb`, `ResDbResult`) es un tipo `linear` que debe consumirse o liberarse deterministamente (`*_free`, `sha256_final`, `fs_close`, `tcp_close`, `pager_close`, `db_close`, `db_result_free`, `match` exhaustivo).
 3. **Capas limpias y zero-runtime opcional**:
    * `std/result.qtt` es 100% *zero-heap* y *zero-stdio* (no emite `malloc`, `free`, `<stdlib.h>` ni `<stdio.h>`).
    * `std/str.qtt`, `std/map.qtt` y `std/json.qtt` no dependen de `<stdio.h>` ni de POSIX.
    * `std/crypto.qtt` mantiene ISO C99 puro (usa `/dev/urandom` vía `<stdio.h>` en `crypto_random_bytes`; cero `_POSIX_C_SOURCE` y cero dependencia de red).
-   * `#define _POSIX_C_SOURCE 200112L` y cabeceras POSIX de sockets **solo** se emiten cuando el programa usa `Socket` (`std/net.qtt`, `std/http.qtt`).
-4. **Espacios de nombres sin colisiones**: todos los constructores de `enum` y funciones llevan prefijos de módulo (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `net_*`, `tcp_*`, `http_*`), permitiendo importar los 9 módulos juntos (incluida deduplicación en diamante desde subdirectorios).
-5. **C99 sin UB**: sin desplazamientos `>= 32`, sin aritmética con overflow indefinido (parseo decimal/hex con detección explícita de `ErrOverflow`; Poly1305 en 13 limbs × 10 bits en puro `U32` por debajo del 2,2% de `UINT32_MAX`), comparación en tiempo constante y verificación de límites.
+   * `#define _POSIX_C_SOURCE 200112L` solo se emite cuando el programa usa `Socket`, `io_fsync`, `io_truncate` o `time_now_mono_ms`; `<unistd.h>` solo para `Socket`, `io_fsync` o `io_truncate`; `<time.h>` solo para `time_now_unix_sec` o `time_now_mono_ms`.
+4. **Espacios de nombres sin colisiones**: todos los constructores de `enum` y funciones llevan prefijos de módulo (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `net_*`, `tcp_*`, `http_*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`), permitiendo importar los 12 módulos juntos (incluida deduplicación en diamante desde subdirectorios).
+5. **C99 sin UB**: sin desplazamientos `>= 32`, sin aritmética con overflow indefinido (parseo decimal/hex y conversión `DateTime` → Unix con detección explícita de `ErrOverflow`; Poly1305 en 13 limbs × 10 bits en puro `U32`), comparación en tiempo constante y comprobación de límites y CRC32 en páginas/WAL.
 
 ---
 
-## Módulos disponibles en v1 + v2 (9 módulos, 7.448 líneas)
+## Módulos disponibles en v1 + v2 + v3 (12 módulos, 12.272 líneas)
 
 | Módulo | Líneas | Dependencias | Resumen |
 |---|---:|---|---|
@@ -25,10 +25,13 @@ Biblioteca estándar **100% integrada en puro `qtt-lang`**, sin `extern` a libre
 | [`map.qtt`](map.qtt) | 923 | `result.qtt`, `str.qtt` | `IntMap` (`U32 -> U32`) y `StrMap` (`String -> U32`) con open addressing y compactación |
 | [`json.qtt`](json.qtt) | 1.458 | `result.qtt`, `str.qtt` | Parser RFC 8259, arena lineal `JsonDoc`, constructor/accesores y serializador compacto/pretty |
 | [`io.qtt`](io.qtt) | 197 | `result.qtt`, `str.qtt` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) y argumentos CLI |
-| [`fs.qtt`](fs.qtt) | 311 | `result.qtt`, `str.qtt` | `ResFile` lineal, apertura R/W/append, lectura/escritura/copia/borrado y rutas |
+| [`fs.qtt`](fs.qtt) | 311 | `result.qtt`, `str.qtt` | `ResFile` lineal, lectura/escritura/append/copia/borrado y rutas |
 | [`crypto.qtt`](crypto.qtt) | 1.670 | `result.qtt`, `str.qtt` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 + AEAD (RFC 8439) |
 | [`net.qtt`](net.qtt) | 187 | `result.qtt`, `str.qtt` (+ `Socket` POSIX) | `ResSocket` lineal, IPv4/loopback, `tcp_listen_*`, `tcp_connect_*`, `tcp_accept`, `tcp_local_port`, `tcp_send_*`, `tcp_recv_{chunk,exact,all}`, `tcp_close` |
 | [`http.qtt`](http.qtt) | 1.221 | `result.qtt`, `str.qtt`, `net.qtt` | `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp` lineales, parser/serializador HTTP/1.1 (`Content-Length` y `Transfer-Encoding: chunked`), cliente/servidor sobre `Socket` |
+| [`time.qtt`](time.qtt) | 287 | `result.qtt`, `str.qtt` (+ `<time.h>`) | Reloj Unix/monotónico, años bisiestos, calendario gregoriano `U32` (`1970`–`2106`), formateo y parseo ISO-8601 UTC |
+| [`pager.qtt`](pager.qtt) | 832 | `result.qtt`, `str.qtt`, `fs.qtt` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Páginas fijas de 4096 B, CRC32 IEEE 802.3, WAL (`-wal`), transacciones `begin`/`commit`/`rollback`, recuperación ante fallos y `checkpoint` |
+| [`db.qtt`](db.qtt) | 3.705 | `result.qtt`, `str.qtt`, `map.qtt`, `pager.qtt` | Motor KV persistente y motor SQL (`CREATE/DROP TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transacciones) |
 
 ---
 
@@ -106,30 +109,6 @@ Biblioteca estándar **100% integrada en puro `qtt-lang`**, sin `extern` a libre
 * **Derivación de claves (v2)**: `hkdf_sha256_extract`, `hkdf_sha256_expand` (RFC 5869, máx. `255 * 32 = 8160` bytes), `pbkdf2_hmac_sha256` (RFC 2898 / RFC 6070).
 * **Cifrado autenticado (v2, puro `qtt-lang` sobre `U32`)**: `chacha20_block`, `chacha20_xor` (RFC 8439 §2.3–2.4), `poly1305_mac` (RFC 8439 §2.5 en 13 limbs × 10 bits), `aead_chacha20_poly1305_encrypt`, `aead_chacha20_poly1305_decrypt` (RFC 8439 §2.8, verifica el tag en tiempo constante antes de escribir texto plano).
 
-```lisp
-(import "std/crypto.qtt")
-
-(fn main (params) (ret U32)
-  (body
-    (let (1 key) (dbuf_new U8 32))
-    (let (1 nonce) (dbuf_new U8 12))
-    (let (w _) (crypto_random_bytes (inout key) 32))
-    (let (w _2) (crypto_random_bytes (inout nonce) 12))
-    (let (1 aad) (buf_from_str "hdr"))
-    (let (1 pt) (buf_from_str "hola qtt"))
-    (let (1 ct) (dbuf_new U8 32))
-    (let (1 tag) (dbuf_new U8 16))
-    (let (1 out) (dbuf_new U8 32))
-    (let (w _3) (aead_chacha20_poly1305_encrypt (read key) (read nonce) (read aad) (read pt) (inout ct) (inout tag)))
-    (let (w dr) (aead_chacha20_poly1305_decrypt (read key) (read nonce) (read aad) (read ct) (read tag) (inout out)))
-    (let (w drok) (res_unit_is_ok dr))
-    (let (w peq) (buf_eq (read out) (read pt)))
-    (let (w ok) (andb drok peq))
-    (dbuf_free out) (dbuf_free tag) (dbuf_free ct)
-    (dbuf_free pt) (dbuf_free aad) (dbuf_free nonce) (dbuf_free key)
-    (if ok (then (return 0)) (else (return 1)))))
-```
-
 ### `std/net.qtt`
 
 * **Handles lineales**: `ResSocket linear` (`OkSocket Socket` / `ErrSocket ErrCode`), `res_socket_free`.
@@ -143,20 +122,50 @@ Biblioteca estándar **100% integrada en puro `qtt-lang`**, sin `extern` a libre
 * **Construcción y serialización**: `http_status_reason`, `http_req_new`, `http_req_add_header`, `http_req_set_body_buf`, `http_req_set_body_str`, `http_resp_new`, `http_resp_add_header`, `http_resp_set_body_buf`, `http_resp_set_body_str`, `http_write_request`, `http_write_response`.
 * **Parser y red HTTP/1.1 (RFC 9112)**: `http_parse_request_buf`, `http_parse_response_buf`, `http_decode_chunked`, `http_send_request`, `http_send_response`, `http_read_request`, `http_read_response`, `http_get_str`, `http_post_json_str`.
 
+### `std/time.qtt`
+
+* **Tipos**: `DateTime (year month day hour min sec)` y `(enum ResDateTime (OkDateTime DateTime) (ErrDateTime ErrCode))`.
+* **Relojes**: `time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`.
+* **Calendario e ISO-8601 UTC (`U32` `1970-01-01T00:00:00Z` – `2106-02-07T06:28:15Z`)**: `time_is_leap_year`, `time_days_in_year`, `time_days_in_month`, `time_from_unix_sec`, `time_to_unix_sec` (detecta fechas inválidas con `ErrInvalid` y `> UINT32_MAX` con `ErrOverflow`), `time_format_iso8601`, `time_parse_iso8601_buf`, `time_parse_iso8601_str`.
+
+### `std/pager.qtt`
+
+* **Formato y checksums**: páginas fijas de **4096 B** (`pager_page_size`), `crc32_buf_range`, `crc32_buf` (IEEE 802.3) y WAL en `<ruta>-wal` con frames CRC32 (solo se aceptan transacciones completas hasta el commit frame más reciente; colas truncadas o corruptas se ignoran/truncan al reabrir).
+* **Tipos lineales**: `Pager`, `ResPager` (`res_pager_free`).
+* **Ciclo de vida y transacciones**: `pager_open_buf`, `pager_open_str`, `pager_close`, `pager_page_count`, `pager_meta0`, `pager_meta1`, `pager_meta2`, `pager_commit_seq`, `pager_wal_frames`, `pager_in_tx`, `pager_begin_tx`, `pager_set_meta`, `pager_alloc_page`, `pager_read_page`, `pager_write_page`, `pager_rollback_tx`, `pager_commit_tx`, `pager_checkpoint`.
+
+### `std/db.qtt`
+
+* **Tipos**: `DbColType` (`DbNull`, `DbInt`, `DbText`, `DbBool`), `Db linear`, `ResDb linear` (`res_db_free`), `DbResult linear`, `ResDbResult linear` (`db_result_free`, `res_db_result_free`).
+* **Conexión y transacciones**: `db_open_buf`, `db_open_str`, `db_close`, `db_begin`, `db_commit`, `db_rollback`, `db_checkpoint`.
+* **KV persistente integrado**: `db_kv_put_buf`, `db_kv_put_str`, `db_kv_get_buf`, `db_kv_get_str`, `db_kv_delete_buf`, `db_kv_delete_str`, `db_kv_count`.
+* **Motor SQL integrado sobre `Pager`**: `db_exec`, `db_exec_buf` (`CREATE TABLE (... [PRIMARY KEY])`, `DROP TABLE`, `INSERT INTO ... VALUES ...`, `SELECT ... [WHERE ...] [ORDER BY ... [ASC|DESC]] [LIMIT ...] [OFFSET ...]`, `SELECT COUNT(*)`, `UPDATE ... SET ... [WHERE ...]`, `DELETE FROM ... [WHERE ...]`, `BEGIN [TRANSACTION]`, `COMMIT`, `ROLLBACK`, `CHECKPOINT`).
+* **Lectura de resultados**: `db_result_rows_affected`, `db_result_col_count`, `db_result_row_count`, `db_result_col_name_push`, `db_result_cell_type`, `db_result_cell_is_null`, `db_result_cell_sint`, `db_result_cell_u32`, `db_result_cell_bool`, `db_result_cell_text_push`.
+
 ```lisp
-(import "std/http.qtt")
+(import "std/db.qtt")
 
 (fn main (params) (ret U32)
   (body
-    (let (1 raw) (buf_from_str "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nHola\r\n0\r\n\r\n"))
-    (let (1 pr) (http_parse_response_buf (read raw)))
-    (dbuf_free raw)
-    (match pr
-      ((ErrHttpResp _) (return 1))
-      ((OkHttpResp resp)
-        (let (w st) (get resp status))
-        (http_resp_free resp)
-        (return st)))))
+    (let (1 dr) (db_open_str "/tmp/ejemplo.db"))
+    (match dr
+      ((ErrDb _) (return 1))
+      ((OkDb db)
+        (let (1 r1) (db_exec (inout db) "CREATE TABLE t (id INT PRIMARY KEY, name TEXT)"))
+        (res_db_result_free r1)
+        (let (1 r2) (db_exec (inout db) "INSERT INTO t VALUES (1, 'qtt')"))
+        (res_db_result_free r2)
+        (let (1 q) (db_exec (inout db) "SELECT id FROM t WHERE id = 1"))
+        (var val U32 99)
+        (match q
+          ((ErrDbResult _) (assign val 2))
+          ((OkDbResult res)
+            (let (w ov) (db_result_cell_u32 (read res) 0 0))
+            (let (w v) (opt_u32_unwrap_or ov 99))
+            (assign val v)
+            (db_result_free res)))
+        (db_close db)
+        (return val)))))
 ```
 
 ---
@@ -166,6 +175,6 @@ Biblioteca estándar **100% integrada en puro `qtt-lang`**, sin `extern` a libre
 | Fase | Módulos / Alcance | Primitivas mínimas del SO/runtime | Implementación integrada en puro `qtt` |
 |---|---|---|---|
 | **v1 (hecho)** | `result`, `str`, `map`, `json`, `io`, `fs`, `crypto` (SHA-256 / HMAC) | `DynBuf`, `File`, `io_open_{read,write,append}`, `io_read_byte`, `io_read_stdin_byte`, `io_write_buf`, `io_remove`, `io_close`, `io_print_*`, `io_flush_*`, `io_arg*` | Tablas hash abiertas, parser/serializador RFC 8259, manejo de rutas y líneas, SHA-256 + HMAC-SHA-256 |
-| **v2 (actual — hecho)** | `crypto` (v2) + `net` (TCP) + `http` (HTTP/1.1) | `io_random_bytes` (`/dev/urandom` ISO C99) + `Socket` lineal (`net_tcp_listen`, `net_tcp_connect`, `net_tcp_accept`, `net_is_valid`, `net_local_port`, `net_send_buf`, `net_recv_buf`, `net_close`) | HKDF-SHA-256, PBKDF2-HMAC-SHA256, ChaCha20-Poly1305 AEAD (13×10-bit en puro `U32`), wrappers TCP, parser/serializador/cliente/servidor HTTP/1.1 (`Content-Length` y `chunked`) |
-| **v3 (próximo)** | Cripto asimétrica/AES + DNS/TLS 1.3 + `std/time` | Sockets UDP (`net_udp_*`), reloj monotónico/UTC (`time_now_*`) | SHA-512/384, AES-GCM, X25519 y Ed25519 en puro `qtt`, resolver DNS sobre UDP, handshake y record layer TLS 1.3 sobre `std/crypto` |
-| **v4** | `std/db` (motor SQL/SQLite integrado) | Primitivas lineales `io_seek`, `io_fsync`, `io_file_size`, `io_truncate` | Pager de páginas fijas, Write-Ahead Log (WAL), B+Tree lineal, parser SQL, planificador y VM en puro `qtt` sin `libsqlite3` |
+| **v2 (hecho)** | `crypto` (v2) + `net` (TCP) + `http` (HTTP/1.1) | `io_random_bytes` (`/dev/urandom` ISO C99) + `Socket` lineal (`net_tcp_listen`, `net_tcp_connect`, `net_tcp_accept`, `net_is_valid`, `net_local_port`, `net_send_buf`, `net_recv_buf`, `net_close`) | HKDF-SHA-256, PBKDF2-HMAC-SHA256, ChaCha20-Poly1305 AEAD (13×10-bit en puro `U32`), wrappers TCP, parser/serializador/cliente/servidor HTTP/1.1 (`Content-Length` y `chunked`) |
+| **v3 (actual — hecho)** | `time` + `pager` (4 KB CRC32 WAL) + `db` (KV + SQL) | `io_open_rw`, `io_seek`, `io_file_size`, `io_read_buf`, `io_fsync`, `io_truncate`, `time_now_unix_sec`, `time_now_mono_ms` | Relojes + calendario/ISO-8601 UTC, paginador 4096 B con CRC32 + WAL + crash recovery + checkpoint, motor KV persistente y motor SQL en puro `qtt` sin `libsqlite3` |
+| **v4 (próximo)** | Cripto asimétrica/AES + UDP/DNS + TLS 1.3 | Sockets UDP (`net_udp_*`) | SHA-512/384, AES-GCM, X25519 y Ed25519 en puro `qtt`, resolver DNS sobre UDP, handshake y record layer TLS 1.3 sobre `std/crypto` y `std/time` |

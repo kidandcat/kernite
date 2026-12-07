@@ -3,20 +3,20 @@
 Prototipo experimental y **autohospedado (self-hosted)** del diseño *"Lenguaje Verificado sin Runtime (MVS + QTT) para LLMs y Embebidos"*. Sin compilador externo ni dependencias:
 
 * **Semilla C99 (`bootstrap/qttc.c`)**: salida C99 en punto fijo del compilador autohospedado (`stage0` se compila directamente con cualquier compilador ISO C99 como `cc`, `gcc`, `clang` o `zig cc`);
-* **Compilador autohospedado (`selfhost/`, 8 módulos, 10.520 líneas)** escrito íntegramente en `qtt-lang`, con parser S-expr, kernel NbE, verificador QTT + MVS y backend C99;
-* **Biblioteca estándar integrada (`std/`, 9 módulos, 7.448 líneas)** escrita en puro `qtt-lang` sin `extern` a librerías externas ([`std/README.md`](std/README.md));
-* **Punto fijo bit-a-bit idéntico**: `stage0` (compilado desde `bootstrap/qttc.c`), `stage1` y `stage2` generan exactamente el mismo C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, 564.765 bytes, SHA-256 `b253d31228af75c2170ad40667259ad1f3dcd5702312e5b6ebd9c906a1d22d92`) compilado con `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Compilador autohospedado (`selfhost/`, 8 módulos, 10.822 líneas)** escrito íntegramente en `qtt-lang`, con parser S-expr, kernel NbE, verificador QTT + MVS y backend C99;
+* **Biblioteca estándar integrada (`std/`, 12 módulos, 12.272 líneas)** escrita en puro `qtt-lang` sin `extern` a librerías externas ([`std/README.md`](std/README.md));
+* **Punto fijo bit-a-bit idéntico**: `stage0` (compilado desde `bootstrap/qttc.c`), `stage1` y `stage2` generan exactamente el mismo C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, 584.154 bytes, SHA-256 `8cb6484a3305426dee79f98eac2d2100c4e7c443535a1502e26340355fc38d49`) compilado con `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Características principales:
 
 * sintaxis plana de S-expressions en A-Normal Form, con literales de cadena (`"..."`) y carácter (`'a'`), más `(import "...")` con normalización de rutas, resolución relativa/raíz del proyecto y deduplicación en diamante;
 * **tipos dependientes** (`Nat`, `Vec n a`, igualdad proposicional `Eq`, `Π`) mediante normalización por evaluación (NbE), pattern matching dependiente con refinamiento de índices y comprobación de terminación estructural;
 * **multiplicidades QTT** `{0, 1, w}` y modos **MVS** `read` / `inout` con Ley de Exclusividad (incluidos préstamos disjuntos por campos `(field x f)`), tipos algebraicos `enum` con `match` exhaustivo, buffers dinámicos lineales `(DynBuf T)`, E/S de ficheros lineal (`File`), sockets TCP lineales (`Socket`) y FFI mínima a C (`extern`, `c_include`);
-* **C99 estricto** (`cc -std=c99 -Wall -Werror -pedantic`): los programas embebidos sin `DynBuf`/`File`/`Socket` no emiten `malloc`, `free`, `stdlib.h`, `stdio.h`, GC, RC ni runtime alguno, y todo término de multiplicidad `0` desaparece por completo. `_POSIX_C_SOURCE` y cabeceras POSIX de sockets solo se emiten si se usa `Socket`.
+* **C99 estricto** (`cc -std=c99 -Wall -Werror -pedantic`): los programas embebidos sin `DynBuf`/`File`/`Socket` no emiten `malloc`, `free`, `stdlib.h`, `stdio.h`, GC, RC ni runtime alguno, y todo término de multiplicidad `0` desaparece por completo. `_POSIX_C_SOURCE 200112L` solo se emite si el programa usa `Socket`, `io_fsync`, `io_truncate` o `time_now_mono_ms`.
 
 ## Biblioteca estándar (`std/`)
 
-Implementación v1 + v2 modular y verificada en puro `qtt-lang` (sin `extern` a librerías de terceros; ver diseño completo y hoja de ruta en [`std/README.md`](std/README.md)):
+Implementación **v1 + v2 + v3** modular y verificada en puro `qtt-lang` (sin `extern` a librerías de terceros; ver diseño completo y hoja de ruta en [`std/README.md`](std/README.md)):
 
 | Módulo | Líneas | Qué aporta |
 |---|---:|---|
@@ -29,8 +29,11 @@ Implementación v1 + v2 modular y verificada en puro `qtt-lang` (sin `extern` a 
 | [`std/crypto.qtt`](std/crypto.qtt) | 1.670 | SHA-256 (FIPS 180-4), HMAC-SHA-256 (RFC 2104), CSPRNG (`crypto_random_bytes`), hex, `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (13×10-bit en puro `U32`) + AEAD (RFC 8439) |
 | [`std/net.qtt`](std/net.qtt) | 187 | `ResSocket` lineal, direcciones IPv4/loopback, listen/connect/accept/local_port, envío y recepción (`tcp_recv_{chunk,exact,all}`) y `tcp_close` |
 | [`std/http.qtt`](std/http.qtt) | 1.221 | `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp` lineales, parser/serializador HTTP/1.1 (`Content-Length` y `Transfer-Encoding: chunked`) y helpers cliente/servidor (`http_get_str`, `http_post_json_str`) |
+| [`std/time.qtt`](std/time.qtt) | 287 | Reloj Unix/monotónico (`time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`), años bisiestos, calendario gregoriano y formateo/parseo ISO-8601 UTC (`U32` 1970–2106) |
+| [`std/pager.qtt`](std/pager.qtt) | 832 | Almacén lineal de páginas fijas de 4096 B, CRC32 IEEE 802.3, WAL (`-wal`), transacciones `begin`/`commit`/`rollback`, recuperación ante colas truncadas y `checkpoint` |
+| [`std/db.qtt`](std/db.qtt) | 3.705 | Motor KV persistente y motor SQL (`CREATE/DROP TABLE`, `PRIMARY KEY`, `INSERT`, `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, `UPDATE`, `DELETE`, `BEGIN`/`COMMIT`/`ROLLBACK`/`CHECKPOINT`) sobre `Pager` |
 
-Próximas fases en [`std/README.md`](std/README.md): v3 restante (X25519/Ed25519/AES-GCM, DNS sobre UDP, TLS 1.3, `std/time`) y v4 (`std/db`: Pager + WAL + B+Tree + motor SQL integrado sin dependencias externas).
+Próxima fase en [`std/README.md`](std/README.md): **v4** (criptografía asimétrica/AES: X25519, Ed25519, SHA-512/384, AES-GCM, sockets UDP / DNS y handshake/record layer TLS 1.3).
 
 ## Uso y Bootstrap
 
@@ -78,7 +81,7 @@ rm -rf build/regen
 | `examples/uart_driver.qtt` | Driver UART como `struct linear`: `setf` consume el handle y se compila *in-place*, `inout` → `Uart* restrict`, `consume` cierra el recurso. | exit `8` |
 | `examples/set_pixel.qtt` | Ejemplo 1 del PDF: `n` y `h_ok : Lt idx n` (multiplicidad `0`) desaparecen; C idéntico al PDF. | exit `7` |
 | `tests/fail/*.qtt` | 25 programas negativos (linealidad, aliasing de variables y campos, fugas de `DynBuf`/`File`, use-after-free, `match` no exhaustivo, índices sin prueba, no terminación, etc.). | 25/25 rechazados en `stage2` |
-| `tests/run_tests.sh` | Suite completa en shell (**31/31 grupos de test**): 19 grupos base + 12 grupos de `std/` (`std_result` zero-runtime, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto` FIPS 180-4 & RFC 4231, `std_all` combinado en diamante de los **9 módulos**, **14/14** negativos de linealidad incluyendo `Socket`/`Http*`, `std_crypto_v2` con CSPRNG/RFC 5869/PBKDF2/RFC 8439, `std_net_tcp` loopback `127.0.0.1:0` y `std_http` HTTP/1.1 + chunked + JSON). Verificado con `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** y `leaks --atExit` (0 fugas). | 31/31 OK |
+| `tests/run_tests.sh` | Suite completa en shell (**34/34 grupos de test**): 19 grupos base + 15 grupos de `std/` (`std_result` zero-runtime, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto` FIPS 180-4 & RFC 4231, `std_all` combinado en diamante de los **12 módulos**, **20/20** negativos de linealidad incluyendo `Socket`/`Http*`/`Pager`/`Db`/`DbResult`, `std_crypto_v2` con CSPRNG/RFC 5869/PBKDF2/RFC 8439, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal` y `std_db_sql`). Verificado con `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (34/34) y `leaks --atExit` (0 fugas). | 34/34 OK |
 
 ## El lenguaje
 
@@ -106,8 +109,8 @@ Los parámetros llevan `q ∈ {0, 1, w, inout, read}`. Los modos `inout` y `read
 * Operadores: `add32 sub32 mul32 div32 mod32 and32 or32 xor32 shl32 shr32 lt32 le32 gt32 ge32 eq32 ne32`, `eq8 ne8 lt8 le8 gt8 ge8`, `notb andb orb`, `nat_add`, `fin_weaken`, `fin_shift`, `fin_to_u32`, `fin_to_nat`, `nat_to_u32`, `u32_to_nat`, `u8_to_u32`, `u32_to_u8`.
 * Strings (`Str`): literales `"..."` con escapes y `'c'` (byte literal); `str_len`, `str_get`, `str_eq` (sin heap ni runtime).
 * Buffers dinámicos lineales (`(DynBuf T)`): `dbuf_new`, `dbuf_free` (consumo lineal obligatorio), `dbuf_len`, `dbuf_get`, `dbuf_set`, `dbuf_push`, `dbuf_pop`, `dbuf_clear`, `dbuf_trunc`. Solo emiten `#include <stdlib.h>` si el programa usa `DynBuf`, `File` o `Socket`.
-* E/S lineal mínima (`File` + entropía `/dev/urandom`): `io_open_read`, `io_open_write`, `io_open_append`, `io_is_valid`, `io_read_byte`, `io_read_stdin_byte`, `io_write_buf`, `io_remove`, `io_close` (consumo lineal obligatorio), `io_print_stdout`, `io_print_stderr`, `io_flush_stdout`, `io_flush_stderr`, `io_argc`, `io_argv`, `io_random_bytes`. Solo emiten `#include <stdio.h>` si se usan.
-* Red TCP lineal mínima (`Socket`): `net_tcp_listen`, `net_tcp_connect`, `net_tcp_accept`, `net_is_valid`, `net_local_port`, `net_send_buf`, `net_recv_buf`, `net_close` (consumo lineal obligatorio). Solo emiten `#define _POSIX_C_SOURCE 200112L` y cabeceras POSIX de sockets si el programa usa `Socket`.
+* E/S lineal, acceso aleatorio, entropía y relojes: `io_open_read`, `io_open_write`, `io_open_append`, `io_open_rw`, `io_is_valid`, `io_read_byte`, `io_read_stdin_byte`, `io_read_buf`, `io_write_buf`, `io_seek`, `io_file_size`, `io_fsync`, `io_truncate`, `io_remove`, `io_close` (consumo lineal obligatorio), `io_print_stdout`, `io_print_stderr`, `io_flush_stdout`, `io_flush_stderr`, `io_argc`, `io_argv`, `io_random_bytes`, `time_now_unix_sec`, `time_now_mono_ms`. Cada helper C99 y cabecera (`<stdio.h>`, `<time.h>`, `<unistd.h>`, `_POSIX_C_SOURCE`) se emite solo si se usan sus primitivas.
+* Red TCP lineal mínima (`Socket`): `net_tcp_listen`, `net_tcp_connect`, `net_tcp_accept`, `net_is_valid`, `net_local_port`, `net_send_buf`, `net_recv_buf`, `net_close` (consumo lineal obligatorio). Solo emiten `#define _POSIX_C_SOURCE 200112L` y cabeceras POSIX de sockets si se usa `Socket`.
 
 ## Compilador Self-Hosted (`selfhost/`)
 
@@ -115,31 +118,27 @@ El compilador autohospedado sigue un diseño *data-oriented* sin GC ni RC: todas
 
 | Módulo | Líneas | Responsabilidad |
 |---|---:|---|
-| `selfhost/types.qtt` | 454 | Estructuras de datos, arenas y `Comp` lineal (`comp_new`, `comp_free`) |
+| `selfhost/types.qtt` | 464 | Estructuras de datos, arenas y `Comp` lineal (`comp_new`, `comp_free`) |
 | `selfhost/util.qtt` | 592 | Pool de strings (`Span`), buffers, formateo, escape C99, errores, normalización y lectura de rutas |
 | `selfhost/sexp.qtt` | 646 | Lexer/parser de S-expressions (strings/chars) y expansión de `(import ...)` con deduplicación |
 | `selfhost/core.qtt` | 1.142 | Kernel QTT: NbE (`eval`, `app`, `nat_case`, `vec_case`), `quote`, `conv`, `show` |
 | `selfhost/elab.qtt` | 1.855 | Verificador de tipos dependientes, match con refinamiento de índices, `cong`/`sym`/`trans`/`subst`, terminación estructural |
 | `selfhost/rt_base.qtt` | 1.312 | Tipos de runtime, lugares `(field ...)`, exclusividad MVS, llamadas y registro de firmas (pasada 1) |
-| `selfhost/rt.qtt` | 3.766 | Verificador de expresiones/sentencias QTT+MVS, `match` exhaustivo, mutación in-place y generación C99 (pasada 2) |
-| `selfhost/qttc.qtt` | 753 | Preludio embebido, declaraciones de nivel superior, ensamblador C99 y CLI (`check`/`build`/`-o`) |
-| **Total** | **10.520** | Compilador completo autohospedado |
+| `selfhost/rt.qtt` | 4.006 | Verificador de expresiones/sentencias QTT+MVS, `match` exhaustivo, mutación in-place y generación C99 (pasada 2) |
+| `selfhost/qttc.qtt` | 805 | Preludio embebido, declaraciones de nivel superior, ensamblador C99 y CLI (`check`/`build`/`-o`) |
+| **Total** | **10.822** | Compilador completo autohospedado |
 
 ## Portabilidad verificada
 
 El C99 emitido usa exclusivamente tipos de ancho fijo (`uint8_t`, `uint32_t`, `bool`), literales sin signo (`u`), aritmética sin UB y conversiones explícitas independientes de la signedness de `char` y del tamaño de puntero/long (`ILP32`/`LP64`). Compila limpio con `-std=c99 -Wall -Werror -pedantic` (y también con `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
 
-* **Ejecutado (punto fijo `bootstrap/qttc.c` + suite/ejemplos)**:
-  * macOS `arm64` (Apple Clang 21, nativo, `31/31`, incluido `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`, ASan+UBSan y `leaks --atExit` con 0 fugas);
-  * macOS `x86_64` (Apple Clang 21 vía Rosetta 2, suite base `19/19`);
-  * Linux `aarch64` (GNU GCC 12.2.0 / glibc en contenedor Docker, `./bootstrap.sh` `19/19`);
-  * Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU);
-  * Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU).
-* **Compilación cruzada verificada** (`zig cc -std=c99 -Wall -Werror -pedantic -O2`, semilla y ejemplos base): `riscv64-linux-musl`, `arm-linux-musleabihf` (32-bit LE), `s390x-linux-musl` (64-bit big-endian), `powerpc-linux-musleabihf` (32-bit big-endian).
+* **Ejecutado en v3 (punto fijo `bootstrap/qttc.c` + suite completa)**:
+  * macOS `arm64` (Apple Clang, nativo, `34/34`, incluido `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`, **ASan+UBSan** `34/34` y `leaks --atExit` con `0 leaks`).
+* **Ejecutado en fases anteriores**:
+  * macOS `x86_64` (Apple Clang vía Rosetta 2, suite base `19/19`), Linux `aarch64` (GNU GCC 12.2.0 / glibc en contenedor Docker, `./bootstrap.sh` `19/19`), Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU), Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU), y compilación cruzada (`riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, `powerpc-linux-musleabihf`).
 
 ## Limitaciones honestas
 
 * **No es consistente como lógica.** Usa `Type : Type` (sin jerarquía de universos) y proof irrelevance ad hoc en `cong`/`sym`/`trans`.
 * **Inductivos lógicos fijos.** En `def`/`theorem` solo existen `Nat`, `Vec`, `Eq`, `Bool`, `Unit` (los `enum` son tipos suma de runtime). No hay argumentos implícitos ni unificación.
-* **Runtime de primer orden.** No hay clausuras en `fn`; `Nat` se representa como `uint32_t` sin modelar overflow; quedan pendientes para v3/v4 criptografía asimétrica (X25519/Ed25519), DNS/TLS 1.3 y el motor `std/db` en `std/README.md`.
-* Probado en macOS (`arm64` nativo con `31/31` + ASan/UBSan + `leaks`; y en fases anteriores `x86_64` vía Rosetta 2, Linux `aarch64`/`i386`/`x86_64` vía Docker/QEMU y compilación cruzada 32/64-bit little/big-endian).
+* **Runtime de primer orden.** No hay clausuras en `fn`; `Nat` se representa como `uint32_t` sin modelar overflow; quedan pendientes para v4 en `std/README.md` criptografía asimétrica/AES (X25519/Ed25519/AES-GCM) y DNS/TLS 1.3 sobre UDP/TCP.

@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=31
+TOTAL=34
 
 check_no_runtime() {
     local cfile="$1"
@@ -1567,7 +1567,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.qtt" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 9 modules)
+# 27. std_all_combined_and_diamond_import (all 12 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1581,6 +1581,9 @@ cat << EOF > "$ALL_DIR/main.qtt"
 (import "std/crypto.qtt")
 (import "$REL_TO_ROOT/std/net.qtt")
 (import "std/http.qtt")
+(import "$REL_TO_ROOT/std/time.qtt")
+(import "std/pager.qtt")
+(import "$REL_TO_ROOT/std/db.qtt")
 
 (fn main (params) (ret U32)
   (body
@@ -1637,6 +1640,48 @@ cat << EOF > "$ALL_DIR/main.qtt"
         (let (w a12) (andb aok1 aok2))
         (let (w a_all) (andb a12 aeq))
         (if a_all (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 98)))
+
+        ; Exercise std/time + std/pager + std/db across all 12 modules
+        (let (w dt) (time_from_unix_sec 1796661000))
+        (let (1 dts) (dbuf_new U8 32))
+        (time_format_iso8601 dt (inout dts))
+        (let (w dt_ok) (buf_eq_str (read dts) "2026-12-07T16:30:00Z"))
+        (dbuf_free dts)
+        (if dt_ok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 101)))
+
+        (let (1 dbp) (buf_clone (read fpath)))
+        (buf_push_str (inout dbp) ".db")
+        (let (1 dbw) (buf_clone (read dbp)))
+        (buf_push_str (inout dbw) "-wal")
+        (let (w _r1) (fs_remove_buf (read dbp)))
+        (let (w _r2) (fs_remove_buf (read dbw)))
+        (let (1 dbr) (db_open_buf (read dbp)))
+        (var db_ok Bool false)
+        (match dbr
+          ((ErrDb _) (assign db_ok false))
+          ((OkDb db)
+            (let (1 dr1) (db_exec (inout db) "CREATE TABLE t (v INT PRIMARY KEY)"))
+            (var d1ok Bool false)
+            (match dr1 ((OkDbResult res1) (assign d1ok true) (db_result_free res1)) ((ErrDbResult _)))
+            (let (1 dr2) (db_exec (inout db) "INSERT INTO t VALUES (42)"))
+            (res_db_result_free dr2)
+            (let (w kpr) (db_kv_put_str (inout db) "k1" "v1"))
+            (let (w kpok) (res_unit_is_ok kpr))
+            (let (1 kout) (dbuf_new U8 8))
+            (let (w kgr) (db_kv_get_str (inout db) "k1" (inout kout)))
+            (let (w kveq) (buf_eq_str (read kout) "v1"))
+            (dbuf_free kout)
+            (let (w kgok) (res_bool_unwrap_or kgr false))
+            (db_close db)
+            (let (w all_d) (andb d1ok kpok))
+            (let (w all_k) (andb kgok kveq))
+            (let (w all_dk) (andb all_d all_k))
+            (assign db_ok all_dk)))
+        (let (w _rmd) (fs_remove_buf (read dbp)))
+        (let (w _rmw) (fs_remove_buf (read dbw)))
+        (dbuf_free dbw)
+        (dbuf_free dbp)
+        (if db_ok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 102)))
 
         (let (w loip) (net_ipv4_loopback))
         (let (w ipok) (eq32 loip 2130706433))
@@ -1695,7 +1740,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (9 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (12 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -1765,7 +1810,62 @@ assert_fails std_neg_reshttpresp \
 "(import \"std/http.qtt\")
 (fn main (params) (ret U32) (body (let (1 b) (buf_from_str \"bad\")) (let (1 r) (http_parse_response_buf (read b))) (dbuf_free b) (return 0)))" \
 "is never consumed"
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (14/14 rejected)"
+assert_fails std_neg_pager \
+"(import \"std/pager.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 pr) (pager_open_str \"x.db\"))
+    (match pr
+      ((ErrPager _) (return 0))
+      ((OkPager p) (return 0)))))" \
+"is never consumed"
+
+assert_fails std_neg_respager \
+"(import \"std/pager.qtt\")
+(fn main (params) (ret U32) (body (let (1 r) (pager_open_str \"x.db\")) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_db \
+"(import \"std/db.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 dr) (db_open_str \"x.db\"))
+    (match dr
+      ((ErrDb _) (return 0))
+      ((OkDb d) (return 0)))))" \
+"is never consumed"
+
+assert_fails std_neg_resdb \
+"(import \"std/db.qtt\")
+(fn main (params) (ret U32) (body (let (1 r) (db_open_str \"x.db\")) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_dbres \
+"(import \"std/db.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 dr) (db_open_str \"x.db\"))
+    (match dr
+      ((ErrDb _) (return 0))
+      ((OkDb db)
+        (let (1 rr) (db_exec (inout db) \"CREATE TABLE t (x INT)\"))
+        (db_close db)
+        (match rr ((ErrDbResult _) (return 0)) ((OkDbResult res) (return 0)))))))" \
+"is never consumed"
+
+assert_fails std_neg_resdbres \
+"(import \"std/db.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 dr) (db_open_str \"x.db\"))
+    (match dr
+      ((ErrDb _) (return 0))
+      ((OkDb db)
+        (let (1 rr) (db_exec (inout db) \"CREATE TABLE t (x INT)\"))
+        (db_close db)
+        (return 0)))))" \
+"is never consumed"
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (20/20 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.qtt"
@@ -2345,5 +2445,542 @@ cat << 'EOF' > "$OUT_DIR/std_http.qtt"
 EOF
 build_and_run std_http "$OUT_DIR/std_http.qtt" 42 0
 echo "  [31/$TOTAL] ok: std_http -> exit 42 (HTTP/1.1 parser, chunked & live JSON round-trip verified)"
+
+# 32. std_time
+cat << 'EOF' > "$OUT_DIR/std_time.qtt"
+(import "std/time.qtt")
+
+(fn check_rt (params (w unix U32) (w exp_iso Str)) (ret Bool)
+  (body
+    (let (w dt) (time_from_unix_sec unix))
+    (let (1 buf) (dbuf_new U8 32))
+    (time_format_iso8601 dt (inout buf))
+    (let (w eq_s) (buf_eq_str (read buf) exp_iso))
+    (let (w pr) (time_parse_iso8601_buf (read buf)))
+    (dbuf_free buf)
+    (match pr
+      ((ErrDateTime _) (return false))
+      ((OkDateTime dt2)
+        (let (w r2) (time_to_unix_sec dt2))
+        (let (w rok) (res_u32_is_ok r2))
+        (let (w u2) (res_u32_unwrap_or r2 99999))
+        (let (w ueq) (eq32 u2 unix))
+        (let (w a) (andb eq_s rok))
+        (let (w b) (andb a ueq))
+        (return b)))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w ly1970) (time_is_leap_year 1970))
+    (let (w l1970) (notb ly1970))
+    (let (w l2000) (time_is_leap_year 2000))
+    (let (w ly1900) (time_is_leap_year 1900))
+    (let (w l1900) (notb ly1900))
+    (let (w l2024) (time_is_leap_year 2024))
+    (let (w ly2100) (time_is_leap_year 2100))
+    (let (w l2100) (notb ly2100))
+    (let (w la) (andb l1970 l2000))
+    (let (w lb) (andb l1900 l2024))
+    (let (w lc) (andb la lb))
+    (let (w lall) (andb lc l2100))
+    (if lall (then) (else (return 91)))
+
+    (let (w rt1) (check_rt 0 "1970-01-01T00:00:00Z"))
+    (let (w rt2) (check_rt 951827696 "2000-02-29T12:34:56Z"))
+    (let (w rt3) (check_rt 1796661000 "2026-12-07T16:30:00Z"))
+    (let (w rt4) (check_rt 4294967295 "2106-02-07T06:28:15Z"))
+    (let (w r12) (andb rt1 rt2))
+    (let (w r34) (andb rt3 rt4))
+    (let (w rall) (andb r12 r34))
+    (if rall (then) (else (return 92)))
+
+    (let (w neg1) (time_parse_iso8601_str "2023-02-29T00:00:00Z"))
+    (let (w neg2) (time_parse_iso8601_str "2106-02-07T06:28:16Z"))
+    (let (w neg3) (time_parse_iso8601_str "2026/12/07T16:30:00Z"))
+    (var n1_ok Bool false)
+    (match neg1 ((ErrDateTime e) (let (w eq) (err_code_eq e ErrInvalid)) (assign n1_ok eq)) (_))
+    (var n2_ok Bool false)
+    (match neg2 ((ErrDateTime e) (let (w eq) (err_code_eq e ErrOverflow)) (assign n2_ok eq)) (_))
+    (var n3_ok Bool false)
+    (match neg3 ((ErrDateTime e) (let (w eq) (err_code_eq e ErrSyntax)) (assign n3_ok eq)) (_))
+    (let (w n12) (andb n1_ok n2_ok))
+    (let (w nall) (andb n12 n3_ok))
+    (if nall (then) (else (return 93)))
+
+    (let (w now_u) (time_unix_sec))
+    (let (w m0) (time_mono_ms))
+    (let (w m1) (time_mono_ms))
+    (let (w el) (time_elapsed_ms m0 m1))
+    (let (w u_ok) (gt32 now_u 1700000000))
+    (let (w e_ok) (le32 el 5000))
+    (let (w all_t) (andb u_ok e_ok))
+    (if all_t (then (return 42)) (else (return 94)))))
+EOF
+build_and_run std_time "$OUT_DIR/std_time.qtt" 42 0
+echo "  [32/$TOTAL] ok: std_time -> exit 42 (clocks, leap years, ISO-8601 & U32 bounds verified)"
+
+# 33. std_pager_wal (4KB pages, CRC32, WAL rollback, crash recovery, checkpoint)
+cat << 'EOF' > "$OUT_DIR/std_pager_wal.qtt"
+(import "std/pager.qtt")
+(import "std/fs.qtt")
+(import "std/io.qtt")
+
+(fn make_pattern_page (params (w seed U32) (inout pg (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear pg)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i 4096))
+      (if done (then (break)) (else))
+      (let (w m1) (mul32 i 13))
+      (let (w m2) (add32 m1 seed))
+      (let (w b) (u32_to_u8 m2))
+      (dbuf_push pg b)
+      (let (w i2) (add32 i 1))
+      (assign i i2))))
+
+(fn verify_pattern_page (params (read pg (DynBuf U8)) (w seed U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len pg))
+    (let (w bad) (ne32 n 4096))
+    (if bad (then (return false)) (else))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i 4096))
+      (if done (then (break)) (else))
+      (let (w m1) (mul32 i 13))
+      (let (w m2) (add32 m1 seed))
+      (let (w exp) (u32_to_u8 m2))
+      (let (w got) (dbuf_get pg i))
+      (let (w neq) (ne8 got exp))
+      (if neq (then (return false)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return true)))
+
+(fn main (params) (ret U32)
+  (body
+    ; 1. IEEE 802.3 CRC32 standard test vector
+    (let (1 ctest) (buf_from_str "123456789"))
+    (let (w crc) (crc32_buf (read ctest)))
+    (dbuf_free ctest)
+    (let (w crc_ok) (eq32 crc 3421780262))
+    (if crc_ok (then) (else (return 91)))
+
+    (let (w argc) (cli_argc))
+    (let (w aok) (ge32 argc 2))
+    (if aok (then) (else (return 92)))
+    (let (1 parg) (cli_arg 1))
+    (match parg
+      ((ErrBuf _) (return 93))
+      ((OkBuf db_path)
+        (let (1 wal_path) (buf_clone (read db_path)))
+        (buf_push_str (inout wal_path) "-wal")
+        (let (w _1) (fs_remove_buf (read db_path)))
+        (let (w _2) (fs_remove_buf (read wal_path)))
+
+        ; Phase 1: open fresh DB, alloc 3 user pages (1..3), write & commit tx 1, test rollback tx 2, commit tx 3
+        (let (1 pr1) (pager_open_buf (read db_path)))
+        (match pr1
+          ((ErrPager _) (dbuf_free wal_path) (dbuf_free db_path) (return 94))
+          ((OkPager p)
+            (let (w b1) (pager_begin_tx (inout p)))
+            (let (w a1) (pager_alloc_page (inout p)))
+            (let (w a2) (pager_alloc_page (inout p)))
+            (let (w a3) (pager_alloc_page (inout p)))
+            (let (w p1) (res_u32_unwrap_or a1 0))
+            (let (w p2) (res_u32_unwrap_or a2 0))
+            (let (w p3) (res_u32_unwrap_or a3 0))
+            (let (1 pg) (dbuf_new U8 4096))
+            (make_pattern_page 17 (inout pg)) (let (w w1) (pager_write_page (inout p) p1 (read pg)))
+            (make_pattern_page 53 (inout pg)) (let (w w2) (pager_write_page (inout p) p2 (read pg)))
+            (make_pattern_page 91 (inout pg)) (let (w w3) (pager_write_page (inout p) p3 (read pg)))
+            (let (w sm1) (pager_set_meta (inout p) 10 20 30))
+            (let (w cm1) (pager_commit_tx (inout p)))
+            (let (w rb_prep) (pager_begin_tx (inout p)))
+            (make_pattern_page 222 (inout pg)) (let (w w_rb) (pager_write_page (inout p) p1 (read pg)))
+            (let (w a_rb) (pager_alloc_page (inout p)))
+            (let (w _mrb) (pager_set_meta (inout p) 999 999 999))
+            (let (w rb1) (pager_rollback_tx (inout p)))
+            (let (w r_after_rb) (pager_read_page (inout p) p1 (inout pg)))
+            (let (w rb_data_ok) (verify_pattern_page (read pg) 17))
+            (let (w m0_rb) (pager_meta0 (read p)))
+            (let (w rb_meta_ok) (eq32 m0_rb 10))
+            ; Commit tx 3 overwriting p2 and updating meta
+            (let (w b3) (pager_begin_tx (inout p)))
+            (make_pattern_page 144 (inout pg)) (let (w w3b) (pager_write_page (inout p) p2 (read pg)))
+            (let (w sm3) (pager_set_meta (inout p) 77 88 99))
+            (let (w cm3) (pager_commit_tx (inout p)))
+            (dbuf_free pg)
+            (pager_close p)
+            (let (w b1_ok) (res_unit_is_ok b1))
+            (let (w cm1_ok) (res_unit_is_ok cm1))
+            (let (w rb1_ok) (res_unit_is_ok rb1))
+            (let (w cm3_ok) (res_unit_is_ok cm3))
+            (let (w w1_ok) (res_unit_is_ok w1))
+            (let (w w2_ok) (res_unit_is_ok w2))
+            (let (w w3_ok) (res_unit_is_ok w3))
+            (let (w sm1_ok) (res_unit_is_ok sm1))
+            (let (w w_rb_ok) (res_unit_is_ok w_rb))
+            (let (w a_rb_ok) (res_u32_is_ok a_rb))
+            (let (w mrb_ok) (res_unit_is_ok _mrb))
+            (let (w rar_ok) (res_unit_is_ok r_after_rb))
+            (let (w rbp_ok) (res_unit_is_ok rb_prep))
+            (let (w b3_ok) (res_unit_is_ok b3))
+            (let (w w3b_ok) (res_unit_is_ok w3b))
+            (let (w sm3_ok) (res_unit_is_ok sm3))
+            (let (w f1) (andb b1_ok cm1_ok))
+            (let (w f2) (andb rb1_ok rb_data_ok))
+            (let (w f3) (andb rb_meta_ok cm3_ok))
+            (let (w f4) (andb w1_ok w2_ok))
+            (let (w f5) (andb w3_ok sm1_ok))
+            (let (w f6) (andb w_rb_ok a_rb_ok))
+            (let (w f7) (andb mrb_ok rar_ok))
+            (let (w f8) (andb rbp_ok b3_ok))
+            (let (w f9) (andb w3b_ok sm3_ok))
+            (let (w f12) (andb f1 f2))
+            (let (w f34) (andb f3 f4))
+            (let (w f56) (andb f5 f6))
+            (let (w f78) (andb f7 f8))
+            (let (w f14) (andb f12 f34))
+            (let (w f58) (andb f56 f78))
+            (let (w f18) (andb f14 f58))
+            (let (w fall) (andb f18 f9))
+            (if fall (then) (else (dbuf_free wal_path) (dbuf_free db_path) (return 95)))))
+
+        ; Phase 2: Append 100 garbage bytes to WAL to simulate torn crash tail, reopen and verify WAL recovery
+        (let (1 torn) (dbuf_new U8 100))
+        (buf_push_repeat (inout torn) 171 100)
+        (let (w app) (fs_append_file_buf (read wal_path) (read torn)))
+        (dbuf_free torn)
+        (let (w app_ok) (res_unit_is_ok app))
+        (if app_ok (then) (else (dbuf_free wal_path) (dbuf_free db_path) (return 96)))
+
+        (let (1 pr2) (pager_open_buf (read db_path)))
+        (match pr2
+          ((ErrPager _) (dbuf_free wal_path) (dbuf_free db_path) (return 97))
+          ((OkPager p2h)
+            (let (1 pg) (dbuf_new U8 4096))
+            (let (w rr1) (pager_read_page (inout p2h) 1 (inout pg)))
+            (let (w ok1) (verify_pattern_page (read pg) 17))
+            (let (w rr2) (pager_read_page (inout p2h) 2 (inout pg)))
+            (let (w ok2) (verify_pattern_page (read pg) 144))
+            (let (w rr3) (pager_read_page (inout p2h) 3 (inout pg)))
+            (let (w ok3) (verify_pattern_page (read pg) 91))
+            (dbuf_free pg)
+            (let (w pc) (pager_page_count (read p2h)))
+            (let (w m0) (pager_meta0 (read p2h)))
+            (let (w m1) (pager_meta1 (read p2h)))
+            (let (w m2) (pager_meta2 (read p2h)))
+            (let (w chk) (pager_checkpoint (inout p2h)))
+            (let (w wfc) (pager_wal_frames (read p2h)))
+            (pager_close p2h)
+            (let (w bok12) (andb ok1 ok2))
+            (let (w bok) (andb bok12 ok3))
+            (let (w rr1_ok) (res_unit_is_ok rr1))
+            (let (w rr2_ok) (res_unit_is_ok rr2))
+            (let (w rr3_ok) (res_unit_is_ok rr3))
+            (let (w rr12) (andb rr1_ok rr2_ok))
+            (let (w rrok) (andb rr12 rr3_ok))
+            (let (w pc_ok) (eq32 pc 4))
+            (let (w m0_ok) (eq32 m0 77))
+            (let (w m1_ok) (eq32 m1 88))
+            (let (w m2_ok) (eq32 m2 99))
+            (let (w m01) (andb pc_ok m0_ok))
+            (let (w m23) (andb m1_ok m2_ok))
+            (let (w mok) (andb m01 m23))
+            (let (w chk_ok) (res_unit_is_ok chk))
+            (let (w wfc_ok) (eq32 wfc 0))
+            (let (w cok) (andb chk_ok wfc_ok))
+            (let (w br_ok) (andb bok rrok))
+            (let (w mc_ok) (andb mok cok))
+            (let (w r_all) (andb br_ok mc_ok))
+            (if r_all (then) (else (dbuf_free wal_path) (dbuf_free db_path) (return 98)))))
+
+        ; Phase 3: Remove WAL file completely; reopen main DB and verify checkpoint persisted all data
+        (let (w _rw) (fs_remove_buf (read wal_path)))
+        (let (1 pr3) (pager_open_buf (read db_path)))
+        (var p3_ok Bool false)
+        (match pr3
+          ((ErrPager _) (assign p3_ok false))
+          ((OkPager p3h)
+            (let (1 pg) (dbuf_new U8 4096))
+            (let (w r2) (pager_read_page (inout p3h) 2 (inout pg)))
+            (let (w ok2) (verify_pattern_page (read pg) 144))
+            (dbuf_free pg)
+            (let (w m2) (pager_meta2 (read p3h)))
+            (pager_close p3h)
+            (let (w r2_ok) (res_unit_is_ok r2))
+            (let (w m2_ok) (eq32 m2 99))
+            (let (w om2) (andb ok2 m2_ok))
+            (let (w both) (andb r2_ok om2))
+            (assign p3_ok both)))
+        (let (w _rd1) (fs_remove_buf (read db_path)))
+        (let (w _rd2) (fs_remove_buf (read wal_path)))
+        (dbuf_free wal_path)
+        (dbuf_free db_path)
+        (if p3_ok (then (return 42)) (else (return 99)))))))
+EOF
+PAGER_TMP_DB="$OUT_DIR/test_pager.db"
+rm -f "$PAGER_TMP_DB" "${PAGER_TMP_DB}-wal"
+"$QTTC" build "$OUT_DIR/std_pager_wal.qtt" -o "$OUT_DIR/std_pager_wal.c"
+compile_c "$OUT_DIR/std_pager_wal.c" "$OUT_DIR/std_pager_wal"
+set +e
+run_bin "$OUT_DIR/std_pager_wal" "$PAGER_TMP_DB"
+pager_rc=$?
+set -e
+if [ "$pager_rc" -ne 42 ]; then
+    echo "FAIL: std_pager_wal returned $pager_rc, expected 42" >&2
+    exit 1
+fi
+echo "  [33/$TOTAL] ok: std_pager_wal -> exit 42 (4KB pages, CRC32, rollback, crash recovery & checkpoint verified)"
+
+# 34. std_db_sql (KV + DDL/DML SQL + transactions + crash recovery)
+cat << 'EOF' > "$OUT_DIR/std_db_sql.qtt"
+(import "std/db.qtt")
+(import "std/fs.qtt")
+(import "std/io.qtt")
+
+(fn exec_ok (params (inout db Db) (w sql Str) (w exp_aff U32)) (ret Bool)
+  (body
+    (let (1 r) (db_exec (inout db) sql))
+    (match r
+      ((ErrDbResult _) (return false))
+      ((OkDbResult res)
+        (let (w aff) (db_result_rows_affected (read res)))
+        (db_result_free res)
+        (let (w ok) (eq32 aff exp_aff))
+        (return ok)))))
+
+(fn exec_err (params (inout db Db) (w sql Str) (w exp ErrCode)) (ret Bool)
+  (body
+    (let (1 r) (db_exec (inout db) sql))
+    (match r
+      ((OkDbResult res) (db_result_free res) (return false))
+      ((ErrDbResult e) (let (w eq) (err_code_eq e exp)) (return eq)))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w argc) (cli_argc))
+    (let (w aok) (ge32 argc 2))
+    (if aok (then) (else (return 90)))
+    (let (1 parg) (cli_arg 1))
+    (match parg
+      ((ErrBuf _) (return 91))
+      ((OkBuf db_path)
+        (let (1 wal_path) (buf_clone (read db_path)))
+        (buf_push_str (inout wal_path) "-wal")
+        (let (w _1) (fs_remove_buf (read db_path)))
+        (let (w _2) (fs_remove_buf (read wal_path)))
+
+        (let (1 dr) (db_open_buf (read db_path)))
+        (match dr
+          ((ErrDb _) (dbuf_free wal_path) (dbuf_free db_path) (return 92))
+          ((OkDb db)
+            ; 1. Persistent KV store
+            (let (w kp1) (db_kv_put_str (inout db) "cfg:mode" "strict"))
+            (let (w kp2) (db_kv_put_str (inout db) "cfg:ver" "3"))
+            (let (w kp3) (db_kv_put_str (inout db) "cfg:mode" "verified"))
+            (let (1 kvv) (dbuf_new U8 32))
+            (let (w kg1) (db_kv_get_str (inout db) "cfg:mode" (inout kvv)))
+            (let (w kv_eq) (buf_eq_str (read kvv) "verified"))
+            (dbuf_free kvv)
+            (let (w kd1) (db_kv_delete_str (inout db) "cfg:ver"))
+            (let (w kc1) (db_kv_count (inout db)))
+            (let (w kp1_ok) (res_unit_is_ok kp1))
+            (let (w kp2_ok) (res_unit_is_ok kp2))
+            (let (w kp3_ok) (res_unit_is_ok kp3))
+            (let (w kg1_ok) (res_bool_unwrap_or kg1 false))
+            (let (w kd1_ok) (res_bool_unwrap_or kd1 false))
+            (let (w kc1_v) (res_u32_unwrap_or kc1 99))
+            (let (w kc1_ok) (eq32 kc1_v 1))
+            (let (w k12) (andb kp1_ok kp2_ok))
+            (let (w k3g) (andb kp3_ok kg1_ok))
+            (let (w kvd) (andb kv_eq kd1_ok))
+            (let (w k123) (andb k12 k3g))
+            (let (w kvdc) (andb kvd kc1_ok))
+            (let (w kv_ok) (andb k123 kvdc))
+            (if kv_ok (then) (else (db_close db) (dbuf_free wal_path) (dbuf_free db_path) (return 93)))
+
+            ; 2. SQL CREATE TABLE + INSERT + PK enforcement + escaped quotes + negative INT + NULL
+            (let (w s1) (exec_ok (inout db) "CREATE TABLE users (id INT PRIMARY KEY, name TEXT, score INT, active BOOL)" 0))
+            (let (w s2) (exec_ok (inout db) "INSERT INTO users VALUES (1, 'Alice', 50, TRUE), (2, 'Bob', 20, TRUE), (3, 'O''Connor', -10, TRUE), (4, 'NullScore', NULL, FALSE)" 4))
+            (let (w s3) (exec_err (inout db) "INSERT INTO users VALUES (2, 'Dup', 1, TRUE)" ErrInvalid))
+            (let (w s23) (andb s2 s3))
+            (let (w dml_ok) (andb s1 s23))
+            (if dml_ok (then) (else (db_close db) (dbuf_free wal_path) (dbuf_free db_path) (return 94)))
+
+            ; 3. SELECT with WHERE (OR/AND/parens/negative/NULL) + ORDER BY DESC + LIMIT + OFFSET
+            (let (1 qr1) (db_exec (inout db) "SELECT id, name, score FROM users WHERE active = TRUE AND (score >= 10 OR name = 'O''Connor') ORDER BY score DESC LIMIT 2 OFFSET 1"))
+            (var q1_ok Bool false)
+            (match qr1
+              ((ErrDbResult _) (assign q1_ok false))
+              ((OkDbResult res)
+                (let (w nr) (db_result_row_count (read res)))
+                (let (w nc) (db_result_col_count (read res)))
+                ; Sorted DESC matched: id=1 (50), id=2 (20), id=3 (-10). LIMIT 2 OFFSET 1 => row0=id 2 (Bob,20), row1=id 3 (O'Connor,-10)
+                (let (w o_id0) (db_result_cell_u32 (read res) 0 0))
+                (let (w id0) (opt_u32_unwrap_or o_id0 0))
+                (let (w o_id1) (db_result_cell_u32 (read res) 1 0))
+                (let (w id1) (opt_u32_unwrap_or o_id1 0))
+                (let (1 nb) (dbuf_new U8 32))
+                (let (w _gn) (db_result_cell_text_push (read res) 1 1 (inout nb)))
+                (let (w nm_ok) (buf_eq_str (read nb) "O'Connor"))
+                (dbuf_free nb)
+                (let (w sc_o) (db_result_cell_sint (read res) 1 2))
+                (let (w z0) (sint_zero))
+                (let (w sc_v) (opt_sint_unwrap_or sc_o z0))
+                (let (w neg10) (sint_neg 10))
+                (let (w sc_ok) (sint_eq sc_v neg10))
+                (db_result_free res)
+                (let (w nr_ok) (eq32 nr 2))
+                (let (w nc_ok) (eq32 nc 3))
+                (let (w r_ok) (andb nr_ok nc_ok))
+                (let (w id0_ok) (eq32 id0 2))
+                (let (w id1_ok) (eq32 id1 3))
+                (let (w ids_ok) (andb id0_ok id1_ok))
+                (let (w ri_ok) (andb r_ok ids_ok))
+                (let (w ns_ok) (andb nm_ok sc_ok))
+                (let (w q1_v) (andb ri_ok ns_ok))
+                (assign q1_ok q1_v)))
+            (if q1_ok (then) (else (db_close db) (dbuf_free wal_path) (dbuf_free db_path) (return 95)))
+
+            ; 4. IS NULL and COUNT(*)
+            (let (1 qr2) (db_exec (inout db) "SELECT name FROM users WHERE score IS NULL"))
+            (var q2_ok Bool false)
+            (match qr2
+              ((ErrDbResult _) (assign q2_ok false))
+              ((OkDbResult res)
+                (let (w nr) (db_result_row_count (read res)))
+                (let (1 nb) (dbuf_new U8 16))
+                (let (w _g) (db_result_cell_text_push (read res) 0 0 (inout nb)))
+                (let (w neq) (buf_eq_str (read nb) "NullScore"))
+                (dbuf_free nb)
+                (db_result_free res)
+                (let (w nr_ok) (eq32 nr 1))
+                (let (w q2_v) (andb nr_ok neq))
+                (assign q2_ok q2_v)))
+            (let (1 qr3) (db_exec (inout db) "SELECT COUNT(*) FROM users WHERE score IS NOT NULL"))
+            (var q3_ok Bool false)
+            (match qr3
+              ((ErrDbResult _) (assign q3_ok false))
+              ((OkDbResult res)
+                (let (w o_cnt) (db_result_cell_u32 (read res) 0 0))
+                (let (w cnt) (opt_u32_unwrap_or o_cnt 0))
+                (db_result_free res)
+                (let (w c_ok) (eq32 cnt 3))
+                (assign q3_ok c_ok)))
+            (let (w q23_ok) (andb q2_ok q3_ok))
+            (if q23_ok (then) (else (db_close db) (dbuf_free wal_path) (dbuf_free db_path) (return 96)))
+
+            ; 5. UPDATE & DELETE
+            (let (w u1) (exec_ok (inout db) "UPDATE users SET score = 99 WHERE id = 2" 1))
+            (let (w d1) (exec_ok (inout db) "DELETE FROM users WHERE id = 4" 1))
+            (let (w ud_ok) (andb u1 d1))
+            (if ud_ok (then) (else (db_close db) (dbuf_free wal_path) (dbuf_free db_path) (return 97)))
+
+            ; 6. Explicit transaction ROLLBACK reverts DML + DDL
+            (let (w tx1) (exec_ok (inout db) "BEGIN" 0))
+            (let (w tx2) (exec_ok (inout db) "CREATE TABLE temp_tbl (x INT)" 0))
+            (let (w tx3) (exec_ok (inout db) "INSERT INTO users VALUES (99, 'Temp', 1, FALSE)" 1))
+            (let (w tx4) (exec_ok (inout db) "ROLLBACK" 0))
+            (let (w chk_temp) (exec_err (inout db) "SELECT * FROM temp_tbl" ErrNotFound))
+            (let (w tx12) (andb tx1 tx2))
+            (let (w tx4c) (andb tx4 chk_temp))
+            (let (w tx34) (andb tx3 tx4c))
+            (let (w tx_ok) (andb tx12 tx34))
+            (if tx_ok (then) (else (db_close db) (dbuf_free wal_path) (dbuf_free db_path) (return 98)))
+
+            ; 7. Explicit transaction COMMIT + new table + CHECKPOINT
+            (let (w c1) (exec_ok (inout db) "BEGIN TRANSACTION" 0))
+            (let (w c2) (exec_ok (inout db) "CREATE TABLE items (id INT PRIMARY KEY, label TEXT)" 0))
+            (let (w c3) (exec_ok (inout db) "INSERT INTO items VALUES (10, 'widget')" 1))
+            (let (w c4) (exec_ok (inout db) "COMMIT" 0))
+            (let (w c5) (exec_ok (inout db) "CHECKPOINT" 0))
+            (db_close db)
+            (let (w c12) (andb c1 c2))
+            (let (w c45) (andb c4 c5))
+            (let (w c345) (andb c3 c45))
+            (let (w cm_ok) (andb c12 c345))
+            (if cm_ok (then) (else (dbuf_free wal_path) (dbuf_free db_path) (return 99)))))
+
+        ; 8. Append torn crash bytes to WAL, reopen DB, verify full persistence across SQL & KV + DROP TABLE
+        (let (1 torn) (dbuf_new U8 64))
+        (buf_push_repeat (inout torn) 204 64)
+        (let (w ap) (fs_append_file_buf (read wal_path) (read torn)))
+        (dbuf_free torn)
+        (let (w ap_ok) (res_unit_is_ok ap))
+        (if ap_ok (then) (else (dbuf_free wal_path) (dbuf_free db_path) (return 100)))
+
+        (let (1 dr2) (db_open_buf (read db_path)))
+        (var reopen_ok Bool false)
+        (match dr2
+          ((ErrDb _) (assign reopen_ok false))
+          ((OkDb db2)
+            (let (1 kvv2) (dbuf_new U8 16))
+            (let (w kg2) (db_kv_get_str (inout db2) "cfg:mode" (inout kvv2)))
+            (let (w kveq2) (buf_eq_str (read kvv2) "verified"))
+            (dbuf_free kvv2)
+            (let (1 qf1) (db_exec (inout db2) "SELECT score FROM users WHERE id = 2"))
+            (var s2_ok Bool false)
+            (match qf1
+              ((ErrDbResult _) (assign s2_ok false))
+              ((OkDbResult res)
+                (let (w ov) (db_result_cell_u32 (read res) 0 0))
+                (let (w v) (opt_u32_unwrap_or ov 0))
+                (db_result_free res)
+                (let (w v_ok) (eq32 v 99))
+                (assign s2_ok v_ok)))
+            (let (1 qf2) (db_exec (inout db2) "SELECT COUNT(*) FROM users"))
+            (var cnt_ok Bool false)
+            (match qf2
+              ((ErrDbResult _) (assign cnt_ok false))
+              ((OkDbResult res)
+                (let (w oc) (db_result_cell_u32 (read res) 0 0))
+                (let (w c) (opt_u32_unwrap_or oc 0))
+                (db_result_free res)
+                (let (w c_ok) (eq32 c 3))
+                (assign cnt_ok c_ok)))
+            (let (1 qf3) (db_exec (inout db2) "SELECT label FROM items WHERE id = 10"))
+            (var it_ok Bool false)
+            (match qf3
+              ((ErrDbResult _) (assign it_ok false))
+              ((OkDbResult res)
+                (let (1 lb) (dbuf_new U8 16))
+                (let (w _g) (db_result_cell_text_push (read res) 0 0 (inout lb)))
+                (let (w leq) (buf_eq_str (read lb) "widget"))
+                (dbuf_free lb)
+                (db_result_free res)
+                (assign it_ok leq)))
+            (let (w drp1) (exec_ok (inout db2) "DROP TABLE items" 0))
+            (let (w drp2) (exec_err (inout db2) "SELECT * FROM items" ErrNotFound))
+            (db_close db2)
+            (let (w kg2_ok) (res_bool_unwrap_or kg2 false))
+            (let (w a1) (andb kg2_ok kveq2))
+            (let (w a2) (andb s2_ok cnt_ok))
+            (let (w drp12) (andb drp1 drp2))
+            (let (w a3) (andb it_ok drp12))
+            (let (w a23) (andb a2 a3))
+            (let (w a123) (andb a1 a23))
+            (assign reopen_ok a123)))
+        (let (w _f1) (fs_remove_buf (read db_path)))
+        (let (w _f2) (fs_remove_buf (read wal_path)))
+        (dbuf_free wal_path)
+        (dbuf_free db_path)
+        (if reopen_ok (then (return 42)) (else (return 101)))))))
+EOF
+DB_TMP_FILE="$OUT_DIR/test_sql.db"
+rm -f "$DB_TMP_FILE" "${DB_TMP_FILE}-wal"
+"$QTTC" build "$OUT_DIR/std_db_sql.qtt" -o "$OUT_DIR/std_db_sql.c"
+compile_c "$OUT_DIR/std_db_sql.c" "$OUT_DIR/std_db_sql"
+set +e
+run_bin "$OUT_DIR/std_db_sql" "$DB_TMP_FILE"
+db_rc=$?
+set -e
+if [ "$db_rc" -ne 42 ]; then
+    echo "FAIL: std_db_sql returned $db_rc, expected 42" >&2
+    exit 1
+fi
+echo "  [34/$TOTAL] ok: std_db_sql -> exit 42 (KV + SQL + WAL transactions + crash recovery verified)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"
