@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=34
+TOTAL=40
 
 check_no_runtime() {
     local cfile="$1"
@@ -1567,7 +1567,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.qtt" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 12 modules)
+# 27. std_all_combined_and_diamond_import (all 17 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1584,6 +1584,11 @@ cat << EOF > "$ALL_DIR/main.qtt"
 (import "$REL_TO_ROOT/std/time.qtt")
 (import "std/pager.qtt")
 (import "$REL_TO_ROOT/std/db.qtt")
+(import "std/sha512.qtt")
+(import "$REL_TO_ROOT/std/aes.qtt")
+(import "std/curve25519.qtt")
+(import "$REL_TO_ROOT/std/dns.qtt")
+(import "std/tls.qtt")
 
 (fn main (params) (ret U32)
   (body
@@ -1687,6 +1692,54 @@ cat << EOF > "$ALL_DIR/main.qtt"
         (let (w ipok) (eq32 loip 2130706433))
         (if ipok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 99)))
 
+        ; Exercise v4 modules (sha512, aes, curve25519, dns, tls) across all 17 modules
+        (let (w d5a) (sha512_str "qtt-v4"))
+        (let (w d5b) (sha512_str "qtt-v4"))
+        (let (w d5eq) (sha512_digest_eq d5a d5b))
+        (let (1 a_k) (dbuf_new U8 16))
+        (buf_push_repeat (inout a_k) 1 16)
+        (let (1 a_iv) (dbuf_new U8 12))
+        (buf_push_repeat (inout a_iv) 2 12)
+        (let (1 a_aad) (dbuf_new U8 0))
+        (let (1 a_ct) (dbuf_new U8 32))
+        (let (1 a_tg) (dbuf_new U8 16))
+        (let (1 a_pt) (dbuf_new U8 32))
+        (let (w aer) (aes128_gcm_encrypt (read a_k) (read a_iv) (read a_aad) (read json_bytes) (inout a_ct) (inout a_tg)))
+        (let (w adr) (aes128_gcm_decrypt (read a_k) (read a_iv) (read a_aad) (read a_ct) (read a_tg) (inout a_pt)))
+        (let (w a_ok1) (res_unit_is_ok aer))
+        (let (w a_ok2) (res_unit_is_ok adr))
+        (let (w a_eqp) (buf_eq (read a_pt) (read json_bytes)))
+        (dbuf_free a_pt) (dbuf_free a_tg) (dbuf_free a_ct) (dbuf_free a_aad) (dbuf_free a_iv) (dbuf_free a_k)
+        (let (1 x_sk) (dbuf_new U8 32))
+        (buf_push_repeat (inout x_sk) 7 32)
+        (let (1 x_pk) (dbuf_new U8 32))
+        (let (w x_res) (x25519_base (read x_sk) (inout x_pk)))
+        (let (w x_is0) (x25519_is_zero (read x_pk)))
+        (let (w x_nz) (notb x_is0))
+        (dbuf_free x_pk) (dbuf_free x_sk)
+        (let (w x_ok) (res_unit_is_ok x_res))
+        (let (1 dpkt) (dbuf_new U8 64))
+        (let (w dbld) (dns_build_query_a 77 "v4.qtt.local" (inout dpkt)))
+        (let (1 dmsg_r) (dns_parse_message (read dpkt)))
+        (dbuf_free dpkt)
+        (var dns_ok Bool false)
+        (match dmsg_r
+          ((ErrDnsMessage _) (assign dns_ok false))
+          ((OkDnsMessage dmsg)
+            (let (w qc) (dns_msg_question_count (read dmsg)))
+            (let (w qok) (eq32 qc 1))
+            (dns_msg_free dmsg)
+            (assign dns_ok qok)))
+        (let (w dbld_ok) (res_unit_is_ok dbld))
+        (let (w tcs) (tls13_cs_aes128_gcm))
+        (let (w tcs_ok) (eq32 tcs 4865))
+        (let (w v4a) (andb d5eq a_ok1)) (let (w v4b) (andb a_ok2 a_eqp))
+        (let (w v4c) (andb x_ok x_nz)) (let (w v4d) (andb dbld_ok dns_ok))
+        (let (w v4e) (andb v4a v4b)) (let (w v4f) (andb v4c v4d))
+        (let (w v4g) (andb v4e v4f))
+        (let (w v4_all) (andb v4g tcs_ok))
+        (if v4_all (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 103)))
+
         (let (1 hreq) (http_req_new "POST" "/check"))
         (http_req_add_header (inout hreq) "X-Proto" "qtt")
         (http_req_set_body_buf (inout hreq) (read json_bytes))
@@ -1740,7 +1793,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (12 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (17 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -1865,7 +1918,79 @@ assert_fails std_neg_resdbres \
         (db_close db)
         (return 0)))))" \
 "is never consumed"
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (20/20 rejected)"
+assert_fails std_neg_sha512 \
+"(import \"std/sha512.qtt\")
+(fn main (params) (ret U32) (body (let (1 st) (sha512_init)) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_udp_socket \
+"(fn main (params) (ret U32) (body (let (1 s) (net_udp_bind 2130706433 0)) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_dns_msg \
+"(import \"std/dns.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 pkt) (dbuf_new U8 32))
+    (let (w _q) (dns_build_query_a 1 \"a.com\" (inout pkt)))
+    (let (1 mr) (dns_parse_message (read pkt)))
+    (dbuf_free pkt)
+    (match mr ((ErrDnsMessage _) (return 0)) ((OkDnsMessage m) (return 0)))))" \
+"is never consumed"
+
+assert_fails std_neg_res_dns \
+"(import \"std/dns.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 pkt) (dbuf_new U8 32))
+    (let (1 mr) (dns_parse_message (read pkt)))
+    (dbuf_free pkt)
+    (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_res_tls_conn \
+"(import \"std/tls.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 pk) (dbuf_new U8 32))
+    (let (1 r) (tls_client_connect_ed25519 \"\" 0 \"\" 4865 (read pk)))
+    (dbuf_free pk)
+    (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_res_tls_cpend \
+"(import \"std/tls.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (let (1 r) (tls_client_start s \"x\" 4865))
+    (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_res_tls_spend \
+"(import \"std/tls.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (let (1 sd) (dbuf_new U8 32))
+    (let (1 r) (tls_server_respond s (read sd) 4865))
+    (dbuf_free sd)
+    (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_tls_conn_leak \
+"(import \"std/tls.qtt\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (let (1 sk) (dbuf_new U8 16))
+    (let (1 siv) (dbuf_new U8 12))
+    (let (1 rk) (dbuf_new U8 16))
+    (let (1 riv) (dbuf_new U8 12))
+    (let (1 c) (TlsConn s 4865 sk siv rk riv 0 0 0 0 false))
+    (return 0)))" \
+"is never consumed"
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (28/28 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.qtt"
@@ -2982,5 +3107,776 @@ if [ "$db_rc" -ne 42 ]; then
     exit 1
 fi
 echo "  [34/$TOTAL] ok: std_db_sql -> exit 42 (KV + SQL + WAL transactions + crash recovery verified)"
+
+# 35. std_sha512 (FIPS 180-4 SHA-512 & SHA-384 + HMAC-SHA-512/384; pure ISO C99)
+cat << 'EOF' > "$OUT_DIR/std_sha512.qtt"
+(import "std/sha512.qtt")
+
+(fn main (params) (ret U32)
+  (body
+    (let (w d0) (sha512_str ""))
+    (let (1 h0) (dbuf_new U8 128))
+    (sha512_digest_to_hex d0 (inout h0))
+    (let (w ok0) (buf_eq_str (read h0) "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"))
+    (dbuf_free h0)
+
+    (let (w d1) (sha512_str "abc"))
+    (let (1 h1) (dbuf_new U8 128))
+    (sha512_digest_to_hex d1 (inout h1))
+    (let (w ok1) (buf_eq_str (read h1) "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"))
+    (dbuf_free h1)
+
+    (let (w d2) (sha512_str "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+    (let (1 h2) (dbuf_new U8 128))
+    (sha512_digest_to_hex d2 (inout h2))
+    (let (w ok2) (buf_eq_str (read h2) "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"))
+    (dbuf_free h2)
+
+    (let (1 st) (sha512_init))
+    (sha512_update_str (inout st) "ab")
+    (sha512_update_byte (inout st) 'c')
+    (let (w ds) (sha512_final st))
+    (let (w ok_str) (sha512_digest_eq ds d1))
+
+    (let (w e0) (sha384_str ""))
+    (let (1 g0) (dbuf_new U8 96))
+    (sha384_digest_to_hex e0 (inout g0))
+    (let (w ok3) (buf_eq_str (read g0) "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"))
+    (dbuf_free g0)
+
+    (let (w e1) (sha384_str "abc"))
+    (let (1 g1) (dbuf_new U8 96))
+    (sha384_digest_to_hex e1 (inout g1))
+    (let (w ok4) (buf_eq_str (read g1) "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"))
+    (dbuf_free g1)
+
+    (let (w e2) (sha384_str "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+    (let (1 g2) (dbuf_new U8 96))
+    (sha384_digest_to_hex e2 (inout g2))
+    (let (w ok5) (buf_eq_str (read g2) "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039"))
+    (dbuf_free g2)
+
+    (let (w hm5) (hmac_sha512_str "Jefe" "what do ya want for nothing?"))
+    (let (1 hh5) (dbuf_new U8 128))
+    (sha512_digest_to_hex hm5 (inout hh5))
+    (let (w ok6) (buf_eq_str (read hh5) "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737"))
+    (dbuf_free hh5)
+
+    (let (w hm3) (hmac_sha384_str "Jefe" "what do ya want for nothing?"))
+    (let (1 hh3) (dbuf_new U8 96))
+    (sha384_digest_to_hex hm3 (inout hh3))
+    (let (w ok7) (buf_eq_str (read hh3) "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"))
+    (dbuf_free hh3)
+
+    (let (w a1) (andb ok0 ok1)) (let (w a2) (andb ok2 ok_str))
+    (let (w a3) (andb ok3 ok4)) (let (w a4) (andb ok5 ok6))
+    (let (w b1) (andb a1 a2)) (let (w b2) (andb a3 a4))
+    (let (w b12) (andb b1 b2))
+    (let (w all) (andb b12 ok7))
+    (if all (then (return 42)) (else (return 1)))))
+EOF
+build_and_run std_sha512 "$OUT_DIR/std_sha512.qtt" 42 0
+if grep -qE '_POSIX_C_SOURCE|stdio\.h' "$OUT_DIR/std_sha512.c"; then
+    echo "FAIL: std_sha512.c emitted POSIX or stdio headers unexpectedly" >&2
+    exit 1
+fi
+echo "  [35/$TOTAL] ok: std_sha512 -> exit 42 (FIPS 180-4 SHA-512/384 & RFC 4231 HMAC verified)"
+
+# 36. std_aes_gcm (FIPS 197 AES-128/256 & NIST SP 800-38D AES-GCM; pure ISO C99)
+cat << 'EOF' > "$OUT_DIR/std_aes_gcm.qtt"
+(import "std/aes.qtt")
+
+(fn t_hex_dec (params (w hex Str) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w n) (str_len hex))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w c0) (str_get hex i))
+      (let (w i1) (add32 i 1))
+      (let (w c1) (str_get hex i1))
+      (let (w o0) (byte_hex_val c0))
+      (let (w o1) (byte_hex_val c1))
+      (let (w v0) (opt_u8_unwrap_or o0 0))
+      (let (w v1) (opt_u8_unwrap_or o1 0))
+      (let (w u0) (u8_to_u32 v0))
+      (let (w u1) (u8_to_u32 v1))
+      (let (w hi) (shl32 u0 4))
+      (let (w v) (or32 hi u1))
+      (let (w b) (u32_to_u8 v))
+      (dbuf_push out b)
+      (let (w i2) (add32 i 2))
+      (assign i i2))))
+
+(fn t_hex_eq (params (read b (DynBuf U8)) (w exp Str)) (ret Bool)
+  (body
+    (let (1 hx) (dbuf_new U8 128))
+    (let (w n) (dbuf_len b))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get b i))
+      (buf_push_hex_u8 (inout hx) ch)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w eq) (buf_eq_str (read hx) exp))
+    (dbuf_free hx)
+    (return eq)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 k128) (dbuf_new U8 16)) (let (1 pt1) (dbuf_new U8 16))
+    (let (1 ct1) (dbuf_new U8 16))  (let (1 dec1) (dbuf_new U8 16))
+    (t_hex_dec "2b7e151628aed2a6abf7158809cf4f3c" (inout k128))
+    (t_hex_dec "3243f6a8885a308d313198a2e0370734" (inout pt1))
+    (let (w r1e) (aes128_encrypt_block (read k128) (read pt1) (inout ct1)))
+    (let (w r1d) (aes128_decrypt_block (read k128) (read ct1) (inout dec1)))
+    (let (w ok1e) (t_hex_eq (read ct1) "3925841d02dc09fbdc118597196a0b32"))
+    (let (w ok1d) (buf_eq (read dec1) (read pt1)))
+    (let (w ok1er) (res_unit_is_ok r1e)) (let (w ok1dr) (res_unit_is_ok r1d))
+    (let (w ok1_r) (andb ok1er ok1dr))
+    (let (w ok1_a) (andb ok1e ok1d))
+    (let (w ok_f128) (andb ok1_r ok1_a))
+    (dbuf_free dec1) (dbuf_free ct1) (dbuf_free pt1) (dbuf_free k128)
+    (if ok_f128 (then) (else (return 91)))
+
+    (let (1 k256) (dbuf_new U8 32)) (let (1 pt2) (dbuf_new U8 16))
+    (let (1 ct2) (dbuf_new U8 16))  (let (1 dec2) (dbuf_new U8 16))
+    (t_hex_dec "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" (inout k256))
+    (t_hex_dec "00112233445566778899aabbccddeeff" (inout pt2))
+    (let (w r2e) (aes256_encrypt_block (read k256) (read pt2) (inout ct2)))
+    (let (w r2d) (aes256_decrypt_block (read k256) (read ct2) (inout dec2)))
+    (let (w ok2e) (t_hex_eq (read ct2) "8ea2b7ca516745bfeafc49904b496089"))
+    (let (w ok2d) (buf_eq (read dec2) (read pt2)))
+    (let (w ok2er) (res_unit_is_ok r2e)) (let (w ok2dr) (res_unit_is_ok r2d))
+    (let (w ok2_r) (andb ok2er ok2dr))
+    (let (w ok2_a) (andb ok2e ok2d))
+    (let (w ok_f256) (andb ok2_r ok2_a))
+    (dbuf_free dec2) (dbuf_free ct2) (dbuf_free pt2) (dbuf_free k256)
+    (if ok_f256 (then) (else (return 92)))
+
+    (let (1 zk16) (dbuf_new U8 16)) (buf_push_repeat (inout zk16) 0 16)
+    (let (1 ziv) (dbuf_new U8 12))  (buf_push_repeat (inout ziv) 0 12)
+    (let (1 ebuf) (dbuf_new U8 0))
+    (let (1 gct1) (dbuf_new U8 16)) (let (1 gtg1) (dbuf_new U8 16))
+    (let (w gr1) (aes128_gcm_encrypt (read zk16) (read ziv) (read ebuf) (read ebuf) (inout gct1) (inout gtg1)))
+    (let (w gr1_ok) (res_unit_is_ok gr1))
+    (let (w tg1_ok) (t_hex_eq (read gtg1) "58e2fccefa7e3061367f1d57a4e7455a"))
+    (let (w ok_tc1) (andb gr1_ok tg1_ok))
+    (dbuf_free gtg1) (dbuf_free gct1)
+
+    (let (1 gct2) (dbuf_new U8 16)) (let (1 gtg2) (dbuf_new U8 16))
+    (let (w gr2) (aes128_gcm_encrypt (read zk16) (read ziv) (read ebuf) (read zk16) (inout gct2) (inout gtg2)))
+    (let (w ok2c) (t_hex_eq (read gct2) "0388dace60b6a392f328c2b971b2fe78"))
+    (let (w ok2t) (t_hex_eq (read gtg2) "ab6e47d42cec13bdf53a67b21257bddf"))
+    (let (w ok2r) (res_unit_is_ok gr2))
+    (let (w ok2ct) (andb ok2c ok2t))
+    (let (w ok_tc2) (andb ok2r ok2ct))
+    (dbuf_free gtg2) (dbuf_free gct2) (dbuf_free ebuf) (dbuf_free ziv) (dbuf_free zk16)
+    (let (w ok_12) (andb ok_tc1 ok_tc2))
+    (if ok_12 (then) (else (return 93)))
+
+    (let (1 gk4) (dbuf_new U8 16))  (let (1 giv) (dbuf_new U8 12))
+    (let (1 gaad) (dbuf_new U8 20)) (let (1 gpt) (dbuf_new U8 60))
+    (let (1 gct4) (dbuf_new U8 60)) (let (1 gtg4) (dbuf_new U8 16)) (let (1 gdc4) (dbuf_new U8 60))
+    (t_hex_dec "feffe9928665731c6d6a8f9467308308" (inout gk4))
+    (t_hex_dec "cafebabefacedbaddecaf888" (inout giv))
+    (t_hex_dec "feedfacedeadbeeffeedfacedeadbeefabaddad2" (inout gaad))
+    (t_hex_dec "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39" (inout gpt))
+    (let (w er4) (aes128_gcm_encrypt (read gk4) (read giv) (read gaad) (read gpt) (inout gct4) (inout gtg4)))
+    (let (w dr4) (aes128_gcm_decrypt (read gk4) (read giv) (read gaad) (read gct4) (read gtg4) (inout gdc4)))
+    (let (w ok4c) (t_hex_eq (read gct4) "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091"))
+    (let (w ok4t) (t_hex_eq (read gtg4) "5bc94fbc3221a5db94fae95ae7121a47"))
+    (let (w ok4p) (buf_eq (read gdc4) (read gpt)))
+    (let (w tb0) (dbuf_get gtg4 0))
+    (let (w tu0) (u8_to_u32 tb0)) (let (w tx0) (xor32 tu0 1)) (let (w tb1) (u32_to_u8 tx0))
+    (dbuf_set gtg4 0 tb1)
+    (let (w dr_bad) (aes128_gcm_decrypt (read gk4) (read giv) (read gaad) (read gct4) (read gtg4) (inout gdc4)))
+    (let (w dr_bad_ok) (res_unit_is_ok dr_bad))
+    (let (w bad_rej) (notb dr_bad_ok))
+    (let (w gdcl) (dbuf_len gdc4))
+    (let (w gdc_z) (eq32 gdcl 0))
+    (dbuf_free gdc4) (dbuf_free gtg4) (dbuf_free gct4) (dbuf_free gk4)
+
+    (let (1 gk16) (dbuf_new U8 32)) (let (1 gct16) (dbuf_new U8 60))
+    (let (1 gtg16) (dbuf_new U8 16)) (let (1 gdc16) (dbuf_new U8 60))
+    (t_hex_dec "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308" (inout gk16))
+    (let (w er16) (aes256_gcm_encrypt (read gk16) (read giv) (read gaad) (read gpt) (inout gct16) (inout gtg16)))
+    (let (w dr16) (aes256_gcm_decrypt (read gk16) (read giv) (read gaad) (read gct16) (read gtg16) (inout gdc16)))
+    (let (w ok16c) (t_hex_eq (read gct16) "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"))
+    (let (w ok16t) (t_hex_eq (read gtg16) "76fc6ece0f4e1768cddf8853bb2d551b"))
+    (let (w ok16p) (buf_eq (read gdc16) (read gpt)))
+    (dbuf_free gdc16) (dbuf_free gtg16) (dbuf_free gct16) (dbuf_free gk16)
+    (dbuf_free gpt) (dbuf_free gaad) (dbuf_free giv)
+
+    (let (w er4o) (res_unit_is_ok er4)) (let (w dr4o) (res_unit_is_ok dr4))
+    (let (w o4a) (andb er4o dr4o))
+    (let (w o4b) (andb ok4c ok4t))
+    (let (w o4c) (andb ok4p bad_rej))
+    (let (w er16o) (res_unit_is_ok er16)) (let (w dr16o) (res_unit_is_ok dr16))
+    (let (w o16a) (andb er16o dr16o))
+    (let (w o16b) (andb ok16c ok16t))
+    (let (w o16c) (andb ok16p gdc_z))
+    (let (w p1) (andb o4a o4b)) (let (w p2) (andb o4c o16a)) (let (w p3) (andb o16b o16c))
+    (let (w p12) (andb p1 p2))
+    (let (w all) (andb p12 p3))
+    (if all (then (return 42)) (else (return 94)))))
+EOF
+build_and_run std_aes_gcm "$OUT_DIR/std_aes_gcm.qtt" 42 0
+if grep -qE '_POSIX_C_SOURCE|stdio\.h' "$OUT_DIR/std_aes_gcm.c"; then
+    echo "FAIL: std_aes_gcm.c emitted POSIX or stdio headers unexpectedly" >&2
+    exit 1
+fi
+echo "  [36/$TOTAL] ok: std_aes_gcm -> exit 42 (FIPS 197 AES-128/256 & NIST SP 800-38D GCM verified)"
+
+# 37. std_curve25519 (RFC 7748 X25519 + RFC 8032 Ed25519; pure ISO C99)
+cat << 'EOF' > "$OUT_DIR/std_curve25519.qtt"
+(import "std/curve25519.qtt")
+
+(fn c_hex_dec (params (w hex Str) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w n) (str_len hex))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w c0) (str_get hex i))
+      (let (w i1) (add32 i 1))
+      (let (w c1) (str_get hex i1))
+      (let (w o0) (byte_hex_val c0))
+      (let (w o1) (byte_hex_val c1))
+      (let (w v0) (opt_u8_unwrap_or o0 0))
+      (let (w v1) (opt_u8_unwrap_or o1 0))
+      (let (w u0) (u8_to_u32 v0))
+      (let (w u1) (u8_to_u32 v1))
+      (let (w hi) (shl32 u0 4))
+      (let (w v) (or32 hi u1))
+      (let (w b) (u32_to_u8 v))
+      (dbuf_push out b)
+      (let (w i2) (add32 i 2))
+      (assign i i2))))
+
+(fn c_hex_eq (params (read b (DynBuf U8)) (w exp Str)) (ret Bool)
+  (body
+    (let (1 hx) (dbuf_new U8 128))
+    (let (w n) (dbuf_len b))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get b i))
+      (buf_push_hex_u8 (inout hx) ch)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w eq) (buf_eq_str (read hx) exp))
+    (dbuf_free hx)
+    (return eq)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 sk1) (dbuf_new U8 32)) (let (1 pk1) (dbuf_new U8 32)) (let (1 out1) (dbuf_new U8 32))
+    (c_hex_dec "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4" (inout sk1))
+    (c_hex_dec "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c" (inout pk1))
+    (let (w rx1) (x25519 (read sk1) (read pk1) (inout out1)))
+    (let (w rx1_o) (res_unit_is_ok rx1))
+    (let (w out1_o) (c_hex_eq (read out1) "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"))
+    (let (w ok_tv1) (andb rx1_o out1_o))
+    (dbuf_free out1) (dbuf_free pk1) (dbuf_free sk1)
+    (if ok_tv1 (then) (else (return 91)))
+
+    (let (1 ask) (dbuf_new U8 32)) (let (1 bsk) (dbuf_new U8 32))
+    (let (1 apub) (dbuf_new U8 32)) (let (1 bpub) (dbuf_new U8 32))
+    (let (1 sh_a) (dbuf_new U8 32)) (let (1 sh_b) (dbuf_new U8 32))
+    (c_hex_dec "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a" (inout ask))
+    (c_hex_dec "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb" (inout bsk))
+    (let (w ra) (x25519_base (read ask) (inout apub)))
+    (let (w rb) (x25519_base (read bsk) (inout bpub)))
+    (let (w rsa) (x25519 (read ask) (read bpub) (inout sh_a)))
+    (let (w rsb) (x25519 (read bsk) (read apub) (inout sh_b)))
+    (let (w ok_ap) (c_hex_eq (read apub) "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
+    (let (w ok_bp) (c_hex_eq (read bpub) "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"))
+    (let (w ok_sh) (c_hex_eq (read sh_a) "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"))
+    (let (w ok_eq) (buf_eq (read sh_a) (read sh_b)))
+    (let (1 z32) (dbuf_new U8 32)) (buf_push_repeat (inout z32) 0 32)
+    (let (w z1) (x25519_is_zero (read z32)))
+    (let (w shz) (x25519_is_zero (read sh_a)))
+    (let (w nz1) (notb shz))
+    (dbuf_free z32) (dbuf_free sh_b) (dbuf_free sh_a) (dbuf_free bpub) (dbuf_free apub) (dbuf_free bsk) (dbuf_free ask)
+    (let (w rao) (res_unit_is_ok ra)) (let (w rbo) (res_unit_is_ok rb))
+    (let (w rsao) (res_unit_is_ok rsa)) (let (w rsbo) (res_unit_is_ok rsb))
+    (let (w rab) (andb rao rbo)) (let (w rsab) (andb rsao rsbo)) (let (w r_all) (andb rab rsab))
+    (let (w oab) (andb ok_ap ok_bp)) (let (w oseq) (andb ok_sh ok_eq)) (let (w ozz) (andb z1 nz1))
+    (let (w o1) (andb oab oseq)) (let (w o2) (andb o1 ozz)) (let (w dh_ok) (andb r_all o2))
+    (if dh_ok (then) (else (return 92)))
+
+    (let (1 lk) (dbuf_new U8 32)) (let (1 lu) (dbuf_new U8 32)) (let (1 lout) (dbuf_new U8 32))
+    (dbuf_push lk 9) (buf_push_repeat (inout lk) 0 31)
+    (buf_push_buf (inout lu) (read lk))
+    (var iter U32 0)
+    (while true
+      (let (w done) (ge32 iter 1000))
+      (if done (then (break)) (else))
+      (let (w _xr) (x25519 (read lk) (read lu) (inout lout)))
+      (dbuf_clear lu) (buf_push_buf (inout lu) (read lk))
+      (dbuf_clear lk) (buf_push_buf (inout lk) (read lout))
+      (let (w it2) (add32 iter 1))
+      (assign iter it2))
+    (let (w ok_1k) (c_hex_eq (read lk) "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"))
+    (dbuf_free lout) (dbuf_free lu) (dbuf_free lk)
+    (if ok_1k (then) (else (return 93)))
+
+    (let (1 sd1) (dbuf_new U8 32)) (let (1 m1) (dbuf_new U8 0))
+    (let (1 ep1) (dbuf_new U8 32)) (let (1 sg1) (dbuf_new U8 64))
+    (c_hex_dec "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" (inout sd1))
+    (let (w _p1) (ed25519_public_key (read sd1) (inout ep1)))
+    (let (w _s1) (ed25519_sign (read sd1) (read m1) (inout sg1)))
+    (let (w _v1) (ed25519_verify (read ep1) (read m1) (read sg1)))
+    (let (w ep1o) (c_hex_eq (read ep1) "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"))
+    (let (w sg1o) (c_hex_eq (read sg1) "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+    (let (w v1o) (res_bool_unwrap_or _v1 false))
+    (let (w e1a) (andb sg1o v1o))
+    (let (w ok_e1) (andb ep1o e1a))
+
+    (let (1 m_bad) (dbuf_new U8 1)) (dbuf_push m_bad 1)
+    (let (w rvn1) (ed25519_verify (read ep1) (read m_bad) (read sg1)))
+    (let (w vn1u) (res_bool_unwrap_or rvn1 true))
+    (let (w vn1) (notb vn1u))
+    (dbuf_free m_bad)
+    (let (w ssb) (dbuf_get sg1 10))
+    (let (w ssu) (u8_to_u32 ssb)) (let (w ssx) (xor32 ssu 1)) (let (w ssn) (u32_to_u8 ssx))
+    (dbuf_set sg1 10 ssn)
+    (let (w rvn2) (ed25519_verify (read ep1) (read m1) (read sg1)))
+    (let (w vn2u) (res_bool_unwrap_or rvn2 true))
+    (let (w vn2) (notb vn2u))
+    (let (1 l32) (dbuf_new U8 32))
+    (c_hex_dec "edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010" (inout l32))
+    (var si U32 0)
+    (while true
+      (let (w sdone) (ge32 si 32))
+      (if sdone (then (break)) (else))
+      (let (w sidx) (add32 32 si))
+      (let (w lb) (dbuf_get l32 si))
+      (dbuf_set sg1 sidx lb)
+      (let (w si2) (add32 si 1))
+      (assign si si2))
+    (let (w rvn3) (ed25519_verify (read ep1) (read m1) (read sg1)))
+    (let (w vn3u) (res_bool_unwrap_or rvn3 true))
+    (let (w vn3) (notb vn3u))
+    (c_hex_dec "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f" (inout l32))
+    (let (w rvn4) (ed25519_verify (read l32) (read m1) (read sg1)))
+    (let (w vn4u) (res_bool_unwrap_or rvn4 true))
+    (let (w vn4) (notb vn4u))
+    (dbuf_free l32)
+    (dbuf_free sg1) (dbuf_free ep1) (dbuf_free m1) (dbuf_free sd1)
+
+    (let (1 sd2) (dbuf_new U8 32)) (let (1 m2) (dbuf_new U8 1)) (dbuf_push m2 114)
+    (let (1 ep2) (dbuf_new U8 32)) (let (1 sg2) (dbuf_new U8 64))
+    (c_hex_dec "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb" (inout sd2))
+    (let (w _p2) (ed25519_public_key (read sd2) (inout ep2)))
+    (let (w _s2) (ed25519_sign (read sd2) (read m2) (inout sg2)))
+    (let (w _v2) (ed25519_verify (read ep2) (read m2) (read sg2)))
+    (let (w ep2o) (c_hex_eq (read ep2) "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"))
+    (let (w sg2o) (c_hex_eq (read sg2) "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"))
+    (let (w v2o) (res_bool_unwrap_or _v2 false))
+    (let (w e2a) (andb sg2o v2o))
+    (let (w ok_e2) (andb ep2o e2a))
+    (dbuf_free sg2) (dbuf_free ep2) (dbuf_free m2) (dbuf_free sd2)
+
+    (let (1 sd3) (dbuf_new U8 32)) (let (1 m3) (dbuf_new U8 2)) (c_hex_dec "af82" (inout m3))
+    (let (1 ep3) (dbuf_new U8 32)) (let (1 sg3) (dbuf_new U8 64))
+    (c_hex_dec "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7" (inout sd3))
+    (let (w _p3) (ed25519_public_key (read sd3) (inout ep3)))
+    (let (w _s3) (ed25519_sign (read sd3) (read m3) (inout sg3)))
+    (let (w _v3) (ed25519_verify (read ep3) (read m3) (read sg3)))
+    (let (w ep3o) (c_hex_eq (read ep3) "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"))
+    (let (w sg3o) (c_hex_eq (read sg3) "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"))
+    (let (w v3o) (res_bool_unwrap_or _v3 false))
+    (let (w e3a) (andb sg3o v3o))
+    (let (w ok_e3) (andb ep3o e3a))
+    (dbuf_free sg3) (dbuf_free ep3) (dbuf_free m3) (dbuf_free sd3)
+
+    (let (w e12) (andb ok_e1 ok_e2))
+    (let (w vn12) (andb vn1 vn2)) (let (w vn34) (andb vn3 vn4))
+    (let (w vna) (andb vn12 vn34))
+    (let (w ed3v) (andb ok_e3 vna))
+    (let (w all_ed) (andb e12 ed3v))
+    (if all_ed (then (return 42)) (else (return 94)))))
+EOF
+build_and_run std_curve25519 "$OUT_DIR/std_curve25519.qtt" 42 0
+if grep -qE '_POSIX_C_SOURCE|stdio\.h' "$OUT_DIR/std_curve25519.c"; then
+    echo "FAIL: std_curve25519.c emitted POSIX or stdio headers unexpectedly" >&2
+    exit 1
+fi
+echo "  [37/$TOTAL] ok: std_curve25519 -> exit 42 (RFC 7748 X25519 & RFC 8032 Ed25519 verified)"
+
+# 38. std_net_udp_dns (RFC 1035 wire compression, loop rejection, live loopback UDP + timeout)
+cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.qtt"
+(import "std/dns.qtt")
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 lpkt) (dbuf_new U8 18))
+    (dns_push_be16 (inout lpkt) 1) (dns_push_be16 (inout lpkt) 33152)
+    (dns_push_be16 (inout lpkt) 1) (dns_push_be16 (inout lpkt) 0)
+    (dns_push_be16 (inout lpkt) 0) (dns_push_be16 (inout lpkt) 0)
+    (dbuf_push lpkt 192) (dbuf_push lpkt 12)
+    (dns_push_be16 (inout lpkt) 1) (dns_push_be16 (inout lpkt) 1)
+    (let (1 lparsed) (dns_parse_message (read lpkt)))
+    (dbuf_free lpkt)
+    (var loop_rej Bool false)
+    (match lparsed
+      ((OkDnsMessage m) (dns_msg_free m) (assign loop_rej false))
+      ((ErrDnsMessage _) (assign loop_rej true)))
+    (if loop_rej (then) (else (return 91)))
+
+    (let (1 sr_res) (udp_bind_loopback 0))
+    (let (1 cl_res) (udp_bind_loopback 0))
+    (match sr_res
+      ((ErrSocket _) (res_socket_free cl_res) (return 92))
+      ((OkSocket srv)
+        (match cl_res
+          ((ErrSocket _) (udp_close srv) (return 93))
+          ((OkSocket cli)
+            (let (w srv_port) (udp_local_port (read srv)))
+            (let (w lo_ip) (net_ipv4_loopback))
+            (let (w _ts) (net_set_timeout_ms (inout srv) 1000))
+            (let (w _tc) (net_set_timeout_ms (inout cli) 1000))
+            (let (1 qpkt) (dbuf_new U8 64))
+            (let (w _qb) (dns_build_query_a 4660 "api.qtt.local" (inout qpkt)))
+            (let (w _qs) (udp_send_to (inout cli) lo_ip srv_port (read qpkt)))
+            (dbuf_free qpkt)
+
+            (let (1 rcv_q) (dbuf_new U8 128))
+            (let (1 qmeta) (dbuf_new U32 2))
+            (let (w qrr) (udp_recv_from (inout srv) (inout rcv_q) 512 (inout qmeta)))
+            (var srv_ok Bool false)
+            (let (w qrr_ok) (res_u32_is_ok qrr))
+            (let (w qml) (dbuf_len qmeta))
+            (let (w qml_ok) (eq32 qml 2))
+            (let (w qp_go) (andb qrr_ok qml_ok))
+            (if qp_go
+              (then
+                (let (w from_ip) (dbuf_get qmeta 0))
+                (let (w from_port) (dbuf_get qmeta 1))
+                (let (1 qp_res) (dns_parse_message (read rcv_q)))
+                (match qp_res
+                  ((ErrDnsMessage _) (assign srv_ok false))
+                  ((OkDnsMessage qmsg)
+                    (let (w qh) (dns_msg_header (read qmsg)))
+                    (let (w qid) (get qh id))
+                    (let (1 qnb) (dbuf_new U8 32))
+                    (let (w _qn) (dns_msg_question_name_push (read qmsg) 0 (inout qnb)))
+                    (let (w name_ok) (buf_eq_str (read qnb) "api.qtt.local"))
+                    (dbuf_free qnb)
+                    (dns_msg_free qmsg)
+                    (let (w ans_ip) (net_ipv4 10 20 30 40))
+                    (let (1 resp_pkt) (dbuf_new U8 128))
+                    (let (w _rb) (dns_build_response_a_compressed qid "api.qtt.local" ans_ip 300 (inout resp_pkt)))
+                    (let (w _rs) (udp_send_to (inout srv) from_ip from_port (read resp_pkt)))
+                    (dbuf_free resp_pkt)
+                    (let (w id_eq) (eq32 qid 4660))
+                    (let (w rso) (res_unit_is_ok _rs))
+                    (let (w n_id) (andb name_ok id_eq))
+                    (let (w sokv) (andb n_id rso))
+                    (assign srv_ok sokv))))
+              (else))
+            (dbuf_free qmeta) (dbuf_free rcv_q)
+
+            (let (1 rcv_a) (dbuf_new U8 128))
+            (let (1 ameta) (dbuf_new U32 2))
+            (let (w arr) (udp_recv_from (inout cli) (inout rcv_a) 512 (inout ameta)))
+            (dbuf_free ameta)
+            (var cli_ok Bool false)
+            (let (w arr_ok) (res_u32_is_ok arr))
+            (if arr_ok
+              (then
+                (let (1 ap_res) (dns_parse_message (read rcv_a)))
+                (match ap_res
+                  ((ErrDnsMessage _) (assign cli_ok false))
+                  ((OkDnsMessage amsg)
+                    (let (w ah) (dns_msg_header (read amsg)))
+                    (let (w oa) (dns_msg_first_a (read amsg)))
+                    (let (w ip_got) (opt_u32_unwrap_or oa 0))
+                    (let (w ottl) (dns_msg_answer_ttl (read amsg) 0))
+                    (let (w ttl_got) (opt_u32_unwrap_or ottl 0))
+                    (let (1 anb) (dbuf_new U8 32))
+                    (let (w _an) (dns_msg_answer_name_push (read amsg) 0 (inout anb)))
+                    (let (w an_eq) (buf_eq_str (read anb) "api.qtt.local"))
+                    (dbuf_free anb)
+                    (dns_msg_free amsg)
+                    (let (w exp_ip) (net_ipv4 10 20 30 40))
+                    (let (w ip_m) (eq32 ip_got exp_ip))
+                    (let (w ttl_m) (eq32 ttl_got 300))
+                    (let (w isr) (dns_hdr_is_response ah))
+                    (let (w i_t) (andb ip_m ttl_m))
+                    (let (w a_r) (andb an_eq isr))
+                    (let (w cokv) (andb i_t a_r))
+                    (assign cli_ok cokv))))
+              (else))
+            (dbuf_free rcv_a)
+
+            (let (w _ts2) (net_set_timeout_ms (inout cli) 25))
+            (let (1 tb) (dbuf_new U8 16))
+            (let (1 tm) (dbuf_new U32 2))
+            (let (w to_r) (udp_recv_from (inout cli) (inout tb) 64 (inout tm)))
+            (dbuf_free tm) (dbuf_free tb)
+            (let (w tor_ok) (res_u32_is_ok to_r))
+            (let (w to_ok) (notb tor_ok))
+
+            (udp_close cli)
+            (udp_close srv)
+            (let (w sc_ok) (andb srv_ok cli_ok))
+            (let (w all_u) (andb sc_ok to_ok))
+            (if all_u (then (return 42)) (else (return 94)))))))))
+EOF
+build_and_run std_net_udp_dns "$OUT_DIR/std_net_udp_dns.qtt" 42 0
+echo "  [38/$TOTAL] ok: std_net_udp_dns -> exit 42 (RFC 1035 compression, loop check, loopback UDP & timeout verified)"
+
+# 39. std_tls_vectors (RFC 8448 Sec 3 Key Schedule + Record 0x1301/0x1303 + DER Ed25519 cert)
+cat << 'EOF' > "$OUT_DIR/std_tls_vectors.qtt"
+(import "std/tls.qtt")
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 empty_b) (dbuf_new U8 0))
+    (let (1 early) (dbuf_new U8 32))
+    (let (w r_e) (tls13_early_secret (read empty_b) (inout early)))
+    (dbuf_free empty_b)
+    (let (1 eh) (dbuf_new U8 128))
+    (crypto_hex_encode (read early) (inout eh))
+    (let (w ok_early) (buf_eq_str (read eh) "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"))
+
+    (let (1 shared) (dbuf_new U8 32))
+    (let (w _ds) (crypto_hex_decode_str "8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d" (inout shared)))
+    (let (1 hs) (dbuf_new U8 32))
+    (let (w r_hs) (tls13_handshake_secret (read early) (read shared) (inout hs)))
+    (dbuf_free shared) (dbuf_free early)
+    (dbuf_clear eh)
+    (crypto_hex_encode (read hs) (inout eh))
+    (let (w ok_hs) (buf_eq_str (read eh) "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac"))
+
+    (let (1 ch_sh) (dbuf_new U8 32))
+    (let (w _d1) (crypto_hex_decode_str "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8" (inout ch_sh)))
+    (let (1 c_hs) (dbuf_new U8 32))
+    (let (1 s_hs) (dbuf_new U8 32))
+    (let (w r_ch) (tls13_derive_secret (read hs) "c hs traffic" (read ch_sh) (inout c_hs)))
+    (let (w r_sh) (tls13_derive_secret (read hs) "s hs traffic" (read ch_sh) (inout s_hs)))
+    (dbuf_free ch_sh)
+    (dbuf_clear eh)
+    (crypto_hex_encode (read c_hs) (inout eh))
+    (let (w ok_chs) (buf_eq_str (read eh) "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21"))
+    (dbuf_clear eh)
+    (crypto_hex_encode (read s_hs) (inout eh))
+    (let (w ok_shs) (buf_eq_str (read eh) "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38"))
+
+    (let (1 sh_key) (dbuf_new U8 32)) (let (1 sh_iv) (dbuf_new U8 12))
+    (let (w r_tk) (tls13_derive_traffic_keys (read s_hs) 4865 (inout sh_key) (inout sh_iv)))
+    (dbuf_clear eh)
+    (crypto_hex_encode (read sh_key) (inout eh))
+    (let (w ok_key) (buf_eq_str (read eh) "3fce516009c21727d0f2e4e86ee403bc"))
+    (dbuf_clear eh)
+    (crypto_hex_encode (read sh_iv) (inout eh))
+    (let (w ok_iv) (buf_eq_str (read eh) "5d313eb2671276ee13000b30"))
+    (dbuf_free s_hs) (dbuf_free c_hs)
+
+    (let (1 ms) (dbuf_new U8 32))
+    (let (w r_ms) (tls13_master_secret (read hs) (inout ms)))
+    (dbuf_free hs)
+    (dbuf_clear eh)
+    (crypto_hex_encode (read ms) (inout eh))
+    (let (w ok_ms) (buf_eq_str (read eh) "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919"))
+
+    (let (1 ch_sf) (dbuf_new U8 32))
+    (let (w _d2) (crypto_hex_decode_str "9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13" (inout ch_sf)))
+    (let (1 c_ap) (dbuf_new U8 32)) (let (1 s_ap) (dbuf_new U8 32))
+    (let (w r_ca) (tls13_derive_secret (read ms) "c ap traffic" (read ch_sf) (inout c_ap)))
+    (let (w r_sa) (tls13_derive_secret (read ms) "s ap traffic" (read ch_sf) (inout s_ap)))
+    (dbuf_free ch_sf) (dbuf_free ms)
+    (dbuf_clear eh)
+    (crypto_hex_encode (read c_ap) (inout eh))
+    (let (w ok_cap) (buf_eq_str (read eh) "9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5"))
+    (dbuf_clear eh)
+    (crypto_hex_encode (read s_ap) (inout eh))
+    (let (w ok_sap) (buf_eq_str (read eh) "a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643"))
+    (dbuf_free eh) (dbuf_free s_ap) (dbuf_free c_ap)
+
+    (let (w k_a) (andb ok_early ok_hs)) (let (w k_b) (andb ok_chs ok_shs))
+    (let (w k_c) (andb ok_key ok_iv)) (let (w k_d) (andb ok_cap ok_sap))
+    (let (w k_ab) (andb k_a k_b)) (let (w k_md) (andb ok_ms k_d))
+    (let (w k_cm) (andb k_c k_md)) (let (w ks_ok) (andb k_ab k_cm))
+    (if ks_ok (then) (else (dbuf_free sh_iv) (dbuf_free sh_key) (return 91)))
+
+    (let (1 rpt) (buf_from_str "hello tls13 record"))
+    (let (1 rec) (dbuf_new U8 64))
+    (let (w er_a) (tls13_record_encrypt 4865 (read sh_key) (read sh_iv) 0 5 23 (read rpt) (inout rec)))
+    (let (1 hdr5) (dbuf_new U8 5)) (let (1 bct) (dbuf_new U8 64))
+    (let (w sp0) (StrSpan 0 5))
+    (buf_push_span (inout hdr5) (read rec) sp0)
+    (let (w rl1) (dbuf_len rec)) (let (w bl1) (sub32 rl1 5)) (let (w sp1) (StrSpan 5 bl1))
+    (buf_push_span (inout bct) (read rec) sp1)
+    (let (1 dpt) (dbuf_new U8 64))
+    (let (w dr_a) (tls13_record_decrypt 4865 (read sh_key) (read sh_iv) 0 5 (read hdr5) (read bct) (inout dpt)))
+    (let (w era_o) (res_unit_is_ok er_a))
+    (let (w eqa) (buf_eq (read dpt) (read rpt)))
+    (let (w cta) (res_u8_unwrap_or dr_a 0))
+    (let (w ctao) (eq8 cta 23))
+    (let (w ra1) (andb eqa ctao))
+    (let (w ok_ra) (andb era_o ra1))
+    (let (w bcb0) (dbuf_get bct 0)) (let (w bcu0) (u8_to_u32 bcb0))
+    (let (w bcx0) (xor32 bcu0 255)) (let (w bcn0) (u32_to_u8 bcx0))
+    (dbuf_set bct 0 bcn0)
+    (let (w dr_bad) (tls13_record_decrypt 4865 (read sh_key) (read sh_iv) 0 5 (read hdr5) (read bct) (inout dpt)))
+    (let (w dr_b_ok) (res_u8_is_ok dr_bad))
+    (let (w ok_tamper) (notb dr_b_ok))
+    (dbuf_free dpt) (dbuf_free bct) (dbuf_free hdr5) (dbuf_free rec) (dbuf_free sh_iv) (dbuf_free sh_key)
+    (let (1 cc_key) (dbuf_new U8 32)) (buf_push_repeat (inout cc_key) 99 32)
+    (let (1 cc_iv) (dbuf_new U8 12))  (buf_push_repeat (inout cc_iv) 11 12)
+    (let (1 rec2) (dbuf_new U8 64))
+    (let (w er_c) (tls13_record_encrypt 4867 (read cc_key) (read cc_iv) 1 2 22 (read rpt) (inout rec2)))
+    (let (1 hdr2) (dbuf_new U8 5)) (let (1 bct2) (dbuf_new U8 64)) (let (1 dpt2) (dbuf_new U8 64))
+    (buf_push_span (inout hdr2) (read rec2) sp0)
+    (let (w rl2) (dbuf_len rec2)) (let (w bl2) (sub32 rl2 5)) (let (w sp2) (StrSpan 5 bl2))
+    (buf_push_span (inout bct2) (read rec2) sp2)
+    (let (w dr_c) (tls13_record_decrypt 4867 (read cc_key) (read cc_iv) 1 2 (read hdr2) (read bct2) (inout dpt2)))
+    (let (w erc_o) (res_unit_is_ok er_c))
+    (let (w eqc) (buf_eq (read dpt2) (read rpt)))
+    (let (w ctc) (res_u8_unwrap_or dr_c 0))
+    (let (w ctco) (eq8 ctc 22))
+    (let (w rc1) (andb eqc ctco))
+    (let (w ok_rc) (andb erc_o rc1))
+    (dbuf_free dpt2) (dbuf_free bct2) (dbuf_free hdr2) (dbuf_free rec2) (dbuf_free cc_iv) (dbuf_free cc_key) (dbuf_free rpt)
+    (let (w rat) (andb ok_ra ok_tamper))
+    (let (w rec_all) (andb rat ok_rc))
+    (if rec_all (then) (else (return 92)))
+
+    (let (1 seed) (dbuf_new U8 32)) (buf_push_repeat (inout seed) 42 32)
+    (let (1 pk_exp) (dbuf_new U8 32)) (let (1 cert_der) (dbuf_new U8 384)) (let (1 pk_ext) (dbuf_new U8 32))
+    (let (w _epk) (ed25519_public_key (read seed) (inout pk_exp)))
+    (let (w rcb) (tls13_build_ed25519_cert_der (read seed) "srv.qtt.local" (inout cert_der)))
+    (let (w rce) (tls13_extract_ed25519_pubkey_der (read cert_der) (inout pk_ext)))
+    (let (w rcbo) (res_unit_is_ok rcb))
+    (let (w rceo) (res_unit_is_ok rce))
+    (let (w pkeq) (buf_eq (read pk_exp) (read pk_ext)))
+    (let (w d12) (andb rceo pkeq))
+    (let (w ok_der) (andb rcbo d12))
+    (dbuf_free pk_ext) (dbuf_free cert_der) (dbuf_free pk_exp) (dbuf_free seed)
+    (if ok_der (then (return 42)) (else (return 93)))))
+EOF
+build_and_run std_tls_vectors "$OUT_DIR/std_tls_vectors.qtt" 42 0
+echo "  [39/$TOTAL] ok: std_tls_vectors -> exit 42 (RFC 8448 key schedule, records & DER X.509 verified)"
+
+# 40. std_tls_handshake (Live loopback TCP full TLS 1.3 handshake + app data for 0x1301 & 0x1303)
+cat << 'EOF' > "$OUT_DIR/std_tls_handshake.qtt"
+(import "std/tls.qtt")
+
+(fn run_tls_suite (params (w cs U32) (w bad_pk Bool)) (ret Bool)
+  (body
+    (let (1 seed) (dbuf_new U8 32))
+    (let (w _rng) (crypto_random_bytes (inout seed) 32))
+    (let (1 srv_pk) (dbuf_new U8 32))
+    (let (w _pk) (ed25519_public_key (read seed) (inout srv_pk)))
+    (if bad_pk
+      (then
+        (let (w b0) (dbuf_get srv_pk 0))
+        (let (w u0) (u8_to_u32 b0)) (let (w x0) (xor32 u0 1)) (let (w n0) (u32_to_u8 x0))
+        (dbuf_set srv_pk 0 n0))
+      (else))
+
+    (let (1 lres) (tcp_listen_loopback 0))
+    (match lres
+      ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (return false))
+      ((OkSocket listener)
+        (let (w port) (tcp_local_port (read listener)))
+        (let (1 cres) (tcp_connect_str "127.0.0.1" port))
+        (match cres
+          ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close listener) (return false))
+          ((OkSocket c_sock)
+            (let (1 ares) (tcp_accept (inout listener)))
+            (tcp_close listener)
+            (match ares
+              ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close c_sock) (return false))
+              ((OkSocket s_sock)
+                (let (1 cp_r) (tls_client_start c_sock "qtt.local" cs))
+                (match cp_r
+                  ((ErrTlsClientPending _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close s_sock) (return false))
+                  ((OkTlsClientPending cpend)
+                    (let (1 sp_r) (tls_server_respond s_sock (read seed) cs))
+                    (dbuf_free seed)
+                    (match sp_r
+                      ((ErrTlsServerPending _) (dbuf_free srv_pk) (tls_client_pending_free cpend) (return false))
+                      ((OkTlsServerPending spend)
+                        (let (1 cc_r) (tls_client_finish cpend (read srv_pk)))
+                        (dbuf_free srv_pk)
+                        (match cc_r
+                          ((ErrTlsConn _)
+                            (tls_server_pending_free spend)
+                            (return bad_pk))
+                          ((OkTlsConn client)
+                            (if bad_pk
+                              (then (tls_close client) (tls_server_pending_free spend) (return false))
+                              (else))
+                            (let (1 sc_r) (tls_server_finish spend))
+                            (match sc_r
+                              ((ErrTlsConn _) (tls_close client) (return false))
+                              ((OkTlsConn server)
+                                (let (w ccs) (tls_conn_cipher_suite (read client)))
+                                (let (w scs) (tls_conn_cipher_suite (read server)))
+                                (let (w cs1o) (eq32 ccs cs)) (let (w cs2o) (eq32 scs cs))
+                                (let (w cs_ok) (andb cs1o cs2o))
+                                (let (1 msg1) (buf_from_str "GET /hello HTTP/1.1\r\n"))
+                                (let (w sr1) (tls_send_app_data (inout client) (read msg1)))
+                                (dbuf_free msg1)
+                                (let (1 got1) (dbuf_new U8 64))
+                                (let (w rr1) (tls_recv_app_data (inout server) (inout got1)))
+                                (let (w d1ok) (buf_eq_str (read got1) "GET /hello HTTP/1.1\r\n"))
+                                (dbuf_free got1)
+
+                                (let (1 msg2) (buf_from_str "HTTP/1.1 200 OK\r\n"))
+                                (let (w sr2) (tls_send_app_data (inout server) (read msg2)))
+                                (dbuf_free msg2)
+                                (let (1 got2) (dbuf_new U8 64))
+                                (let (w rr2) (tls_recv_app_data (inout client) (inout got2)))
+                                (let (w d2ok) (buf_eq_str (read got2) "HTTP/1.1 200 OK\r\n"))
+                                (dbuf_free got2)
+
+                                (let (w scn) (tls_send_close_notify (inout client)))
+                                (let (1 eofb) (dbuf_new U8 16))
+                                (let (w rcn) (tls_recv_app_data (inout server) (inout eofb)))
+                                (dbuf_free eofb)
+                                (let (w rcnu) (res_bool_unwrap_or rcn true))
+                                (let (w cn_ok) (notb rcnu))
+
+                                (tls_close server)
+                                (tls_close client)
+                                (let (w sr1o) (res_unit_is_ok sr1)) (let (w rr1o) (res_bool_unwrap_or rr1 false))
+                                (let (w sr2o) (res_unit_is_ok sr2)) (let (w rr2o) (res_bool_unwrap_or rr2 false))
+                                (let (w scno) (res_unit_is_ok scn))
+                                (let (w ok1) (andb sr1o rr1o))
+                                (let (w ok2) (andb sr2o rr2o))
+                                (let (w cd1) (andb cs_ok d1ok))
+                                (let (w scnc) (andb scno cn_ok))
+                                (let (w d2s) (andb d2ok scnc))
+                                (let (w ok3) (andb cd1 d2s))
+                                (let (w ok12) (andb ok1 ok2))
+                                (let (w all_t) (andb ok12 ok3))
+                                (return all_t)))))))))))))))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w cs1) (tls13_cs_aes128_gcm))
+    (let (w cs2) (tls13_cs_chacha20_poly1305))
+    (let (w ok1) (run_tls_suite cs1 false))
+    (if ok1 (then) (else (return 91)))
+    (let (w ok2) (run_tls_suite cs2 false))
+    (if ok2 (then) (else (return 92)))
+    (let (w ok3) (run_tls_suite cs1 true))
+    (if ok3 (then (return 42)) (else (return 93)))))
+EOF
+build_and_run std_tls_handshake "$OUT_DIR/std_tls_handshake.qtt" 42 0
+echo "  [40/$TOTAL] ok: std_tls_handshake -> exit 42 (Live TLS 1.3 0x1301 & 0x1303 handshakes + pin reject verified)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

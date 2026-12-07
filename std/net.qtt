@@ -186,3 +186,63 @@
         (if eof
           (then (return OkUnit))
           (else (let (w r) (ErrUnit ErrOverflow)) (return r)))))))
+
+; ---- UDP Socket Lifecycle & I/O --------------------------------------------
+
+(fn udp_bind_ipv4 (params (w ipv4_be U32) (w port U32)) (ret ResSocket)
+  (body
+    (let (w bad_port) (gt32 port 65535))
+    (if bad_port
+      (then (let (1 r) (ErrSocket ErrInvalid)) (return r))
+      (else))
+    (let (1 s) (net_udp_bind ipv4_be port))
+    (let (w ok) (net_is_valid s))
+    (if ok
+      (then (let (1 r) (OkSocket s)) (return r))
+      (else
+        (net_close s)
+        (let (1 r) (ErrSocket ErrIo))
+        (return r)))))
+
+(fn udp_bind_loopback (params (w port U32)) (ret ResSocket)
+  (body
+    (let (w lo) (net_ipv4_loopback))
+    (let (1 r) (udp_bind_ipv4 lo port))
+    (return r)))
+
+(fn udp_local_port (params (read sock Socket)) (ret U32)
+  (body
+    (let (w p) (net_local_port sock))
+    (return p)))
+
+(fn udp_send_to (params (inout sock Socket) (w ipv4_be U32) (w port U32) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w bad_port) (gt32 port 65535))
+    (if bad_port (then (let (w r) (ErrUnit ErrInvalid)) (return r)) (else))
+    (let (w ok) (net_udp_send_to sock ipv4_be port data))
+    (if ok
+      (then (return OkUnit))
+      (else
+        (let (w r) (ErrUnit ErrIo))
+        (return r)))))
+
+(fn udp_recv_from (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32) (inout meta_out (DynBuf U32))) (ret ResU32)
+  (body
+    (let (w n) (net_udp_recv_from sock out max_bytes meta_out))
+    (let (w is_err) (eq32 n 4294967295))
+    (if is_err
+      (then (let (w r) (ErrU32 ErrIo)) (return r))
+      (else (let (w r) (OkU32 n)) (return r)))))
+
+(fn net_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
+  (body
+    (let (w ok) (net_set_recv_timeout sock timeout_ms))
+    (if ok
+      (then (return OkUnit))
+      (else
+        (let (w r) (ErrUnit ErrIo))
+        (return r)))))
+
+(fn udp_close (params (1 sock Socket)) (ret Unit)
+  (body
+    (net_close sock)))

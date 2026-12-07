@@ -1,0 +1,666 @@
+; std/dns.qtt - RFC 1035 DNS wire codec (with pointer compression) and UDP resolver.
+; Pure qtt-lang: zero extern, linear DnsMessage handles, loop-safe name decoding.
+
+(import "result.qtt")
+(import "str.qtt")
+(import "crypto.qtt")
+(import "net.qtt")
+
+(struct DnsHeader
+  (id U32)
+  (flags U32)
+  (qdcount U32)
+  (ancount U32)
+  (nscount U32)
+  (arcount U32))
+
+(struct DnsQuestion
+  (name_off U32)
+  (name_len U32)
+  (qtype U32)
+  (qclass U32))
+
+(struct DnsRecord
+  (name_off U32)
+  (name_len U32)
+  (rtype U32)
+  (rclass U32)
+  (ttl U32)
+  (rdata_off U32)
+  (rdata_len U32))
+
+(struct DnsMessage linear
+  (hdr DnsHeader)
+  (questions (DynBuf DnsQuestion))
+  (answers (DynBuf DnsRecord))
+  (pool (DynBuf U8)))
+
+(enum ResDnsMessage linear
+  (OkDnsMessage DnsMessage)
+  (ErrDnsMessage ErrCode))
+
+(fn dns_msg_free (params (1 m DnsMessage)) (ret Unit)
+  (body
+    (unpack m (_hdr qs ans pool))
+    (dbuf_free pool)
+    (dbuf_free ans)
+    (dbuf_free qs)))
+
+(fn res_dns_msg_free (params (1 r ResDnsMessage)) (ret Unit)
+  (body
+    (match r
+      ((OkDnsMessage m) (dns_msg_free m))
+      ((ErrDnsMessage _)))))
+
+; ---- Constants & Header Predicates -----------------------------------------
+
+(fn dns_type_a (params) (ret U32) (body (return 1)))
+(fn dns_type_ns (params) (ret U32) (body (return 2)))
+(fn dns_type_cname (params) (ret U32) (body (return 5)))
+(fn dns_type_txt (params) (ret U32) (body (return 16)))
+(fn dns_type_aaaa (params) (ret U32) (body (return 28)))
+(fn dns_class_in (params) (ret U32) (body (return 1)))
+
+(fn dns_hdr_is_response (params (w h DnsHeader)) (ret Bool)
+  (body
+    (let (w fl) (get h flags))
+    (let (w qr) (shr32 fl 15))
+    (let (w bit) (and32 qr 1))
+    (let (w r) (eq32 bit 1))
+    (return r)))
+
+(fn dns_hdr_rcode (params (w h DnsHeader)) (ret U32)
+  (body
+    (let (w fl) (get h flags))
+    (let (w rc) (and32 fl 15))
+    (return rc)))
+
+(fn dns_hdr_rd (params (w h DnsHeader)) (ret Bool)
+  (body
+    (let (w fl) (get h flags))
+    (let (w rd) (shr32 fl 8))
+    (let (w bit) (and32 rd 1))
+    (let (w r) (eq32 bit 1))
+    (return r)))
+
+(fn dns_hdr_ra (params (w h DnsHeader)) (ret Bool)
+  (body
+    (let (w fl) (get h flags))
+    (let (w ra) (shr32 fl 7))
+    (let (w bit) (and32 ra 1))
+    (let (w r) (eq32 bit 1))
+    (return r)))
+
+; ---- Binary Big-Endian Helpers ---------------------------------------------
+
+(fn dns_push_be16 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (let (w hi) (shr32 v 8))
+    (let (w bhi) (u32_to_u8 hi))
+    (let (w blo) (u32_to_u8 v))
+    (dbuf_push out bhi)
+    (dbuf_push out blo)))
+
+(fn dns_push_be32 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (let (w s0) (shr32 v 24)) (let (w b0) (u32_to_u8 s0)) (dbuf_push out b0)
+    (let (w s1) (shr32 v 16)) (let (w b1) (u32_to_u8 s1)) (dbuf_push out b1)
+    (let (w s2) (shr32 v 8))  (let (w b2) (u32_to_u8 s2)) (dbuf_push out b2)
+    (let (w b3) (u32_to_u8 v)) (dbuf_push out b3)))
+
+(fn dns_read_be16 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (let (w b0) (dbuf_get b off))
+    (let (w o1) (add32 off 1))
+    (let (w b1) (dbuf_get b o1))
+    (let (w u0) (u8_to_u32 b0))
+    (let (w u1) (u8_to_u32 b1))
+    (let (w hi) (shl32 u0 8))
+    (let (w r) (or32 hi u1))
+    (return r)))
+
+(fn dns_read_be32 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (let (w b0) (dbuf_get b off))
+    (let (w o1) (add32 off 1)) (let (w b1) (dbuf_get b o1))
+    (let (w o2) (add32 off 2)) (let (w b2) (dbuf_get b o2))
+    (let (w o3) (add32 off 3)) (let (w b3) (dbuf_get b o3))
+    (let (w u0) (u8_to_u32 b0)) (let (w s0) (shl32 u0 24))
+    (let (w u1) (u8_to_u32 b1)) (let (w s1) (shl32 u1 16))
+    (let (w u2) (u8_to_u32 b2)) (let (w s2) (shl32 u2 8))
+    (let (w u3) (u8_to_u32 b3))
+    (let (w h) (or32 s0 s1))
+    (let (w l) (or32 s2 u3))
+    (let (w r) (or32 h l))
+    (return r)))
+
+; ---- Domain Name Codec (RFC 1035 Section 4.1.4 Compression) ----------------
+
+(fn dns_encode_name_buf (params (read name (DynBuf U8)) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w n0) (dbuf_len name))
+    (let (w start_out) (dbuf_len out))
+    (let (w is_empty) (eq32 n0 0))
+    (if is_empty
+      (then (dbuf_push out 0) (return OkUnit))
+      (else))
+    (var eff_len U32 n0)
+    (let (w last_idx) (sub32 n0 1))
+    (let (w last_ch) (dbuf_get name last_idx))
+    (let (w has_dot) (eq8 last_ch '.'))
+    (if has_dot
+      (then
+        (let (w is1) (eq32 n0 1))
+        (if is1 (then (dbuf_push out 0) (return OkUnit)) (else))
+        (assign eff_len last_idx))
+      (else))
+    (var i U32 0)
+    (var lbl_start U32 0)
+    (while true
+      (let (w at_end) (eq32 i eff_len))
+      (var is_sep Bool at_end)
+      (if at_end
+        (then)
+        (else
+          (let (w ch) (dbuf_get name i))
+          (let (w eqd) (eq8 ch '.'))
+          (assign is_sep eqd)))
+      (if is_sep
+        (then
+          (let (w lbl_len) (sub32 i lbl_start))
+          (let (w z) (eq32 lbl_len 0))
+          (let (w big) (gt32 lbl_len 63))
+          (let (w bad) (orb z big))
+          (if bad
+            (then
+              (dbuf_trunc out start_out)
+              (let (w e) (ErrUnit ErrInvalid))
+              (return e))
+            (else))
+          (let (w cur_len) (dbuf_len out))
+          (let (w used) (sub32 cur_len start_out))
+          (let (w add1) (add32 used 1))
+          (let (w proj) (add32 add1 lbl_len))
+          (let (w tot_after) (add32 proj 1))
+          (let (w over) (gt32 tot_after 255))
+          (if over
+            (then
+              (dbuf_trunc out start_out)
+              (let (w e) (ErrUnit ErrInvalid))
+              (return e))
+            (else))
+          (let (w lb) (u32_to_u8 lbl_len))
+          (dbuf_push out lb)
+          (var j U32 lbl_start)
+          (while true
+            (let (w jdone) (ge32 j i))
+            (if jdone (then (break)) (else))
+            (let (w jb) (dbuf_get name j))
+            (dbuf_push out jb)
+            (let (w j2) (add32 j 1))
+            (assign j j2))
+          (if at_end
+            (then (break))
+            (else
+              (let (w nxt) (add32 i 1))
+              (assign lbl_start nxt)
+              (assign i nxt))))
+        (else
+          (let (w i2) (add32 i 1))
+          (assign i i2))))
+    (dbuf_push out 0)
+    (return OkUnit)))
+
+(fn dns_encode_name_str (params (w name Str) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (1 nb) (buf_from_str name))
+    (let (w r) (dns_encode_name_buf (read nb) (inout out)))
+    (dbuf_free nb)
+    (return r)))
+
+(fn dns_decode_name (params (read pkt (DynBuf U8)) (w off U32) (inout name_out (DynBuf U8))) (ret ResU32)
+  (body
+    (dbuf_clear name_out)
+    (let (w pkt_len) (dbuf_len pkt))
+    (var cur U32 off)
+    (var end_off U32 off)
+    (var jumped Bool false)
+    (var jumps U32 0)
+    (while true
+      (let (w out_b) (ge32 cur pkt_len))
+      (if out_b (then (let (w e) (ErrU32 ErrSyntax)) (return e)) (else))
+      (let (w b) (dbuf_get pkt cur))
+      (let (w lb) (u8_to_u32 b))
+      (let (w hi2) (and32 lb 192))
+      (let (w is_ptr) (eq32 hi2 192))
+      (if is_ptr
+        (then
+          (let (w cur1) (add32 cur 1))
+          (let (w no_nxt) (ge32 cur1 pkt_len))
+          (if no_nxt (then (let (w e) (ErrU32 ErrSyntax)) (return e)) (else))
+          (let (w too_many) (ge32 jumps 64))
+          (if too_many (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+          (let (w b2) (dbuf_get pkt cur1))
+          (let (w u2) (u8_to_u32 b2))
+          (let (w lo6) (and32 lb 63))
+          (let (w p_hi) (shl32 lo6 8))
+          (let (w ptr) (or32 p_hi u2))
+          (let (w bad_ptr) (ge32 ptr pkt_len))
+          (if bad_ptr (then (let (w e) (ErrU32 ErrSyntax)) (return e)) (else))
+          (let (w not_j) (notb jumped))
+          (if not_j
+            (then
+              (let (w cur2) (add32 cur 2))
+              (assign end_off cur2)
+              (assign jumped true))
+            (else))
+          (assign cur ptr)
+          (let (w j2) (add32 jumps 1))
+          (assign jumps j2))
+        (else
+          (let (w bad_kind) (ne32 hi2 0))
+          (if bad_kind (then (let (w e) (ErrU32 ErrSyntax)) (return e)) (else))
+          (let (w is_zero) (eq32 lb 0))
+          (if is_zero
+            (then
+              (let (w not_j) (notb jumped))
+              (if not_j
+                (then (let (w cur1) (add32 cur 1)) (assign end_off cur1))
+                (else))
+              (break))
+            (else
+              (let (w data_start) (add32 cur 1))
+              (let (w data_end) (add32 data_start lb))
+              (let (w oob) (gt32 data_end pkt_len))
+              (if oob (then (let (w e) (ErrU32 ErrSyntax)) (return e)) (else))
+              (let (w cur_n) (dbuf_len name_out))
+              (var dot_add U32 0)
+              (let (w has_prev) (gt32 cur_n 0))
+              (if has_prev (then (assign dot_add 1)) (else))
+              (let (w n1) (add32 cur_n dot_add))
+              (let (w n2) (add32 n1 lb))
+              (let (w name_over) (gt32 n2 255))
+              (if name_over (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+              (if has_prev (then (dbuf_push name_out '.')) (else))
+              (var j U32 data_start)
+              (while true
+                (let (w jdone) (ge32 j data_end))
+                (if jdone (then (break)) (else))
+                (let (w ch) (dbuf_get pkt j))
+                (dbuf_push name_out ch)
+                (let (w j2) (add32 j 1))
+                (assign j j2))
+              (assign cur data_end))))))
+    (let (w ok) (OkU32 end_off))
+    (return ok)))
+
+; ---- Builders & Parser -----------------------------------------------------
+
+(fn dns_build_query_type (params (w id U32) (w qtype U32) (w domain Str) (inout pkt_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (dbuf_clear pkt_out)
+    (dns_push_be16 (inout pkt_out) id)
+    (dns_push_be16 (inout pkt_out) 256)
+    (dns_push_be16 (inout pkt_out) 1)
+    (dns_push_be16 (inout pkt_out) 0)
+    (dns_push_be16 (inout pkt_out) 0)
+    (dns_push_be16 (inout pkt_out) 0)
+    (let (w er) (dns_encode_name_str domain (inout pkt_out)))
+    (let (w ok) (res_unit_is_ok er))
+    (let (w bad) (notb ok))
+    (if bad (then (dbuf_clear pkt_out) (return er)) (else))
+    (dns_push_be16 (inout pkt_out) qtype)
+    (dns_push_be16 (inout pkt_out) 1)
+    (return OkUnit)))
+
+(fn dns_build_query_a (params (w id U32) (w domain Str) (inout pkt_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w r) (dns_build_query_type id 1 domain (inout pkt_out)))
+    (return r)))
+
+(fn dns_build_response_a_inner (params (w id U32) (w domain Str) (w ipv4_be U32) (w ttl U32) (w compress Bool) (inout pkt_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (dbuf_clear pkt_out)
+    (dns_push_be16 (inout pkt_out) id)
+    (dns_push_be16 (inout pkt_out) 33152)
+    (dns_push_be16 (inout pkt_out) 1)
+    (dns_push_be16 (inout pkt_out) 1)
+    (dns_push_be16 (inout pkt_out) 0)
+    (dns_push_be16 (inout pkt_out) 0)
+    (let (w er1) (dns_encode_name_str domain (inout pkt_out)))
+    (let (w ok1) (res_unit_is_ok er1))
+    (let (w b1) (notb ok1))
+    (if b1 (then (dbuf_clear pkt_out) (return er1)) (else))
+    (dns_push_be16 (inout pkt_out) 1)
+    (dns_push_be16 (inout pkt_out) 1)
+    (if compress
+      (then (dns_push_be16 (inout pkt_out) 49164))
+      (else
+        (let (w er2) (dns_encode_name_str domain (inout pkt_out)))
+        (let (w ok2) (res_unit_is_ok er2))
+        (let (w b2) (notb ok2))
+        (if b2 (then (dbuf_clear pkt_out) (return er2)) (else))))
+    (dns_push_be16 (inout pkt_out) 1)
+    (dns_push_be16 (inout pkt_out) 1)
+    (dns_push_be32 (inout pkt_out) ttl)
+    (dns_push_be16 (inout pkt_out) 4)
+    (dns_push_be32 (inout pkt_out) ipv4_be)
+    (return OkUnit)))
+
+(fn dns_build_response_a (params (w id U32) (w domain Str) (w ipv4_be U32) (w ttl U32) (inout pkt_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w r) (dns_build_response_a_inner id domain ipv4_be ttl false (inout pkt_out)))
+    (return r)))
+
+(fn dns_build_response_a_compressed (params (w id U32) (w domain Str) (w ipv4_be U32) (w ttl U32) (inout pkt_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w r) (dns_build_response_a_inner id domain ipv4_be ttl true (inout pkt_out)))
+    (return r)))
+
+(fn dns_parse_message (params (read pkt (DynBuf U8))) (ret ResDnsMessage)
+  (body
+    (let (w n) (dbuf_len pkt))
+    (let (w small) (lt32 n 12))
+    (if small (then (let (1 e) (ErrDnsMessage ErrSyntax)) (return e)) (else))
+    (let (w id) (dns_read_be16 (read pkt) 0))
+    (let (w flags) (dns_read_be16 (read pkt) 2))
+    (let (w qd) (dns_read_be16 (read pkt) 4))
+    (let (w an) (dns_read_be16 (read pkt) 6))
+    (let (w ns) (dns_read_be16 (read pkt) 8))
+    (let (w ar) (dns_read_be16 (read pkt) 10))
+    (let (w hdr) (DnsHeader id flags qd an ns ar))
+    (let (1 qs) (dbuf_new DnsQuestion qd))
+    (let (1 ans) (dbuf_new DnsRecord an))
+    (let (1 pool) (dbuf_new U8 128))
+    (let (1 name_tmp) (dbuf_new U8 64))
+    (var cur U32 12)
+    (var has_err Bool false)
+    (var err_c ErrCode ErrSyntax)
+    (var qi U32 0)
+    (while true
+      (let (w done) (ge32 qi qd))
+      (if done (then (break)) (else))
+      (let (w nr) (dns_decode_name (read pkt) cur (inout name_tmp)))
+      (var next_c U32 0)
+      (var nok Bool false)
+      (match nr
+        ((ErrU32 e) (assign nok false) (assign err_c e))
+        ((OkU32 nx) (assign nok true) (assign next_c nx)))
+      (let (w bad_n) (notb nok))
+      (if bad_n (then (assign has_err true) (break)) (else))
+      (let (w endq) (add32 next_c 4))
+      (let (w oob) (gt32 endq n))
+      (if oob (then (assign err_c ErrSyntax) (assign has_err true) (break)) (else))
+      (let (w noff) (dbuf_len pool))
+      (let (w nlen) (dbuf_len name_tmp))
+      (buf_push_buf (inout pool) (read name_tmp))
+      (let (w qtype) (dns_read_be16 (read pkt) next_c))
+      (let (w qc_off) (add32 next_c 2))
+      (let (w qclass) (dns_read_be16 (read pkt) qc_off))
+      (let (w qrec) (DnsQuestion noff nlen qtype qclass))
+      (dbuf_push qs qrec)
+      (assign cur endq)
+      (let (w qi2) (add32 qi 1))
+      (assign qi qi2))
+    (var ai U32 0)
+    (while true
+      (if has_err (then (break)) (else))
+      (let (w done) (ge32 ai an))
+      (if done (then (break)) (else))
+      (let (w nr) (dns_decode_name (read pkt) cur (inout name_tmp)))
+      (var next_c U32 0)
+      (var nok Bool false)
+      (match nr
+        ((ErrU32 e) (assign nok false) (assign err_c e))
+        ((OkU32 nx) (assign nok true) (assign next_c nx)))
+      (let (w bad_n) (notb nok))
+      (if bad_n (then (assign has_err true) (break)) (else))
+      (let (w hdr_end) (add32 next_c 10))
+      (let (w oob1) (gt32 hdr_end n))
+      (if oob1 (then (assign err_c ErrSyntax) (assign has_err true) (break)) (else))
+      (let (w noff) (dbuf_len pool))
+      (let (w nlen) (dbuf_len name_tmp))
+      (buf_push_buf (inout pool) (read name_tmp))
+      (let (w rtype) (dns_read_be16 (read pkt) next_c))
+      (let (w rc_off) (add32 next_c 2))
+      (let (w rclass) (dns_read_be16 (read pkt) rc_off))
+      (let (w ttl_off) (add32 next_c 4))
+      (let (w ttl) (dns_read_be32 (read pkt) ttl_off))
+      (let (w rdl_off) (add32 next_c 8))
+      (let (w rdlen) (dns_read_be16 (read pkt) rdl_off))
+      (let (w rdata_end) (add32 hdr_end rdlen))
+      (let (w oob2) (gt32 rdata_end n))
+      (if oob2 (then (assign err_c ErrSyntax) (assign has_err true) (break)) (else))
+      (let (w is_atype) (eq32 rtype 1))
+      (let (w not_4) (ne32 rdlen 4))
+      (let (w a_bad_len) (andb is_atype not_4))
+      (if a_bad_len (then (assign err_c ErrInvalid) (assign has_err true) (break)) (else))
+      (let (w roff) (dbuf_len pool))
+      (let (w r_sp) (StrSpan hdr_end rdlen))
+      (buf_push_span (inout pool) (read pkt) r_sp)
+      (let (w arec) (DnsRecord noff nlen rtype rclass ttl roff rdlen))
+      (dbuf_push ans arec)
+      (assign cur rdata_end)
+      (let (w ai2) (add32 ai 1))
+      (assign ai ai2))
+    (dbuf_free name_tmp)
+    (if has_err
+      (then
+        (dbuf_free pool) (dbuf_free ans) (dbuf_free qs)
+        (let (1 r) (ErrDnsMessage err_c))
+        (return r))
+      (else
+        (let (1 msg) (DnsMessage hdr qs ans pool))
+        (let (1 ok) (OkDnsMessage msg))
+        (return ok)))))
+
+; ---- Message Accessors & Live UDP Resolver ---------------------------------
+
+(fn dns_msg_header (params (read m DnsMessage)) (ret DnsHeader)
+  (body
+    (let (w h) (get m hdr))
+    (return h)))
+
+(fn dns_msg_question_count (params (read m DnsMessage)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field m questions)))
+    (return n)))
+
+(fn dns_msg_answer_count (params (read m DnsMessage)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (return n)))
+
+(fn dns_msg_question_name_push (params (read m DnsMessage) (w idx U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field m questions)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return false)) (else))
+    (let (w q) (dbuf_get (field m questions) idx))
+    (let (w off) (get q name_off))
+    (let (w ln) (get q name_len))
+    (let (w sp) (StrSpan off ln))
+    (buf_push_span (inout out) (read (field m pool)) sp)
+    (return true)))
+
+(fn dns_msg_question_type (params (read m DnsMessage) (w idx U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field m questions)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w q) (dbuf_get (field m questions) idx))
+    (let (w qt) (get q qtype))
+    (let (w r) (SomeU32 qt))
+    (return r)))
+
+(fn dns_msg_answer_type (params (read m DnsMessage) (w idx U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w a) (dbuf_get (field m answers) idx))
+    (let (w rt) (get a rtype))
+    (let (w r) (SomeU32 rt))
+    (return r)))
+
+(fn dns_msg_answer_class (params (read m DnsMessage) (w idx U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w a) (dbuf_get (field m answers) idx))
+    (let (w rc) (get a rclass))
+    (let (w r) (SomeU32 rc))
+    (return r)))
+
+(fn dns_msg_answer_ttl (params (read m DnsMessage) (w idx U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w a) (dbuf_get (field m answers) idx))
+    (let (w ttl) (get a ttl))
+    (let (w r) (SomeU32 ttl))
+    (return r)))
+
+(fn dns_msg_answer_name_push (params (read m DnsMessage) (w idx U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return false)) (else))
+    (let (w a) (dbuf_get (field m answers) idx))
+    (let (w off) (get a name_off))
+    (let (w ln) (get a name_len))
+    (let (w sp) (StrSpan off ln))
+    (buf_push_span (inout out) (read (field m pool)) sp)
+    (return true)))
+
+(fn dns_msg_answer_rdata_push (params (read m DnsMessage) (w idx U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return false)) (else))
+    (let (w a) (dbuf_get (field m answers) idx))
+    (let (w off) (get a rdata_off))
+    (let (w ln) (get a rdata_len))
+    (let (w sp) (StrSpan off ln))
+    (buf_push_span (inout out) (read (field m pool)) sp)
+    (return true)))
+
+(fn dns_msg_answer_ipv4 (params (read m DnsMessage) (w idx U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w a) (dbuf_get (field m answers) idx))
+    (let (w rt) (get a rtype))
+    (let (w rc) (get a rclass))
+    (let (w rl) (get a rdata_len))
+    (let (w is_a) (eq32 rt 1))
+    (let (w is_in) (eq32 rc 1))
+    (let (w is_4) (eq32 rl 4))
+    (let (w ain) (andb is_a is_in))
+    (let (w ok) (andb ain is_4))
+    (if ok
+      (then
+        (let (w roff) (get a rdata_off))
+        (let (w ip) (dns_read_be32 (read (field m pool)) roff))
+        (let (w r) (SomeU32 ip))
+        (return r))
+      (else (return NoneU32)))))
+
+(fn dns_msg_first_a (params (read m DnsMessage)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field m answers)))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w oa) (dns_msg_answer_ipv4 (read m) i))
+      (let (w hit) (opt_u32_is_some oa))
+      (if hit (then (return oa)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return NoneU32)))
+
+(fn dns_query_udp_a (params (w server_ipv4_be U32) (w server_port U32) (w domain Str) (w timeout_ms U32)) (ret ResU32)
+  (body
+    (let (1 id_bytes) (dbuf_new U8 2))
+    (let (w rrand) (crypto_random_bytes (inout id_bytes) 2))
+    (let (w rok) (res_unit_is_ok rrand))
+    (let (w rbad) (notb rok))
+    (if rbad
+      (then
+        (dbuf_free id_bytes)
+        (let (w e) (ErrU32 ErrIo))
+        (return e))
+      (else))
+    (let (w tx_id) (dns_read_be16 (read id_bytes) 0))
+    (dbuf_free id_bytes)
+    (let (1 qpkt) (dbuf_new U8 64))
+    (let (w qr) (dns_build_query_a tx_id domain (inout qpkt)))
+    (let (w qok) (res_unit_is_ok qr))
+    (let (w qbad) (notb qok))
+    (if qbad
+      (then
+        (dbuf_free qpkt)
+        (let (w qerr) (res_unit_err qr))
+        (let (w e) (ErrU32 qerr))
+        (return e))
+      (else))
+    (let (w any_ip) (net_ipv4_any))
+    (let (1 sr) (udp_bind_ipv4 any_ip 0))
+    (match sr
+      ((ErrSocket ec)
+        (dbuf_free qpkt)
+        (let (w e) (ErrU32 ec))
+        (return e))
+      ((OkSocket sock)
+        (let (w _to) (net_set_timeout_ms (inout sock) timeout_ms))
+        (let (w sres) (udp_send_to (inout sock) server_ipv4_be server_port (read qpkt)))
+        (dbuf_free qpkt)
+        (let (w sok) (res_unit_is_ok sres))
+        (let (w sbad) (notb sok))
+        (if sbad
+          (then
+            (udp_close sock)
+            (let (w e) (ErrU32 ErrIo))
+            (return e))
+          (else))
+        (let (1 rpkt) (dbuf_new U8 512))
+        (let (1 meta) (dbuf_new U32 2))
+        (let (w rres) (udp_recv_from (inout sock) (inout rpkt) 4096 (inout meta)))
+        (udp_close sock)
+        (dbuf_free meta)
+        (let (w rv_ok) (res_u32_is_ok rres))
+        (let (w rv_bad) (notb rv_ok))
+        (if rv_bad
+          (then
+            (dbuf_free rpkt)
+            (let (w e) (ErrU32 ErrIo))
+            (return e))
+          (else))
+        (let (1 parsed) (dns_parse_message (read rpkt)))
+        (dbuf_free rpkt)
+        (match parsed
+          ((ErrDnsMessage ec)
+            (let (w e) (ErrU32 ec))
+            (return e))
+          ((OkDnsMessage msg)
+            (let (w h) (dns_msg_header (read msg)))
+            (let (w rid) (get h id))
+            (let (w id_eq) (eq32 rid tx_id))
+            (let (w is_r) (dns_hdr_is_response h))
+            (let (w rc) (dns_hdr_rcode h))
+            (let (w rc0) (eq32 rc 0))
+            (let (w h1) (andb id_eq is_r))
+            (let (w hok) (andb h1 rc0))
+            (let (w oa) (dns_msg_first_a (read msg)))
+            (dns_msg_free msg)
+            (let (w hbad) (notb hok))
+            (if hbad
+              (then (let (w e) (ErrU32 ErrInvalid)) (return e))
+              (else))
+            (match oa
+              ((SomeU32 ip) (let (w r) (OkU32 ip)) (return r))
+              (NoneU32 (let (w e) (ErrU32 ErrNotFound)) (return e)))))))))
