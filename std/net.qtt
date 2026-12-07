@@ -1,0 +1,188 @@
+; std/net.qtt - Pure qtt-lang TCP networking wrappers over linear Socket handles.
+; Zero extern to third-party libraries; uses minimal POSIX TCP primitives in runtime.
+
+(import "result.qtt")
+(import "str.qtt")
+
+(enum ResSocket linear
+  (OkSocket Socket)
+  (ErrSocket ErrCode))
+
+(fn res_socket_free (params (1 r ResSocket)) (ret Unit)
+  (body
+    (match r
+      ((OkSocket s) (net_close s))
+      ((ErrSocket _)))))
+
+; ---- IPv4 Address Helpers --------------------------------------------------
+
+(fn net_ipv4 (params (w a U32) (w b U32) (w c U32) (w d U32)) (ret U32)
+  (body
+    (let (w a8) (and32 a 255))
+    (let (w b8) (and32 b 255))
+    (let (w c8) (and32 c 255))
+    (let (w d8) (and32 d 255))
+    (let (w s0) (shl32 a8 24))
+    (let (w s1) (shl32 b8 16))
+    (let (w s2) (shl32 c8 8))
+    (let (w hi) (or32 s0 s1))
+    (let (w lo) (or32 s2 d8))
+    (let (w ip) (or32 hi lo))
+    (return ip)))
+
+(fn net_ipv4_loopback (params) (ret U32)
+  (body
+    (return 2130706433))) ; 127.0.0.1
+
+(fn net_ipv4_any (params) (ret U32)
+  (body
+    (return 0))) ; 0.0.0.0
+
+; ---- TCP Socket Lifecycle --------------------------------------------------
+
+(fn tcp_listen_ipv4 (params (w ipv4_be U32) (w port U32)) (ret ResSocket)
+  (body
+    (let (w bad_port) (gt32 port 65535))
+    (if bad_port
+      (then (let (1 r) (ErrSocket ErrInvalid)) (return r))
+      (else))
+    (let (1 s) (net_tcp_listen ipv4_be port))
+    (let (w ok) (net_is_valid s))
+    (if ok
+      (then (let (1 r) (OkSocket s)) (return r))
+      (else
+        (net_close s)
+        (let (1 r) (ErrSocket ErrIo))
+        (return r)))))
+
+(fn tcp_listen_loopback (params (w port U32)) (ret ResSocket)
+  (body
+    (let (w lo) (net_ipv4_loopback))
+    (let (1 r) (tcp_listen_ipv4 lo port))
+    (return r)))
+
+(fn tcp_connect_buf (params (read host (DynBuf U8)) (w port U32)) (ret ResSocket)
+  (body
+    (let (w hlen) (dbuf_len host))
+    (let (w empty_h) (eq32 hlen 0))
+    (let (w zport) (eq32 port 0))
+    (let (w big_port) (gt32 port 65535))
+    (let (w b1) (orb empty_h zport))
+    (let (w bad) (orb b1 big_port))
+    (if bad
+      (then (let (1 r) (ErrSocket ErrInvalid)) (return r))
+      (else))
+    (let (1 s) (net_tcp_connect host port))
+    (let (w ok) (net_is_valid s))
+    (if ok
+      (then (let (1 r) (OkSocket s)) (return r))
+      (else
+        (net_close s)
+        (let (1 r) (ErrSocket ErrIo))
+        (return r)))))
+
+(fn tcp_connect_str (params (w host Str) (w port U32)) (ret ResSocket)
+  (body
+    (let (1 hb) (buf_from_str host))
+    (let (1 r) (tcp_connect_buf (read hb) port))
+    (dbuf_free hb)
+    (return r)))
+
+(fn tcp_accept (params (inout listener Socket)) (ret ResSocket)
+  (body
+    (let (1 s) (net_tcp_accept listener))
+    (let (w ok) (net_is_valid s))
+    (if ok
+      (then (let (1 r) (OkSocket s)) (return r))
+      (else
+        (net_close s)
+        (let (1 r) (ErrSocket ErrIo))
+        (return r)))))
+
+(fn tcp_local_port (params (read sock Socket)) (ret U32)
+  (body
+    (let (w p) (net_local_port sock))
+    (return p)))
+
+(fn tcp_close (params (1 sock Socket)) (ret Unit)
+  (body
+    (net_close sock)))
+
+; ---- TCP I/O ---------------------------------------------------------------
+
+(fn tcp_send_buf (params (inout sock Socket) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w ok) (net_send_buf sock data))
+    (if ok
+      (then (return OkUnit))
+      (else
+        (let (w r) (ErrUnit ErrIo))
+        (return r)))))
+
+(fn tcp_send_str (params (inout sock Socket) (w s Str)) (ret ResUnit)
+  (body
+    (let (1 b) (buf_from_str s))
+    (let (w r) (tcp_send_buf (inout sock) (read b)))
+    (dbuf_free b)
+    (return r)))
+
+(fn tcp_recv_chunk (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32)) (ret ResU32)
+  (body
+    (let (w n) (net_recv_buf sock out max_bytes))
+    (let (w is_err) (eq32 n 4294967295))
+    (if is_err
+      (then (let (w r) (ErrU32 ErrIo)) (return r))
+      (else (let (w r) (OkU32 n)) (return r)))))
+
+(fn tcp_recv_exact (params (inout sock Socket) (inout out (DynBuf U8)) (w count U32)) (ret ResUnit)
+  (body
+    (var received U32 0)
+    (while true
+      (let (w done) (ge32 received count))
+      (if done (then (break)) (else))
+      (let (w rem) (sub32 count received))
+      (let (w rc) (tcp_recv_chunk (inout sock) (inout out) rem))
+      (match rc
+        ((ErrU32 e) (let (w r) (ErrUnit e)) (return r))
+        ((OkU32 n)
+          (let (w eof) (eq32 n 0))
+          (if eof
+            (then (let (w r) (ErrUnit ErrEof)) (return r))
+            (else
+              (let (w r2) (add32 received n))
+              (assign received r2))))))
+    (return OkUnit)))
+
+(fn tcp_recv_all (params (inout sock Socket) (inout out (DynBuf U8)) (w max_total U32)) (ret ResUnit)
+  (body
+    (var total U32 0)
+    (var hit_eof Bool false)
+    (while true
+      (let (w full) (ge32 total max_total))
+      (if full (then (break)) (else))
+      (let (w rem) (sub32 max_total total))
+      (var want U32 4096)
+      (let (w small) (lt32 rem 4096))
+      (if small (then (assign want rem)) (else))
+      (let (w rc) (tcp_recv_chunk (inout sock) (inout out) want))
+      (match rc
+        ((ErrU32 e) (let (w r) (ErrUnit e)) (return r))
+        ((OkU32 n)
+          (let (w eof) (eq32 n 0))
+          (if eof
+            (then (assign hit_eof true))
+            (else
+              (let (w t2) (add32 total n))
+              (assign total t2)))))
+      (if hit_eof (then (break)) (else)))
+    (if hit_eof (then (return OkUnit)) (else))
+    (let (1 probe) (dbuf_new U8 1))
+    (let (w pr) (tcp_recv_chunk (inout sock) (inout probe) 1))
+    (dbuf_free probe)
+    (match pr
+      ((ErrU32 e) (let (w r) (ErrUnit e)) (return r))
+      ((OkU32 pn)
+        (let (w eof) (eq32 pn 0))
+        (if eof
+          (then (return OkUnit))
+          (else (let (w r) (ErrUnit ErrOverflow)) (return r)))))))

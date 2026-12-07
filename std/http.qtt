@@ -1,0 +1,1222 @@
+; std/http.qtt - Pure qtt-lang HTTP/1.1 parser, builder, serializer, client and server helpers.
+; Built entirely in qtt-lang over std/str and std/net (linear Socket).
+
+(import "result.qtt")
+(import "str.qtt")
+(import "net.qtt")
+
+(struct HttpHeaderEntry
+  (name_off U32)
+  (name_len U32)
+  (val_off U32)
+  (val_len U32))
+
+(struct HttpHeaders linear
+  (entries (DynBuf HttpHeaderEntry))
+  (pool (DynBuf U8)))
+
+(struct HttpRequest linear
+  (method (DynBuf U8))
+  (target (DynBuf U8))
+  (version (DynBuf U8))
+  (headers HttpHeaders)
+  (body (DynBuf U8)))
+
+(struct HttpResponse linear
+  (version (DynBuf U8))
+  (status U32)
+  (reason (DynBuf U8))
+  (headers HttpHeaders)
+  (body (DynBuf U8)))
+
+(enum ResHttpReq linear
+  (OkHttpReq HttpRequest)
+  (ErrHttpReq ErrCode))
+
+(enum ResHttpResp linear
+  (OkHttpResp HttpResponse)
+  (ErrHttpResp ErrCode))
+
+; ---- Case-insensitive ASCII helpers ----------------------------------------
+
+(fn http_span_eq_ci_str (params (read b (DynBuf U8)) (w sp StrSpan) (w s Str)) (ret Bool)
+  (body
+    (let (w okv) (span_valid (read b) sp))
+    (let (w nok) (notb okv))
+    (if nok (then (return false)) (else))
+    (let (w slen) (get sp len))
+    (let (w tlen) (str_len s))
+    (let (w dlen) (ne32 slen tlen))
+    (if dlen (then (return false)) (else))
+    (let (w off) (get sp off))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i slen))
+      (if done (then (break)) (else))
+      (let (w idx) (add32 off i))
+      (let (w c1) (dbuf_get b idx))
+      (let (w c2) (str_get s i))
+      (let (w l1) (byte_to_lower c1))
+      (let (w l2) (byte_to_lower c2))
+      (let (w neq) (ne8 l1 l2))
+      (if neq (then (return false)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return true)))
+
+(fn http_span_contains_ci_str (params (read b (DynBuf U8)) (w sp StrSpan) (w needle Str)) (ret Bool)
+  (body
+    (let (w okv) (span_valid (read b) sp))
+    (let (w nok) (notb okv))
+    (if nok (then (return false)) (else))
+    (let (w hlen) (get sp len))
+    (let (w nlen) (str_len needle))
+    (let (w n0) (eq32 nlen 0))
+    (if n0 (then (return true)) (else))
+    (let (w too_short) (lt32 hlen nlen))
+    (if too_short (then (return false)) (else))
+    (let (w off) (get sp off))
+    (let (w limit) (sub32 hlen nlen))
+    (var i U32 0)
+    (while true
+      (let (w done) (gt32 i limit))
+      (if done (then (break)) (else))
+      (var matched Bool true)
+      (var j U32 0)
+      (while true
+        (let (w jdone) (ge32 j nlen))
+        (if jdone (then (break)) (else))
+        (let (w t1) (add32 off i))
+        (let (w idx) (add32 t1 j))
+        (let (w c1) (dbuf_get b idx))
+        (let (w c2) (str_get needle j))
+        (let (w l1) (byte_to_lower c1))
+        (let (w l2) (byte_to_lower c2))
+        (let (w neq) (ne8 l1 l2))
+        (if neq (then (assign matched false) (break)) (else))
+        (let (w j2) (add32 j 1))
+        (assign j j2))
+      (if matched (then (return true)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return false)))
+
+(fn http_trim_ows_span (params (read b (DynBuf U8)) (w sp StrSpan)) (ret StrSpan)
+  (body
+    (let (w off0) (get sp off))
+    (let (w len0) (get sp len))
+    (let (w end0) (add32 off0 len0))
+    (var st U32 off0)
+    (while true
+      (let (w done) (ge32 st end0))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get b st))
+      (let (w is_sp) (eq8 ch ' '))
+      (let (w is_tb) (eq8 ch '\t'))
+      (let (w ows) (orb is_sp is_tb))
+      (let (w stop) (notb ows))
+      (if stop (then (break)) (else))
+      (let (w st2) (add32 st 1))
+      (assign st st2))
+    (var ed U32 end0)
+    (while true
+      (let (w done) (le32 ed st))
+      (if done (then (break)) (else))
+      (let (w p1) (sub32 ed 1))
+      (let (w ch) (dbuf_get b p1))
+      (let (w is_sp) (eq8 ch ' '))
+      (let (w is_tb) (eq8 ch '\t'))
+      (let (w ows) (orb is_sp is_tb))
+      (let (w stop) (notb ows))
+      (if stop (then (break)) (else))
+      (assign ed p1))
+    (let (w rlen) (sub32 ed st))
+    (let (w r) (StrSpan st rlen))
+    (return r)))
+
+; ---- HttpHeaders -----------------------------------------------------------
+
+(fn http_headers_new (params) (ret HttpHeaders)
+  (body
+    (let (1 entries) (dbuf_new HttpHeaderEntry 8))
+    (let (1 pool) (dbuf_new U8 128))
+    (let (1 h) (HttpHeaders entries pool))
+    (return h)))
+
+(fn http_headers_free (params (1 h HttpHeaders)) (ret Unit)
+  (body
+    (unpack h (entries pool))
+    (dbuf_free entries)
+    (dbuf_free pool)))
+
+(fn http_headers_len (params (read h HttpHeaders)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field h entries)))
+    (return n)))
+
+(fn http_headers_add_span (params (inout h HttpHeaders) (read src (DynBuf U8)) (w nsp StrSpan) (w vsp StrSpan)) (ret Unit)
+  (body
+    (let (w noff) (dbuf_len (field h pool)))
+    (let (w nlen) (get nsp len))
+    (buf_push_span (inout (field h pool)) (read src) nsp)
+    (let (w voff) (dbuf_len (field h pool)))
+    (let (w vlen) (get vsp len))
+    (buf_push_span (inout (field h pool)) (read src) vsp)
+    (let (w e) (HttpHeaderEntry noff nlen voff vlen))
+    (dbuf_push (field h entries) e)))
+
+(fn http_headers_add_buf (params (inout h HttpHeaders) (read name (DynBuf U8)) (read val (DynBuf U8))) (ret Unit)
+  (body
+    (let (w nlen) (dbuf_len name))
+    (let (w vlen) (dbuf_len val))
+    (let (w noff) (dbuf_len (field h pool)))
+    (buf_push_buf (inout (field h pool)) (read name))
+    (let (w voff) (dbuf_len (field h pool)))
+    (buf_push_buf (inout (field h pool)) (read val))
+    (let (w e) (HttpHeaderEntry noff nlen voff vlen))
+    (dbuf_push (field h entries) e)))
+
+(fn http_headers_add_str (params (inout h HttpHeaders) (w name Str) (w val Str)) (ret Unit)
+  (body
+    (let (w nlen) (str_len name))
+    (let (w vlen) (str_len val))
+    (let (w noff) (dbuf_len (field h pool)))
+    (buf_push_str (inout (field h pool)) name)
+    (let (w voff) (dbuf_len (field h pool)))
+    (buf_push_str (inout (field h pool)) val)
+    (let (w e) (HttpHeaderEntry noff nlen voff vlen))
+    (dbuf_push (field h entries) e)))
+
+(fn http_headers_find_ci_idx (params (read h HttpHeaders) (w name Str)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field h entries)))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w e) (dbuf_get (field h entries) i))
+      (let (w noff) (get e name_off))
+      (let (w nlen) (get e name_len))
+      (let (w nsp) (StrSpan noff nlen))
+      (let (w eq) (http_span_eq_ci_str (read (field h pool)) nsp name))
+      (if eq (then (let (w res) (SomeU32 i)) (return res)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return NoneU32)))
+
+(fn http_headers_has_str (params (read h HttpHeaders) (w name Str)) (ret Bool)
+  (body
+    (let (w oi) (http_headers_find_ci_idx (read h) name))
+    (let (w b) (opt_u32_is_some oi))
+    (return b)))
+
+(fn http_headers_get_str (params (read h HttpHeaders) (w name Str) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w oi) (http_headers_find_ci_idx (read h) name))
+    (match oi
+      (NoneU32 (return false))
+      ((SomeU32 idx)
+        (let (w e) (dbuf_get (field h entries) idx))
+        (let (w voff) (get e val_off))
+        (let (w vlen) (get e val_len))
+        (let (w vsp) (StrSpan voff vlen))
+        (buf_push_span (inout out) (read (field h pool)) vsp)
+        (return true)))))
+
+(fn http_headers_get_at (params (read h HttpHeaders) (w idx U32) (inout name_out (DynBuf U8)) (inout val_out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field h entries)))
+    (let (w oob) (ge32 idx n))
+    (if oob (then (return false)) (else))
+    (let (w e) (dbuf_get (field h entries) idx))
+    (let (w noff) (get e name_off))
+    (let (w nlen) (get e name_len))
+    (let (w voff) (get e val_off))
+    (let (w vlen) (get e val_len))
+    (let (w nsp) (StrSpan noff nlen))
+    (let (w vsp) (StrSpan voff vlen))
+    (buf_push_span (inout name_out) (read (field h pool)) nsp)
+    (buf_push_span (inout val_out) (read (field h pool)) vsp)
+    (return true)))
+
+; ---- Request & Response Constructors / Destructors -----------------------
+
+(fn http_status_reason (params (w status U32)) (ret Str)
+  (body
+    (let (w s200) (eq32 status 200)) (if s200 (then (return "OK")) (else))
+    (let (w s201) (eq32 status 201)) (if s201 (then (return "Created")) (else))
+    (let (w s204) (eq32 status 204)) (if s204 (then (return "No Content")) (else))
+    (let (w s301) (eq32 status 301)) (if s301 (then (return "Moved Permanently")) (else))
+    (let (w s302) (eq32 status 302)) (if s302 (then (return "Found")) (else))
+    (let (w s304) (eq32 status 304)) (if s304 (then (return "Not Modified")) (else))
+    (let (w s400) (eq32 status 400)) (if s400 (then (return "Bad Request")) (else))
+    (let (w s401) (eq32 status 401)) (if s401 (then (return "Unauthorized")) (else))
+    (let (w s403) (eq32 status 403)) (if s403 (then (return "Forbidden")) (else))
+    (let (w s404) (eq32 status 404)) (if s404 (then (return "Not Found")) (else))
+    (let (w s405) (eq32 status 405)) (if s405 (then (return "Method Not Allowed")) (else))
+    (let (w s413) (eq32 status 413)) (if s413 (then (return "Payload Too Large")) (else))
+    (let (w s500) (eq32 status 500)) (if s500 (then (return "Internal Server Error")) (else))
+    (let (w s501) (eq32 status 501)) (if s501 (then (return "Not Implemented")) (else))
+    (let (w s503) (eq32 status 503)) (if s503 (then (return "Service Unavailable")) (else))
+    (return "Unknown")))
+
+(fn http_req_new (params (w method Str) (w target Str)) (ret HttpRequest)
+  (body
+    (let (1 m) (buf_from_str method))
+    (let (1 t) (buf_from_str target))
+    (let (1 v) (buf_from_str "HTTP/1.1"))
+    (let (1 h) (http_headers_new))
+    (let (1 b) (dbuf_new U8 0))
+    (let (1 r) (HttpRequest m t v h b))
+    (return r)))
+
+(fn http_req_free (params (1 req HttpRequest)) (ret Unit)
+  (body
+    (unpack req (m t v h b))
+    (dbuf_free m)
+    (dbuf_free t)
+    (dbuf_free v)
+    (http_headers_free h)
+    (dbuf_free b)))
+
+(fn res_http_req_free (params (1 r ResHttpReq)) (ret Unit)
+  (body
+    (match r
+      ((OkHttpReq req) (http_req_free req))
+      ((ErrHttpReq _)))))
+
+(fn http_req_add_header (params (inout req HttpRequest) (w name Str) (w val Str)) (ret Unit)
+  (body
+    (http_headers_add_str (inout (field req headers)) name val)))
+
+(fn http_req_set_body_buf (params (inout req HttpRequest) (read data (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear (field req body))
+    (buf_push_buf (inout (field req body)) (read data))))
+
+(fn http_req_set_body_str (params (inout req HttpRequest) (w data Str)) (ret Unit)
+  (body
+    (dbuf_clear (field req body))
+    (buf_push_str (inout (field req body)) data)))
+
+(fn http_resp_new (params (w status U32)) (ret HttpResponse)
+  (body
+    (let (1 v) (buf_from_str "HTTP/1.1"))
+    (let (w rstr) (http_status_reason status))
+    (let (1 reason) (buf_from_str rstr))
+    (let (1 h) (http_headers_new))
+    (let (1 b) (dbuf_new U8 0))
+    (let (1 r) (HttpResponse v status reason h b))
+    (return r)))
+
+(fn http_resp_free (params (1 resp HttpResponse)) (ret Unit)
+  (body
+    (unpack resp (v _ reason h b))
+    (dbuf_free v)
+    (dbuf_free reason)
+    (http_headers_free h)
+    (dbuf_free b)))
+
+(fn res_http_resp_free (params (1 r ResHttpResp)) (ret Unit)
+  (body
+    (match r
+      ((OkHttpResp resp) (http_resp_free resp))
+      ((ErrHttpResp _)))))
+
+(fn http_resp_add_header (params (inout resp HttpResponse) (w name Str) (w val Str)) (ret Unit)
+  (body
+    (http_headers_add_str (inout (field resp headers)) name val)))
+
+(fn http_resp_set_body_buf (params (inout resp HttpResponse) (read data (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear (field resp body))
+    (buf_push_buf (inout (field resp body)) (read data))))
+
+(fn http_resp_set_body_str (params (inout resp HttpResponse) (w data Str)) (ret Unit)
+  (body
+    (dbuf_clear (field resp body))
+    (buf_push_str (inout (field resp body)) data)))
+
+; ---- Serialization ---------------------------------------------------------
+
+(fn http_write_headers_block (params (read h HttpHeaders) (w body_len U32) (w emit_zero_cl Bool) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w nh) (http_headers_len (read h)))
+    (let (1 nb) (dbuf_new U8 32))
+    (let (1 vb) (dbuf_new U8 64))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i nh))
+      (if done (then (break)) (else))
+      (dbuf_clear nb)
+      (dbuf_clear vb)
+      (let (w got) (http_headers_get_at (read h) i (inout nb) (inout vb)))
+      (if got
+        (then
+          (buf_push_buf (inout out) (read nb))
+          (buf_push_str (inout out) ": ")
+          (buf_push_buf (inout out) (read vb))
+          (buf_push_str (inout out) "\r\n"))
+        (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (dbuf_free nb)
+    (dbuf_free vb)
+    (let (w has_cl) (http_headers_has_str (read h) "Content-Length"))
+    (let (w has_te) (http_headers_has_str (read h) "Transfer-Encoding"))
+    (let (w has_framing) (orb has_cl has_te))
+    (let (w no_framing) (notb has_framing))
+    (let (w nonzero_b) (gt32 body_len 0))
+    (let (w want_cl) (orb nonzero_b emit_zero_cl))
+    (let (w emit_cl) (andb no_framing want_cl))
+    (if emit_cl
+      (then
+        (buf_push_str (inout out) "Content-Length: ")
+        (buf_push_u32 (inout out) body_len)
+        (buf_push_str (inout out) "\r\n"))
+      (else))
+    (buf_push_str (inout out) "\r\n")))
+
+(fn http_write_request (params (read req HttpRequest) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_buf (inout out) (read (field req method)))
+    (dbuf_push out ' ')
+    (buf_push_buf (inout out) (read (field req target)))
+    (dbuf_push out ' ')
+    (buf_push_buf (inout out) (read (field req version)))
+    (buf_push_str (inout out) "\r\n")
+    (let (w blen) (dbuf_len (field req body)))
+    (http_write_headers_block (read (field req headers)) blen false (inout out))
+    (buf_push_buf (inout out) (read (field req body)))))
+
+(fn http_write_response (params (read resp HttpResponse) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_buf (inout out) (read (field resp version)))
+    (dbuf_push out ' ')
+    (let (w st) (get resp status))
+    (buf_push_u32 (inout out) st)
+    (dbuf_push out ' ')
+    (buf_push_buf (inout out) (read (field resp reason)))
+    (buf_push_str (inout out) "\r\n")
+    (let (w blen) (dbuf_len (field resp body)))
+    (http_write_headers_block (read (field resp headers)) blen true (inout out))
+    (buf_push_buf (inout out) (read (field resp body)))))
+
+; ---- HTTP/1.1 Parsing Primitives -------------------------------------------
+
+(fn http_find_crlf (params (read b (DynBuf U8)) (w start U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len b))
+    (let (w empty) (lt32 n 2))
+    (if empty (then (return NoneU32)) (else))
+    (let (w lim) (sub32 n 1))
+    (var i U32 start)
+    (while true
+      (let (w done) (ge32 i lim))
+      (if done (then (break)) (else))
+      (let (w c0) (dbuf_get b i))
+      (let (w is_cr) (eq8 c0 '\r'))
+      (if is_cr
+        (then
+          (let (w i1) (add32 i 1))
+          (let (w c1) (dbuf_get b i1))
+          (let (w is_lf) (eq8 c1 '\n'))
+          (if is_lf (then (let (w r) (SomeU32 i)) (return r)) (else)))
+        (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return NoneU32)))
+
+(fn http_find_header_end (params (read b (DynBuf U8))) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len b))
+    (let (w small) (lt32 n 4))
+    (if small (then (return NoneU32)) (else))
+    (let (w lim) (sub32 n 3))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i lim))
+      (if done (then (break)) (else))
+      (let (w c0) (dbuf_get b i))
+      (let (w eq0) (eq8 c0 '\r'))
+      (if eq0
+        (then
+          (let (w i1) (add32 i 1))
+          (let (w c1) (dbuf_get b i1))
+          (let (w eq1) (eq8 c1 '\n'))
+          (if eq1
+            (then
+              (let (w i2) (add32 i 2))
+              (let (w c2) (dbuf_get b i2))
+              (let (w eq2) (eq8 c2 '\r'))
+              (if eq2
+                (then
+                  (let (w i3) (add32 i 3))
+                  (let (w c3) (dbuf_get b i3))
+                  (let (w eq3) (eq8 c3 '\n'))
+                  (if eq3 (then (let (w r) (SomeU32 i)) (return r)) (else)))
+                (else)))
+            (else)))
+        (else))
+      (let (w inc) (add32 i 1))
+      (assign i inc))
+    (return NoneU32)))
+
+(fn http_find_byte_in_span (params (read b (DynBuf U8)) (w sp StrSpan) (w ch U8)) (ret OptU32)
+  (body
+    (let (w okv) (span_valid (read b) sp))
+    (let (w nok) (notb okv))
+    (if nok (then (return NoneU32)) (else))
+    (let (w off) (get sp off))
+    (let (w len) (get sp len))
+    (let (w end) (add32 off len))
+    (var i U32 off)
+    (while true
+      (let (w done) (ge32 i end))
+      (if done (then (break)) (else))
+      (let (w c) (dbuf_get b i))
+      (let (w eq) (eq8 c ch))
+      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (return NoneU32)))
+
+(fn http_version_valid (params (read v (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len v))
+    (let (w badlen) (ne32 n 8))
+    (if badlen (then (return false)) (else))
+    (let (w pfx) (buf_starts_with_str (read v) "HTTP/1."))
+    (let (w npfx) (notb pfx))
+    (if npfx (then (return false)) (else))
+    (let (w last) (dbuf_get v 7))
+    (let (w is0) (eq8 last '0'))
+    (let (w is1) (eq8 last '1'))
+    (let (w ok) (orb is0 is1))
+    (return ok)))
+
+(fn http_parse_headers_from (params (read raw (DynBuf U8)) (w start U32) (w hend U32) (inout hdrs HttpHeaders)) (ret ResUnit)
+  (body
+    (var pos U32 start)
+    (var count U32 0)
+    (while true
+      (let (w done) (ge32 pos hend))
+      (if done (then (break)) (else))
+      (let (w c_off_opt) (http_find_crlf (read raw) pos))
+      (var line_end U32 hend)
+      (match c_off_opt
+        (NoneU32 (assign line_end hend))
+        ((SomeU32 coff)
+          (let (w past) (gt32 coff hend))
+          (if past (then (assign line_end hend)) (else (assign line_end coff)))))
+      (let (w too_many) (ge32 count 128))
+      (if too_many (then (let (w r) (ErrUnit ErrOverflow)) (return r)) (else))
+      (let (w llen) (sub32 line_end pos))
+      (let (w line_sp) (StrSpan pos llen))
+      (let (w col_opt) (http_find_byte_in_span (read raw) line_sp ':'))
+      (match col_opt
+        (NoneU32 (let (w r) (ErrUnit ErrSyntax)) (return r))
+        ((SomeU32 col_pos)
+          (let (w nlen) (sub32 col_pos pos))
+          (let (w empty_name) (eq32 nlen 0))
+          (if empty_name (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+          (var k U32 pos)
+          (while true
+            (let (w kdone) (ge32 k col_pos))
+            (if kdone (then (break)) (else))
+            (let (w ch) (dbuf_get raw k))
+            (let (w is_sp) (eq8 ch ' '))
+            (let (w is_tb) (eq8 ch '\t'))
+            (let (w bad_ch) (orb is_sp is_tb))
+            (if bad_ch (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+            (let (w k2) (add32 k 1))
+            (assign k k2))
+          (let (w vstart) (add32 col_pos 1))
+          (let (w vraw_len) (sub32 line_end vstart))
+          (let (w vraw_sp) (StrSpan vstart vraw_len))
+          (let (w vsp) (http_trim_ows_span (read raw) vraw_sp))
+          (let (w nsp) (StrSpan pos nlen))
+          (http_headers_add_span (inout hdrs) (read raw) nsp vsp)
+          (let (w c2) (add32 count 1))
+          (assign count c2)
+          (let (w next_p) (add32 line_end 2))
+          (assign pos next_p))))
+    (return OkUnit)))
+
+(fn http_decode_chunked (params (read raw (DynBuf U8)) (w body_off U32) (inout body_out (DynBuf U8))) (ret ResU32)
+  (body
+    (let (w rlen) (dbuf_len raw))
+    (var pos U32 body_off)
+    (while true
+      (let (w crlf_opt) (http_find_crlf (read raw) pos))
+      (var line_end U32 0)
+      (match crlf_opt
+        (NoneU32 (let (w r) (ErrU32 ErrEof)) (return r))
+        ((SomeU32 le) (assign line_end le)))
+      (var semi_pos U32 line_end)
+      (let (w line_len) (sub32 line_end pos))
+      (let (w line_sp) (StrSpan pos line_len))
+      (let (w semi_opt) (http_find_byte_in_span (read raw) line_sp ';'))
+      (match semi_opt
+        (NoneU32)
+        ((SomeU32 sp) (assign semi_pos sp)))
+      (let (w raw_hex_len) (sub32 semi_pos pos))
+      (let (w hex_raw_sp) (StrSpan pos raw_hex_len))
+      (let (w hex_sp) (http_trim_ows_span (read raw) hex_raw_sp))
+      (let (w hlen) (get hex_sp len))
+      (let (w hempty) (eq32 hlen 0))
+      (if hempty (then (let (w r) (ErrU32 ErrSyntax)) (return r)) (else))
+      (let (w hoff) (get hex_sp off))
+      (var csize U32 0)
+      (var hi U32 0)
+      (while true
+        (let (w hdone) (ge32 hi hlen))
+        (if hdone (then (break)) (else))
+        (let (w idx) (add32 hoff hi))
+        (let (w ch) (dbuf_get raw idx))
+        (let (w hv_opt) (byte_hex_val ch))
+        (var d8 U8 0)
+        (match hv_opt
+          (NoneU8 (let (w r) (ErrU32 ErrSyntax)) (return r))
+          ((SomeU8 v8) (assign d8 v8)))
+        (let (w d32) (u8_to_u32 d8))
+        (let (w ov) (gt32 csize 268435455))
+        (if ov (then (let (w r) (ErrU32 ErrOverflow)) (return r)) (else))
+        (let (w mul16) (mul32 csize 16))
+        (let (w c2) (add32 mul16 d32))
+        (assign csize c2)
+        (let (w hi2) (add32 hi 1))
+        (assign hi hi2))
+      (let (w data_start) (add32 line_end 2))
+      (let (w is_last) (eq32 csize 0))
+      (if is_last
+        (then
+          (var tpos U32 data_start)
+          (while true
+            (let (w tcrlf_opt) (http_find_crlf (read raw) tpos))
+            (match tcrlf_opt
+              (NoneU32 (let (w r) (ErrU32 ErrEof)) (return r))
+              ((SomeU32 tle)
+                (let (w is_empty) (eq32 tle tpos))
+                (if is_empty
+                  (then
+                    (let (w end_all) (add32 tle 2))
+                    (let (w r) (OkU32 end_all))
+                    (return r))
+                  (else
+                    (let (w tp2) (add32 tle 2))
+                    (assign tpos tp2)))))))
+        (else))
+      (let (w past_raw) (gt32 data_start rlen))
+      (if past_raw (then (let (w r) (ErrU32 ErrEof)) (return r)) (else))
+      (let (w avail) (sub32 rlen data_start))
+      (let (w need_more) (lt32 avail csize))
+      (if need_more (then (let (w r) (ErrU32 ErrEof)) (return r)) (else))
+      (let (w data_end) (add32 data_start csize))
+      (let (w tail_avail) (sub32 rlen data_end))
+      (let (w need_crlf) (lt32 tail_avail 2))
+      (if need_crlf (then (let (w r) (ErrU32 ErrEof)) (return r)) (else))
+      (let (w cr) (dbuf_get raw data_end))
+      (let (w lf_idx) (add32 data_end 1))
+      (let (w lf) (dbuf_get raw lf_idx))
+      (let (w cr_ok) (eq8 cr '\r'))
+      (let (w lf_ok) (eq8 lf '\n'))
+      (let (w crlf_ok) (andb cr_ok lf_ok))
+      (let (w crlf_bad) (notb crlf_ok))
+      (if crlf_bad (then (let (w r) (ErrU32 ErrSyntax)) (return r)) (else))
+      (let (w dspan) (StrSpan data_start csize))
+      (buf_push_span (inout body_out) (read raw) dspan)
+      (let (w next_pos) (add32 data_end 2))
+      (assign pos next_pos))
+    (let (w r) (ErrU32 ErrSyntax))
+    (return r)))
+
+(fn http_parse_req_head_into (params (read raw (DynBuf U8)) (w hend U32) (inout req HttpRequest)) (ret ResUnit)
+  (body
+    (let (w line0_opt) (http_find_crlf (read raw) 0))
+    (var line0_end U32 hend)
+    (match line0_opt
+      (NoneU32 (assign line0_end hend))
+      ((SomeU32 l0)
+        (let (w past) (gt32 l0 hend))
+        (if past (then (assign line0_end hend)) (else (assign line0_end l0)))))
+    (let (w l0_sp) (StrSpan 0 line0_end))
+    (let (w sp1_opt) (http_find_byte_in_span (read raw) l0_sp ' '))
+    (var sp1 U32 0)
+    (match sp1_opt
+      (NoneU32 (let (w r) (ErrUnit ErrSyntax)) (return r))
+      ((SomeU32 p1) (assign sp1 p1)))
+    (let (w empty_m) (eq32 sp1 0))
+    (if empty_m (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+    (let (w t_start) (add32 sp1 1))
+    (let (w rest_len) (sub32 line0_end t_start))
+    (let (w rest_sp) (StrSpan t_start rest_len))
+    (let (w sp2_opt) (http_find_byte_in_span (read raw) rest_sp ' '))
+    (var sp2 U32 0)
+    (match sp2_opt
+      (NoneU32 (let (w r) (ErrUnit ErrSyntax)) (return r))
+      ((SomeU32 p2) (assign sp2 p2)))
+    (let (w tlen) (sub32 sp2 t_start))
+    (let (w empty_t) (eq32 tlen 0))
+    (if empty_t (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+    (let (w v_start) (add32 sp2 1))
+    (let (w vlen) (sub32 line0_end v_start))
+    (dbuf_clear (field req method))
+    (let (w msp) (StrSpan 0 sp1))
+    (buf_push_span (inout (field req method)) (read raw) msp)
+    (dbuf_clear (field req target))
+    (let (w tsp) (StrSpan t_start tlen))
+    (buf_push_span (inout (field req target)) (read raw) tsp)
+    (dbuf_clear (field req version))
+    (let (w vsp) (StrSpan v_start vlen))
+    (buf_push_span (inout (field req version)) (read raw) vsp)
+    (let (w vok) (http_version_valid (read (field req version))))
+    (let (w vbad) (notb vok))
+    (if vbad (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+    (let (w h_start) (add32 line0_end 2))
+    (let (w hr) (http_parse_headers_from (read raw) h_start hend (inout (field req headers))))
+    (return hr)))
+
+(fn http_parse_resp_head_into (params (read raw (DynBuf U8)) (w hend U32) (inout resp HttpResponse)) (ret ResUnit)
+  (body
+    (let (w line0_opt) (http_find_crlf (read raw) 0))
+    (var line0_end U32 hend)
+    (match line0_opt
+      (NoneU32 (assign line0_end hend))
+      ((SomeU32 l0)
+        (let (w past) (gt32 l0 hend))
+        (if past (then (assign line0_end hend)) (else (assign line0_end l0)))))
+    (let (w l0_sp) (StrSpan 0 line0_end))
+    (let (w sp1_opt) (http_find_byte_in_span (read raw) l0_sp ' '))
+    (var sp1 U32 0)
+    (match sp1_opt
+      (NoneU32 (let (w r) (ErrUnit ErrSyntax)) (return r))
+      ((SomeU32 p1) (assign sp1 p1)))
+    (dbuf_clear (field resp version))
+    (let (w vsp) (StrSpan 0 sp1))
+    (buf_push_span (inout (field resp version)) (read raw) vsp)
+    (let (w vok) (http_version_valid (read (field resp version))))
+    (let (w vbad) (notb vok))
+    (if vbad (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+    (let (w st_start) (add32 sp1 1))
+    (let (w rest_len) (sub32 line0_end st_start))
+    (let (w rest_sp) (StrSpan st_start rest_len))
+    (let (w sp2_opt) (http_find_byte_in_span (read raw) rest_sp ' '))
+    (var st_end U32 line0_end)
+    (var has_reason Bool false)
+    (match sp2_opt
+      (NoneU32)
+      ((SomeU32 p2) (assign st_end p2) (assign has_reason true)))
+    (let (w st_len) (sub32 st_end st_start))
+    (let (w not3) (ne32 st_len 3))
+    (if not3 (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+    (let (w st_sp) (StrSpan st_start st_len))
+    (let (w spr) (span_parse_u32 (read raw) st_sp))
+    (match spr
+      ((ErrU32 _) (let (w r) (ErrUnit ErrSyntax)) (return r))
+      ((OkU32 code)
+        (let (w lo_bad) (lt32 code 100))
+        (let (w hi_bad) (gt32 code 599))
+        (let (w st_bad) (orb lo_bad hi_bad))
+        (if st_bad (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+        (set! resp status code)))
+    (dbuf_clear (field resp reason))
+    (if has_reason
+      (then
+        (let (w rstart) (add32 st_end 1))
+        (let (w rlen) (sub32 line0_end rstart))
+        (let (w rsp) (StrSpan rstart rlen))
+        (buf_push_span (inout (field resp reason)) (read raw) rsp))
+      (else))
+    (let (w h_start) (add32 line0_end 2))
+    (let (w hr) (http_parse_headers_from (read raw) h_start hend (inout (field resp headers))))
+    (return hr)))
+
+(fn http_headers_is_chunked (params (read h HttpHeaders)) (ret Bool)
+  (body
+    (let (1 val) (dbuf_new U8 32))
+    (let (w has) (http_headers_get_str (read h) "Transfer-Encoding" (inout val)))
+    (var res Bool false)
+    (if has
+      (then
+        (let (w vlen) (dbuf_len val))
+        (let (w sp) (StrSpan 0 vlen))
+        (let (w c) (http_span_contains_ci_str (read val) sp "chunked"))
+        (assign res c))
+      (else))
+    (dbuf_free val)
+    (return res)))
+
+(fn http_headers_content_length (params (read h HttpHeaders)) (ret ResU32)
+  (body
+    (let (1 val) (dbuf_new U8 32))
+    (let (w has) (http_headers_get_str (read h) "Content-Length" (inout val)))
+    (let (w nhas) (notb has))
+    (if nhas (then (dbuf_free val) (let (w r) (ErrU32 ErrNotFound)) (return r)) (else))
+    (let (w r) (buf_parse_u32 (read val)))
+    (dbuf_free val)
+    (match r
+      ((OkU32 n) (let (w okr) (OkU32 n)) (return okr))
+      ((ErrU32 _) (let (w er) (ErrU32 ErrSyntax)) (return er)))))
+
+(fn http_parse_request_buf (params (read raw (DynBuf U8))) (ret ResHttpReq)
+  (body
+    (let (w hend_opt) (http_find_header_end (read raw)))
+    (var hend U32 0)
+    (match hend_opt
+      (NoneU32 (let (1 r) (ErrHttpReq ErrSyntax)) (return r))
+      ((SomeU32 he) (assign hend he)))
+    (let (1 req) (http_req_new "GET" "/"))
+    (let (w hr) (http_parse_req_head_into (read raw) hend (inout req)))
+    (let (w hok) (res_unit_is_ok hr))
+    (let (w hbad) (notb hok))
+    (if hbad
+      (then
+        (let (w e) (res_unit_err hr))
+        (http_req_free req)
+        (let (1 r) (ErrHttpReq e))
+        (return r))
+      (else))
+    (let (w body_off) (add32 hend 4))
+    (let (w rlen) (dbuf_len raw))
+    (let (w chunked) (http_headers_is_chunked (read (field req headers))))
+    (if chunked
+      (then
+        (let (w dr) (http_decode_chunked (read raw) body_off (inout (field req body))))
+        (match dr
+          ((OkU32 _) (let (1 r) (OkHttpReq req)) (return r))
+          ((ErrU32 e) (http_req_free req) (let (1 r) (ErrHttpReq e)) (return r))))
+      (else))
+    (let (w clr) (http_headers_content_length (read (field req headers))))
+    (match clr
+      ((ErrU32 ce)
+        (let (w no_cl) (err_code_eq ce ErrNotFound))
+        (if no_cl
+          (then (let (1 r) (OkHttpReq req)) (return r))
+          (else (http_req_free req) (let (1 r) (ErrHttpReq ce)) (return r))))
+      ((OkU32 cl)
+        (let (w avail) (sub32 rlen body_off))
+        (let (w short) (lt32 avail cl))
+        (if short
+          (then (http_req_free req) (let (1 r) (ErrHttpReq ErrEof)) (return r))
+          (else
+            (let (w bsp) (StrSpan body_off cl))
+            (buf_push_span (inout (field req body)) (read raw) bsp)
+            (let (1 r) (OkHttpReq req))
+            (return r)))))))
+
+(fn http_parse_response_buf (params (read raw (DynBuf U8))) (ret ResHttpResp)
+  (body
+    (let (w hend_opt) (http_find_header_end (read raw)))
+    (var hend U32 0)
+    (match hend_opt
+      (NoneU32 (let (1 r) (ErrHttpResp ErrSyntax)) (return r))
+      ((SomeU32 he) (assign hend he)))
+    (let (1 resp) (http_resp_new 200))
+    (let (w hr) (http_parse_resp_head_into (read raw) hend (inout resp)))
+    (let (w hok) (res_unit_is_ok hr))
+    (let (w hbad) (notb hok))
+    (if hbad
+      (then
+        (let (w e) (res_unit_err hr))
+        (http_resp_free resp)
+        (let (1 r) (ErrHttpResp e))
+        (return r))
+      (else))
+    (let (w body_off) (add32 hend 4))
+    (let (w rlen) (dbuf_len raw))
+    (let (w chunked) (http_headers_is_chunked (read (field resp headers))))
+    (if chunked
+      (then
+        (let (w dr) (http_decode_chunked (read raw) body_off (inout (field resp body))))
+        (match dr
+          ((OkU32 _) (let (1 r) (OkHttpResp resp)) (return r))
+          ((ErrU32 e) (http_resp_free resp) (let (1 r) (ErrHttpResp e)) (return r))))
+      (else))
+    (let (w clr) (http_headers_content_length (read (field resp headers))))
+    (match clr
+      ((ErrU32 ce)
+        (let (w no_cl) (err_code_eq ce ErrNotFound))
+        (if no_cl
+          (then
+            (let (w avail) (sub32 rlen body_off))
+            (let (w bsp) (StrSpan body_off avail))
+            (buf_push_span (inout (field resp body)) (read raw) bsp)
+            (let (1 r) (OkHttpResp resp))
+            (return r))
+          (else (http_resp_free resp) (let (1 r) (ErrHttpResp ce)) (return r))))
+      ((OkU32 cl)
+        (let (w avail) (sub32 rlen body_off))
+        (let (w short) (lt32 avail cl))
+        (if short
+          (then (http_resp_free resp) (let (1 r) (ErrHttpResp ErrEof)) (return r))
+          (else
+            (let (w bsp) (StrSpan body_off cl))
+            (buf_push_span (inout (field resp body)) (read raw) bsp)
+            (let (1 r) (OkHttpResp resp))
+            (return r)))))))
+
+; ---- HTTP/1.1 Socket Client & Server Helpers -------------------------------
+
+(fn http_recv_until_header_end (params (inout sock Socket) (inout raw (DynBuf U8)) (w max_bytes U32)) (ret ResU32)
+  (body
+    (while true
+      (let (w hend_opt) (http_find_header_end (read raw)))
+      (match hend_opt
+        (NoneU32)
+        ((SomeU32 he) (let (w r) (OkU32 he)) (return r)))
+      (let (w rlen) (dbuf_len raw))
+      (let (w full) (ge32 rlen max_bytes))
+      (if full (then (let (w r) (ErrU32 ErrOverflow)) (return r)) (else))
+      (let (w rem) (sub32 max_bytes rlen))
+      (var want U32 4096)
+      (let (w small) (lt32 rem 4096))
+      (if small (then (assign want rem)) (else))
+      (let (w rc) (tcp_recv_chunk (inout sock) (inout raw) want))
+      (match rc
+        ((ErrU32 e) (let (w r) (ErrU32 e)) (return r))
+        ((OkU32 n)
+          (let (w eof) (eq32 n 0))
+          (if eof (then (let (w r) (ErrU32 ErrEof)) (return r)) (else)))))
+    (let (w r) (ErrU32 ErrEof))
+    (return r)))
+
+(fn http_send_request (params (inout sock Socket) (read req HttpRequest)) (ret ResUnit)
+  (body
+    (let (1 wire) (dbuf_new U8 256))
+    (http_write_request (read req) (inout wire))
+    (let (w r) (tcp_send_buf (inout sock) (read wire)))
+    (dbuf_free wire)
+    (return r)))
+
+(fn http_send_response (params (inout sock Socket) (read resp HttpResponse)) (ret ResUnit)
+  (body
+    (let (1 wire) (dbuf_new U8 256))
+    (http_write_response (read resp) (inout wire))
+    (let (w r) (tcp_send_buf (inout sock) (read wire)))
+    (dbuf_free wire)
+    (return r)))
+
+(fn http_read_request (params (inout sock Socket) (w max_bytes U32)) (ret ResHttpReq)
+  (body
+    (let (1 raw) (dbuf_new U8 512))
+    (let (w hr) (http_recv_until_header_end (inout sock) (inout raw) max_bytes))
+    (var hend U32 0)
+    (var herr ErrCode ErrNone)
+    (match hr
+      ((ErrU32 e) (assign herr e))
+      ((OkU32 he) (assign hend he)))
+    (let (w herr_ok) (err_code_eq herr ErrNone))
+    (let (w has_herr) (notb herr_ok))
+    (if has_herr
+      (then (dbuf_free raw) (let (1 r) (ErrHttpReq herr)) (return r))
+      (else))
+    (let (1 req) (http_req_new "GET" "/"))
+    (let (w ph) (http_parse_req_head_into (read raw) hend (inout req)))
+    (let (w ph_ok) (res_unit_is_ok ph))
+    (let (w ph_bad) (notb ph_ok))
+    (if ph_bad
+      (then
+        (let (w e) (res_unit_err ph))
+        (http_req_free req)
+        (dbuf_free raw)
+        (let (1 r) (ErrHttpReq e))
+        (return r))
+      (else))
+    (let (w body_off) (add32 hend 4))
+    (let (w chunked) (http_headers_is_chunked (read (field req headers))))
+    (if chunked
+      (then
+        (var loop_err ErrCode ErrNone)
+        (let (1 ctmp) (dbuf_new U8 256))
+        (while true
+          (dbuf_clear ctmp)
+          (let (w dr) (http_decode_chunked (read raw) body_off (inout ctmp)))
+          (var done_c Bool false)
+          (var need_more Bool false)
+          (match dr
+            ((OkU32 _) (assign done_c true))
+            ((ErrU32 de)
+              (let (w is_eof) (err_code_eq de ErrEof))
+              (if is_eof (then (assign need_more true)) (else (assign loop_err de)))))
+          (if done_c
+            (then
+              (buf_push_buf (inout (field req body)) (read ctmp))
+              (break))
+            (else))
+          (let (w nm_bad) (notb need_more))
+          (if nm_bad (then (break)) (else))
+          (let (w rlen) (dbuf_len raw))
+          (let (w full) (ge32 rlen max_bytes))
+          (if full (then (assign loop_err ErrOverflow) (break)) (else))
+          (let (w rem) (sub32 max_bytes rlen))
+          (var want U32 4096)
+          (let (w small) (lt32 rem 4096))
+          (if small (then (assign want rem)) (else))
+          (let (w rc) (tcp_recv_chunk (inout sock) (inout raw) want))
+          (match rc
+            ((ErrU32 re) (assign loop_err re))
+            ((OkU32 rn)
+              (let (w eof) (eq32 rn 0))
+              (if eof (then (assign loop_err ErrEof)) (else))))
+          (let (w le_ok) (err_code_eq loop_err ErrNone))
+          (let (w le_bad) (notb le_ok))
+          (if le_bad (then (break)) (else)))
+        (dbuf_free ctmp)
+        (dbuf_free raw)
+        (let (w hle_ok) (err_code_eq loop_err ErrNone))
+        (let (w has_le) (notb hle_ok))
+        (if has_le
+          (then (http_req_free req) (let (1 r) (ErrHttpReq loop_err)) (return r))
+          (else (let (1 r) (OkHttpReq req)) (return r))))
+      (else))
+    (let (w clr) (http_headers_content_length (read (field req headers))))
+    (var cl U32 0)
+    (var has_cl Bool false)
+    (var cl_err ErrCode ErrNone)
+    (match clr
+      ((OkU32 v) (assign cl v) (assign has_cl true))
+      ((ErrU32 ce)
+        (let (w nf) (err_code_eq ce ErrNotFound))
+        (if nf (then) (else (assign cl_err ce)))))
+    (let (w hcl_ok) (err_code_eq cl_err ErrNone))
+    (let (w has_cle) (notb hcl_ok))
+    (if has_cle
+      (then (http_req_free req) (dbuf_free raw) (let (1 r) (ErrHttpReq cl_err)) (return r))
+      (else))
+    (let (w no_cl) (notb has_cl))
+    (if no_cl
+      (then (dbuf_free raw) (let (1 r) (OkHttpReq req)) (return r))
+      (else))
+    (let (w big1) (gt32 cl max_bytes))
+    (if big1
+      (then (http_req_free req) (dbuf_free raw) (let (1 r) (ErrHttpReq ErrOverflow)) (return r))
+      (else))
+    (let (w max_bo) (sub32 max_bytes cl))
+    (let (w big2) (gt32 body_off max_bo))
+    (if big2
+      (then (http_req_free req) (dbuf_free raw) (let (1 r) (ErrHttpReq ErrOverflow)) (return r))
+      (else))
+    (let (w rlen) (dbuf_len raw))
+    (let (w avail) (sub32 rlen body_off))
+    (let (w need_more) (lt32 avail cl))
+    (if need_more
+      (then
+        (let (w missing) (sub32 cl avail))
+        (let (w exr) (tcp_recv_exact (inout sock) (inout raw) missing))
+        (let (w ex_ok) (res_unit_is_ok exr))
+        (let (w ex_bad) (notb ex_ok))
+        (if ex_bad
+          (then
+            (let (w ee) (res_unit_err exr))
+            (http_req_free req)
+            (dbuf_free raw)
+            (let (1 r) (ErrHttpReq ee))
+            (return r))
+          (else)))
+      (else))
+    (let (w bsp) (StrSpan body_off cl))
+    (buf_push_span (inout (field req body)) (read raw) bsp)
+    (dbuf_free raw)
+    (let (1 r) (OkHttpReq req))
+    (return r)))
+
+(fn http_read_response (params (inout sock Socket) (w max_bytes U32)) (ret ResHttpResp)
+  (body
+    (let (1 raw) (dbuf_new U8 512))
+    (let (w hr) (http_recv_until_header_end (inout sock) (inout raw) max_bytes))
+    (var hend U32 0)
+    (var herr ErrCode ErrNone)
+    (match hr
+      ((ErrU32 e) (assign herr e))
+      ((OkU32 he) (assign hend he)))
+    (let (w herr_ok) (err_code_eq herr ErrNone))
+    (let (w has_herr) (notb herr_ok))
+    (if has_herr
+      (then (dbuf_free raw) (let (1 r) (ErrHttpResp herr)) (return r))
+      (else))
+    (let (1 resp) (http_resp_new 200))
+    (let (w ph) (http_parse_resp_head_into (read raw) hend (inout resp)))
+    (let (w ph_ok) (res_unit_is_ok ph))
+    (let (w ph_bad) (notb ph_ok))
+    (if ph_bad
+      (then
+        (let (w e) (res_unit_err ph))
+        (http_resp_free resp)
+        (dbuf_free raw)
+        (let (1 r) (ErrHttpResp e))
+        (return r))
+      (else))
+    (let (w body_off) (add32 hend 4))
+    (let (w chunked) (http_headers_is_chunked (read (field resp headers))))
+    (if chunked
+      (then
+        (var loop_err ErrCode ErrNone)
+        (let (1 ctmp) (dbuf_new U8 256))
+        (while true
+          (dbuf_clear ctmp)
+          (let (w dr) (http_decode_chunked (read raw) body_off (inout ctmp)))
+          (var done_c Bool false)
+          (var need_more Bool false)
+          (match dr
+            ((OkU32 _) (assign done_c true))
+            ((ErrU32 de)
+              (let (w is_eof) (err_code_eq de ErrEof))
+              (if is_eof (then (assign need_more true)) (else (assign loop_err de)))))
+          (if done_c
+            (then
+              (buf_push_buf (inout (field resp body)) (read ctmp))
+              (break))
+            (else))
+          (let (w nm_bad) (notb need_more))
+          (if nm_bad (then (break)) (else))
+          (let (w rlen) (dbuf_len raw))
+          (let (w full) (ge32 rlen max_bytes))
+          (if full (then (assign loop_err ErrOverflow) (break)) (else))
+          (let (w rem) (sub32 max_bytes rlen))
+          (var want U32 4096)
+          (let (w small) (lt32 rem 4096))
+          (if small (then (assign want rem)) (else))
+          (let (w rc) (tcp_recv_chunk (inout sock) (inout raw) want))
+          (match rc
+            ((ErrU32 re) (assign loop_err re))
+            ((OkU32 rn)
+              (let (w eof) (eq32 rn 0))
+              (if eof (then (assign loop_err ErrEof)) (else))))
+          (let (w le_ok) (err_code_eq loop_err ErrNone))
+          (let (w le_bad) (notb le_ok))
+          (if le_bad (then (break)) (else)))
+        (dbuf_free ctmp)
+        (dbuf_free raw)
+        (let (w hle_ok) (err_code_eq loop_err ErrNone))
+        (let (w has_le) (notb hle_ok))
+        (if has_le
+          (then (http_resp_free resp) (let (1 r) (ErrHttpResp loop_err)) (return r))
+          (else (let (1 r) (OkHttpResp resp)) (return r))))
+      (else))
+    (let (w clr) (http_headers_content_length (read (field resp headers))))
+    (var cl U32 0)
+    (var has_cl Bool false)
+    (var cl_err ErrCode ErrNone)
+    (match clr
+      ((OkU32 v) (assign cl v) (assign has_cl true))
+      ((ErrU32 ce)
+        (let (w nf) (err_code_eq ce ErrNotFound))
+        (if nf (then) (else (assign cl_err ce)))))
+    (let (w hcl_ok) (err_code_eq cl_err ErrNone))
+    (let (w has_cle) (notb hcl_ok))
+    (if has_cle
+      (then (http_resp_free resp) (dbuf_free raw) (let (1 r) (ErrHttpResp cl_err)) (return r))
+      (else))
+    (if has_cl
+      (then
+        (let (w big1) (gt32 cl max_bytes))
+        (if big1
+          (then (http_resp_free resp) (dbuf_free raw) (let (1 r) (ErrHttpResp ErrOverflow)) (return r))
+          (else))
+        (let (w max_bo) (sub32 max_bytes cl))
+        (let (w big2) (gt32 body_off max_bo))
+        (if big2
+          (then (http_resp_free resp) (dbuf_free raw) (let (1 r) (ErrHttpResp ErrOverflow)) (return r))
+          (else))
+        (let (w rlen) (dbuf_len raw))
+        (let (w avail) (sub32 rlen body_off))
+        (let (w need_more) (lt32 avail cl))
+        (if need_more
+          (then
+            (let (w missing) (sub32 cl avail))
+            (let (w exr) (tcp_recv_exact (inout sock) (inout raw) missing))
+            (let (w ex_ok) (res_unit_is_ok exr))
+            (let (w ex_bad) (notb ex_ok))
+            (if ex_bad
+              (then
+                (let (w ee) (res_unit_err exr))
+                (http_resp_free resp)
+                (dbuf_free raw)
+                (let (1 r) (ErrHttpResp ee))
+                (return r))
+              (else)))
+          (else))
+        (let (w bsp) (StrSpan body_off cl))
+        (buf_push_span (inout (field resp body)) (read raw) bsp)
+        (dbuf_free raw)
+        (let (1 r) (OkHttpResp resp))
+        (return r))
+      (else
+        ; Close-delimited HTTP response: read until EOF
+        (var rem_max U32 0)
+        (let (w rlen0) (dbuf_len raw))
+        (let (w under) (lt32 rlen0 max_bytes))
+        (if under
+          (then
+            (let (w rm) (sub32 max_bytes rlen0))
+            (assign rem_max rm))
+          (else))
+        (let (w rr) (tcp_recv_all (inout sock) (inout raw) rem_max))
+        (let (w rr_ok) (res_unit_is_ok rr))
+        (let (w rr_bad) (notb rr_ok))
+        (if rr_bad
+          (then
+            (let (w ee) (res_unit_err rr))
+            (http_resp_free resp)
+            (dbuf_free raw)
+            (let (1 r) (ErrHttpResp ee))
+            (return r))
+          (else))
+        (let (w rlen) (dbuf_len raw))
+        (let (w avail) (sub32 rlen body_off))
+        (let (w bsp) (StrSpan body_off avail))
+        (buf_push_span (inout (field resp body)) (read raw) bsp)
+        (dbuf_free raw)
+        (let (1 r) (OkHttpResp resp))
+        (return r)))))
+
+(fn http_get_str (params (w host Str) (w port U32) (w target Str)) (ret ResHttpResp)
+  (body
+    (let (1 sr) (tcp_connect_str host port))
+    (match sr
+      ((ErrSocket e) (let (1 r) (ErrHttpResp e)) (return r))
+      ((OkSocket sock)
+        (let (1 req) (http_req_new "GET" target))
+        (http_req_add_header (inout req) "Host" host)
+        (http_req_add_header (inout req) "Connection" "close")
+        (let (w sres) (http_send_request (inout sock) (read req)))
+        (http_req_free req)
+        (let (w sok) (res_unit_is_ok sres))
+        (let (w sbad) (notb sok))
+        (if sbad
+          (then
+            (let (w e) (res_unit_err sres))
+            (tcp_close sock)
+            (let (1 r) (ErrHttpResp e))
+            (return r))
+          (else))
+        (let (1 resp) (http_read_response (inout sock) 1048576))
+        (tcp_close sock)
+        (return resp)))))
+
+(fn http_post_json_str (params (w host Str) (w port U32) (w target Str) (read json_body (DynBuf U8))) (ret ResHttpResp)
+  (body
+    (let (1 sr) (tcp_connect_str host port))
+    (match sr
+      ((ErrSocket e) (let (1 r) (ErrHttpResp e)) (return r))
+      ((OkSocket sock)
+        (let (1 req) (http_req_new "POST" target))
+        (http_req_add_header (inout req) "Host" host)
+        (http_req_add_header (inout req) "Content-Type" "application/json")
+        (http_req_add_header (inout req) "Connection" "close")
+        (http_req_set_body_buf (inout req) (read json_body))
+        (let (w sres) (http_send_request (inout sock) (read req)))
+        (http_req_free req)
+        (let (w sok) (res_unit_is_ok sres))
+        (let (w sbad) (notb sok))
+        (if sbad
+          (then
+            (let (w e) (res_unit_err sres))
+            (tcp_close sock)
+            (let (1 r) (ErrHttpResp e))
+            (return r))
+          (else))
+        (let (1 resp) (http_read_response (inout sock) 1048576))
+        (tcp_close sock)
+        (return resp)))))
