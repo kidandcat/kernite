@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=47
+TOTAL=48
 
 check_no_runtime() {
     local cfile="$1"
@@ -4396,10 +4396,72 @@ if [ "$b_rc" -ne 1 ] || ! echo "$berr" | grep -Fq "error" || ! cmp -s "$FG/broke
     echo "FAIL: qttc fmt must reject a file that does not parse and leave it untouched (rc=$b_rc)" >&2
     exit 1
 fi
-if ! "$QTTC" fmt --check "$ROOT"/selfhost/*.qtt "$ROOT"/std/*.qtt "$ROOT"/examples/*.qtt; then
+if ! "$QTTC" fmt --check "$ROOT"/selfhost/*.qtt "$ROOT"/std/*.qtt "$ROOT"/examples/*.qtt "$ROOT"/tests/unit/*.qtt; then
     echo "FAIL: repository sources are not canonically formatted (run qttc fmt -w)" >&2
     exit 1
 fi
 echo "  [47/$TOTAL] ok: fmt (canonical layout, strings/chars/comments kept, idempotent, --check/-w, parse errors rejected, repo is canonical)"
+
+# 48. qttc_test: `qttc test` turns top-level (fn test_x (params) (ret Bool))
+#     into a runner with a generated main; failures give exit 1, traps stop the
+#     run after the test name; bad files are rejected with a diagnostic.
+TT="$OUT_DIR/qttc_test_src"
+mkdir -p "$TT"
+cat > "$TT/mixed.qtt" <<QTT
+(fn double (params (w x U32)) (ret U32) (body (return (mul32 x 2))))
+(fn test_double (params) (ret Bool) (body (return (eq32 (double 21) 42))))
+(fn test_wrong (params) (ret Bool) (body (return (eq32 (double 2) 5))))
+(fn test_buf (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (dbuf_push b 'a')
+    (let (w n) (dbuf_len b))
+    (dbuf_free b)
+    (return (eq32 n 1))))
+(fn helper_test (params) (ret Bool) (body (return false)))
+QTT
+"$QTTC" test "$TT/mixed.qtt" -o "$OUT_DIR/qt_mixed.c"
+compile_c "$OUT_DIR/qt_mixed.c" "$OUT_DIR/qt_mixed"
+set +e
+qt_out="$(run_bin "$OUT_DIR/qt_mixed")"
+qt_rc=$?
+set -e
+qt_want="$(printf 'test_double ... ok\ntest_wrong ... FAIL\ntest_buf ... ok\n2 passed, 1 failed')"
+if [ "$qt_rc" -ne 1 ] || [ "$qt_out" != "$qt_want" ]; then
+    echo "FAIL: qttc test runner (rc=$qt_rc), output:" >&2
+    echo "$qt_out" >&2
+    exit 1
+fi
+"$QTTC" test "$ROOT/tests/unit/std_str_test.qtt" -o "$OUT_DIR/qt_str.c"
+compile_c "$OUT_DIR/qt_str.c" "$OUT_DIR/qt_str"
+set +e
+qs_out="$(run_bin "$OUT_DIR/qt_str")"
+qs_rc=$?
+set -e
+if [ "$qs_rc" -ne 0 ] || ! echo "$qs_out" | grep -Fxq "9 passed, 0 failed"; then
+    echo "FAIL: tests/unit/std_str_test.qtt (rc=$qs_rc):" >&2
+    echo "$qs_out" >&2
+    exit 1
+fi
+qt_reject() {
+    local name="$1" src="$2" want="$3"
+    printf '%s\n' "$src" > "$TT/$name.qtt"
+    set +e
+    local err
+    err="$("$QTTC" test "$TT/$name.qtt" 2>&1)"
+    local rc=$?
+    set -e
+    if [ "$rc" -ne 1 ] || ! echo "$err" | grep -Fq "$want"; then
+        echo "FAIL: qttc test $name (rc=$rc): $err" >&2
+        exit 1
+    fi
+}
+qt_reject has_main "(fn main (params) (ret U32) (body (return 0)))
+(fn test_a (params) (ret Bool) (body (return true)))" "qttc test generates main"
+qt_reject bad_sig "(fn test_a (params (w x U32)) (ret Bool) (body (return true)))" \
+    "a test fn must take no parameters and return Bool"
+qt_reject no_tests "(fn f (params) (ret U32) (body (return 0)))" "no tests found"
+qt_reject type_error "(fn test_a (params) (ret Bool) (body (return (eq32 x 1))))" "unknown variable 'x'"
+echo "  [48/$TOTAL] ok: qttc_test (test_ fns run by a generated main, exit 1 on failure, tests/unit/std_str_test.qtt, bad files rejected)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

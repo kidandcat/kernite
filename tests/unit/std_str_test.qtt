@@ -1,0 +1,48 @@
+; Native unit tests for std/str.qtt and std/result.qtt.
+; Run: qttc test tests/unit/std_str_test.qtt -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/str.qtt")
+
+(fn test_parse_u32 (params) (ret Bool)
+  (body
+    (return (eq32 (res_u32_unwrap_or (str_parse_u32 "4096") 0) 4096))))
+
+(fn test_parse_u32_rejects_garbage (params) (ret Bool)
+  (body
+    (return (notb (res_u32_is_ok (str_parse_u32 "12x"))))))
+
+(fn test_parse_u32_overflow (params) (ret Bool)
+  (body
+    (return (err_code_eq (res_u32_err (str_parse_u32 "4294967296")) ErrOverflow))))
+
+(fn test_parse_hex (params) (ret Bool)
+  (body
+    (return (eq32 (res_u32_unwrap_or (str_parse_hex_u32 "ff") 0) 255))))
+
+(fn test_parse_sint (params) (ret Bool)
+  (body
+    (match (str_parse_sint "-42")
+      ((OkSInt v) (return (sint_eq v (sint_neg 42))))
+      ((ErrSInt e) (return false)))))
+
+(fn test_find (params) (ret Bool)
+  (body
+    (let (w a) (opt_u32_unwrap_or (str_find "hello world" "world" 0) 99))
+    (let (w b) (opt_u32_is_some (str_find "hello" "xyz" 0)))
+    (return (andb (eq32 a 6) (notb b)))))
+
+(fn test_prefix_suffix (params) (ret Bool)
+  (body
+    (return (andb (str_starts_with "qttc fmt" "qttc") (str_ends_with "std/str.qtt" ".qtt")))))
+
+(fn test_cmp (params) (ret Bool)
+  (body
+    (return (andb (ord_is_lt (str_cmp "abc" "abd")) (ord_is_eq (str_cmp "x" "x"))))))
+
+(fn test_slice_to_buf (params) (ret Bool)
+  (body
+    (let (1 out) (dbuf_new U8 8))
+    (let (w r) (str_slice_to_buf "abcdef" 2 3 (inout out)))
+    (let (w ok) (andb (res_unit_is_ok r) (eq32 (dbuf_len out) 3)))
+    (let (w c0) (dbuf_get out 0))
+    (dbuf_free out)
+    (return (andb ok (eq8 c0 'c')))))

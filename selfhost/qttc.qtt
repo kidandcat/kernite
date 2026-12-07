@@ -935,7 +935,83 @@
 
 (fn print_usage (params) (ret Unit)
   (body
-    (print_err_str "usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc sig <file.qtt> [name-prefix]\n       qttc doc <file.qtt> [name-prefix]\n       qttc explain <CODE|all>\n       qttc fmt [--check | -w] <file.qtt>...\n")))
+    (print_err_str "usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc sig <file.qtt> [name-prefix]\n       qttc doc <file.qtt> [name-prefix]\n       qttc explain <CODE|all>\n       qttc test <file.qtt> [-o runner.c]\n       qttc fmt [--check | -w] <file.qtt>...\n")))
+
+; `qttc test`: every top-level `(fn test_NAME (params) (ret Bool))` of the
+; main file becomes a test. test_prepare appends a generated `main` that runs
+; them in source order and prints `test_NAME ... ok` or `... FAIL`, then a
+; summary; the program exits 1 when a test fails. A trap aborts the run right
+; after the name of the test that caused it. Returns false (with a diagnostic
+; printed) when the file defines main, has no tests, or a test_ fn has the
+; wrong signature.
+(fn test_prepare (params (read path (DynBuf U8)) (inout src (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 tc) (comp_new))
+    (let (w _f0) (src_file_register (inout tc) (pool_intern_buf (inout tc) (read path))))
+    (let (1 forms) (dbuf_new U32 64))
+    (let (w pok) (parse_src (inout tc) (read src) (inout forms)))
+    (let (1 gen) (dbuf_new U8 1024))
+    (var count U32 0)
+    (var i U32 0)
+    (while (andb pok (lt32 i (dbuf_len forms)))
+      (let (w f) (dbuf_get forms i))
+      (assign i (add32 i 1))
+      (if (notb (sexp_head_is (read tc) f "fn")) (then (continue)))
+      (if (lt32 (sexp_list_len (read tc) f) 4) (then (continue)))
+      (let (w name) (sexp_list_get (read tc) f 1))
+      (if (notb (sexp_is_atom (read tc) name)) (then (continue)))
+      (let (w nsp) (sexp_atom_span (read tc) name))
+      (if (span_eq_str (read tc) nsp "main")
+        (then
+          (err_at (inout tc) name "qttc test generates main; this file must not define one (put the tests in a file that imports the module under test)")
+          (break)))
+      (let (1 nb) (dbuf_new U8 32))
+      (span_push_to (read tc) (inout nb) nsp)
+      (let (w is_test) (buf_starts_with (read nb) "test_"))
+      (if is_test
+        (then
+          (let (w ps) (sexp_list_get (read tc) f 2))
+          (let (w rt) (sexp_list_get (read tc) f 3))
+          (let (w no_params) (andb (sexp_head_is (read tc) ps "params") (eq32 (sexp_list_len (read tc) ps) 1)))
+          (var ret_bool Bool false)
+          (if (andb (sexp_head_is (read tc) rt "ret") (eq32 (sexp_list_len (read tc) rt) 2))
+            (then (assign ret_bool (sexp_atom_is (read tc) (sexp_list_get (read tc) rt 1) "Bool"))))
+          (if (notb (andb no_params ret_bool))
+            (then
+              (err_at (inout tc) name "a test fn must take no parameters and return Bool: (fn test_x (params) (ret Bool) ...)")
+              (dbuf_free nb)
+              (break)))
+          (buf_push_str (inout gen) "    (qtt_test_say \"")
+          (buf_push_buf (inout gen) (read nb))
+          (buf_push_str (inout gen) " ... \")\n    (if (")
+          (buf_push_buf (inout gen) (read nb))
+          (buf_push_str (inout gen) ") (then (qtt_test_say \"ok\\n\")) (else (qtt_test_say \"FAIL\\n\") (assign failed (add32 failed 1))))\n")
+          (assign count (add32 count 1))))
+      (dbuf_free nb))
+    (dbuf_free forms)
+    (var ok Bool (notb (get tc has_err)))
+    (if (andb ok (eq32 count 0))
+      (then
+        (let (w es) (err_start (inout tc) 1 1))
+        (err_append_str (inout tc) "no tests found: write top-level (fn test_x (params) (ret Bool) ...)")
+        (assign ok false)))
+    (if (notb ok)
+      (then
+        (diag_flush (inout tc))
+        (io_print_stderr (field tc diag_text))
+        (comp_free tc)
+        (dbuf_free gen)
+        (return false)))
+    (comp_free tc)
+    (buf_push_str (inout src) "\n(fn qtt_test_say (params (w s Str)) (ret Unit)\n  (body\n    (let (1 m) (dbuf_new U8 64))\n    (var i U32 0)\n    (while (lt32 i (str_len s))\n      (dbuf_push m (str_get s i))\n      (assign i (add32 i 1)))\n    (io_print_stdout m)\n    (io_flush_stdout)\n    (dbuf_free m)))\n")
+    (buf_push_str (inout src) "(fn qtt_test_num (params (w n U32)) (ret Unit)\n  (body\n    (let (1 d) (dbuf_new U8 12))\n    (var x U32 n)\n    (while true\n      (dbuf_push d (u32_to_u8 (add32 48 (mod32 x 10))))\n      (assign x (div32 x 10))\n      (if (eq32 x 0) (then (break))))\n    (let (1 m) (dbuf_new U8 12))\n    (while (gt32 (dbuf_len d) 0)\n      (dbuf_push m (dbuf_pop d)))\n    (io_print_stdout m)\n    (dbuf_free m)\n    (dbuf_free d)))\n")
+    (buf_push_str (inout src) "(fn main (params) (ret U32)\n  (body\n    (var failed U32 0)\n")
+    (buf_push_buf (inout src) (read gen))
+    (dbuf_free gen)
+    (buf_push_str (inout src) "    (qtt_test_num (sub32 ")
+    (buf_push_u32 (inout src) count)
+    (buf_push_str (inout src) " failed))\n    (qtt_test_say \" passed, \")\n    (qtt_test_num failed)\n    (qtt_test_say \" failed\\n\")\n    (if (gt32 failed 0) (then (return 1)))\n    (return 0)))\n")
+    (return true)))
 
 ; `qttc fmt [--check | -w] <file.qtt>...`: flags first, then one or more files.
 (fn fmt_main (params (w argc U32)) (ret U32)
@@ -1031,6 +1107,8 @@
     (let (w is_sig) (buf_eq_str (read cmd) "sig"))
     (let (w is_doc) (buf_eq_str (read cmd) "doc"))
     (let (w is_fmt) (buf_eq_str (read cmd) "fmt"))
+    (let (w is_test) (buf_eq_str (read cmd) "test"))
+    (let (w emits_c) (orb is_build is_test))
     (let (w is_list) (orb is_sig is_doc))
     (dbuf_free cmd)
     (if is_explain
@@ -1042,7 +1120,7 @@
         (return xr))
       (else))
     (if is_fmt (then (return (fmt_main argc))))
-    (let (w _a144a) (orb is_check is_build))
+    (let (w _a144a) (orb is_check emits_c))
     (let (w _a144) (orb _a144a is_list))
     (let (w _a145) (notb _a144))
     (let (w _a145b) (notb g1))
@@ -1078,7 +1156,7 @@
               (let (w oi) (add32 ai 1))
               (let (w no_val) (ge32 oi argc))
               (let (w out_twice) (orb no_val have_out))
-              (let (w not_build) (notb is_build))
+              (let (w not_build) (notb emits_c))
               (let (w o_bad) (orb out_twice not_build))
               (if o_bad
                 (then (assign bad_args true))
@@ -1171,6 +1249,17 @@
         (dbuf_free filter)
         (return lrc))
       (else))
+    (if is_test
+      (then
+        (if (notb (test_prepare (read in_path) (inout src)))
+          (then
+            (dbuf_free src)
+            (dbuf_free base_dir)
+            (comp_free comp)
+            (dbuf_free in_path)
+            (dbuf_free out_path)
+            (dbuf_free filter)
+            (return 1)))))
     (let (w ok) (compile_program (inout comp) (read src) (read base_dir) disp_sp))
     (dbuf_free src)
     (dbuf_free base_dir)
