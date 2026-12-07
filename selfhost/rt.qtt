@@ -81,8 +81,153 @@
   (body
     (let (w ok) (eq32 nargs expected))
     (if ok (then (return true)) (else))
-    (err_at (inout c) e "wrong number of arguments")
+    (let (w hsp) (sexp_head_span (read c) e))
+    (err_arity (inout c) e hsp nargs expected)
     (return false)))
+
+; Levenshtein distance between two byte strings (two-row DP).
+(fn edit_distance (params (read a (DynBuf U8)) (read b (DynBuf U8))) (ret U32)
+  (body
+    (let (w la) (dbuf_len a))
+    (let (w lb) (dbuf_len b))
+    (let (w lb1) (add32 lb 1))
+    (let (1 prev) (dbuf_new U32 lb1))
+    (let (1 cur) (dbuf_new U32 lb1))
+    (var j U32 0)
+    (while true
+      (let (w jd) (gt32 j lb))
+      (if jd (then (break)) (else))
+      (dbuf_push prev j)
+      (dbuf_push cur 0)
+      (let (w j2) (add32 j 1))
+      (assign j j2))
+    (var i U32 1)
+    (while true
+      (let (w id) (gt32 i la))
+      (if id (then (break)) (else))
+      (dbuf_set cur 0 i)
+      (let (w im1) (sub32 i 1))
+      (let (w ca) (dbuf_get a im1))
+      (assign j 1)
+      (while true
+        (let (w jd) (gt32 j lb))
+        (if jd (then (break)) (else))
+        (let (w jm1) (sub32 j 1))
+        (let (w cb) (dbuf_get b jm1))
+        (let (w same) (eq8 ca cb))
+        (var cost U32 1)
+        (if same (then (assign cost 0)) (else))
+        (let (w del0) (dbuf_get prev j))
+        (let (w del) (add32 del0 1))
+        (let (w ins0) (dbuf_get cur jm1))
+        (let (w ins) (add32 ins0 1))
+        (let (w sub0) (dbuf_get prev jm1))
+        (let (w sub) (add32 sub0 cost))
+        (var best U32 del)
+        (let (w l1) (lt32 ins best))
+        (if l1 (then (assign best ins)) (else))
+        (let (w l2) (lt32 sub best))
+        (if l2 (then (assign best sub)) (else))
+        (dbuf_set cur j best)
+        (let (w j2) (add32 j 1))
+        (assign j j2))
+      (assign j 0)
+      (while true
+        (let (w jd) (gt32 j lb))
+        (if jd (then (break)) (else))
+        (let (w cv) (dbuf_get cur j))
+        (dbuf_set prev j cv)
+        (let (w j2) (add32 j 1))
+        (assign j j2))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w d) (dbuf_get prev lb))
+    (dbuf_free prev)
+    (dbuf_free cur)
+    (return d)))
+
+; Score of one candidate name: replaces `best` when strictly closer than `best_d`.
+(fn suggest_try (params (read target (DynBuf U8)) (read cand (DynBuf U8)) (inout best (DynBuf U8)) (w best_d U32)) (ret U32)
+  (body
+    (let (w d) (edit_distance (read target) (read cand)))
+    (let (w closer) (lt32 d best_d))
+    (if closer
+      (then
+        (dbuf_clear best)
+        (buf_push_buf (inout best) (read cand))
+        (return d))
+      (else))
+    (return best_d)))
+
+(fn rt_primitive_names (params) (ret Str)
+  (body
+    (return "add32 and32 andb arr_get arr_set assign break consume continue dbuf_clear dbuf_free dbuf_get dbuf_len dbuf_new dbuf_pop dbuf_push dbuf_set dbuf_trunc div32 eq32 eq8 fin_shift fin_to_nat fin_to_u32 fin_weaken for ge32 ge8 get gt32 gt8 if if_lt io_argc io_argv io_close io_file_size io_flush_stderr io_flush_stdout io_fsync io_is_valid io_open_append io_open_read io_open_rw io_open_write io_print_stderr io_print_stdout io_random_bytes io_read_buf io_read_byte io_read_stdin_byte io_remove io_seek io_truncate io_write_buf le32 le8 let local lt32 lt8 match mod32 mul32 nat_add nat_to_u32 ne32 ne8 net_close net_is_valid net_local_port net_recv_buf net_send_buf net_set_recv_timeout net_tcp_accept net_tcp_connect net_tcp_listen net_udp_bind net_udp_recv_from net_udp_send_to notb or32 orb return set! setf shl32 shr32 str_eq str_get str_len sub32 time_now_mono_ms time_now_unix_sec u32_to_nat u32_to_u8 u8_to_u32 unpack var while xor32")))
+
+; Closest known fn / def / primitive to `name_sp` (written into `out`), if any is close enough.
+(fn suggest_name (params (read c Comp) (w name_sp U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 target) (dbuf_new U8 32))
+    (span_push_to (read c) (inout target) name_sp)
+    (let (w tl) (dbuf_len target))
+    (let (1 cand) (dbuf_new U8 32))
+    (var best_d U32 4294967295)
+    (let (w nf) (dbuf_len (field c fns)))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i nf))
+      (if done (then (break)) (else))
+      (let (w f) (dbuf_get (field c fns) i))
+      (let (w fnm) (get f name))
+      (dbuf_clear cand)
+      (span_push_to (read c) (inout cand) fnm)
+      (let (w nb) (suggest_try (read target) (read cand) (inout out) best_d))
+      (assign best_d nb)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w ng) (dbuf_len (field c gdefs)))
+    (assign i 0)
+    (while true
+      (let (w done) (ge32 i ng))
+      (if done (then (break)) (else))
+      (let (w gd) (dbuf_get (field c gdefs) i))
+      (let (w gnm) (get gd name))
+      (dbuf_clear cand)
+      (span_push_to (read c) (inout cand) gnm)
+      (let (w nb) (suggest_try (read target) (read cand) (inout out) best_d))
+      (assign best_d nb)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w prims) (rt_primitive_names))
+    (let (w pl) (str_len prims))
+    (dbuf_clear cand)
+    (assign i 0)
+    (while true
+      (let (w at_end) (ge32 i pl))
+      (var flush Bool at_end)
+      (if at_end
+        (then)
+        (else
+          (let (w ch) (str_get prims i))
+          (let (w sp) (eq8 ch ' '))
+          (if sp (then (assign flush true)) (else (dbuf_push cand ch)))))
+      (if flush
+        (then
+          (let (w nb) (suggest_try (read target) (read cand) (inout out) best_d))
+          (assign best_d nb)
+          (dbuf_clear cand))
+        (else))
+      (if at_end (then (break)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (dbuf_free cand)
+    (dbuf_free target)
+    ; Accept at most one edit per 3 characters (and at least one).
+    (let (w lim0) (div32 tl 3))
+    (var lim U32 lim0)
+    (let (w lz) (eq32 lim 0))
+    (if lz (then (assign lim 1)) (else))
+    (let (w ok) (le32 best_d lim))
+    (return ok)))
 
 (fn binop_u32_op (params (read c Comp) (w sp U32)) (ret Str)
   (body
@@ -2153,7 +2298,22 @@
         (let (w r) (ExprRes false 0 0 0 false 0))
         (return r))
       (else))
-    (err_at (inout c) e "unknown function or operation")
+    (let (w es) (err_at_start (inout c) e))
+    (if es
+      (then
+        (err_append_str (inout c) "unknown function or operation '")
+        (err_append_span (inout c) hsp)
+        (err_append_str (inout c) "'")
+        (let (1 sug) (dbuf_new U8 32))
+        (let (w has_sug) (suggest_name (read c) hsp (inout sug)))
+        (if has_sug
+          (then
+            (err_append_str (inout c) "; did you mean '")
+            (buf_push_buf (inout (field c err_buf)) (read sug))
+            (err_append_str (inout c) "'?"))
+          (else))
+        (dbuf_free sug))
+      (else))
     (let (w r) (ExprRes false 0 0 0 false 0))
     (return r)))
 

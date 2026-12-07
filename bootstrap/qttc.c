@@ -37,6 +37,8 @@ typedef struct {
     uint32_t col;
     uint32_t a;
     uint32_t b;
+    uint32_t eline;
+    uint32_t ecol;
 } SexpNode;
 
 typedef enum {
@@ -485,6 +487,18 @@ typedef struct {
     DynBuf_uint8_t bodies_c;
     DynBuf_uint32_t tmp_u32;
     DynBuf_uint8_t tmp_str;
+    DynBuf_uint32_t src_files;
+    uint32_t cur_file;
+    uint32_t err_file;
+    uint32_t err_line;
+    uint32_t err_col;
+    uint32_t err_eline;
+    uint32_t err_ecol;
+    DynBuf_uint8_t err_exp;
+    DynBuf_uint8_t err_fnd;
+    DynBuf_uint8_t diag_text;
+    DynBuf_uint8_t diag_json;
+    uint32_t diag_count;
 } Comp;
 
 typedef struct {
@@ -945,12 +959,12 @@ static inline SexpNode DynBuf_SexpNode_get(const DynBuf_SexpNode* b, uint32_t i)
     return b->data[i];
 }
 
-static inline U32ListNode DynBuf_U32ListNode_get(const DynBuf_U32ListNode* b, uint32_t i) {
+static inline uint32_t DynBuf_uint32_t_get(const DynBuf_uint32_t* b, uint32_t i) {
     if (i >= b->len) QTT_TRAP();
     return b->data[i];
 }
 
-static inline uint32_t DynBuf_uint32_t_get(const DynBuf_uint32_t* b, uint32_t i) {
+static inline U32ListNode DynBuf_U32ListNode_get(const DynBuf_U32ListNode* b, uint32_t i) {
     if (i >= b->len) QTT_TRAP();
     return b->data[i];
 }
@@ -1426,11 +1440,25 @@ bool is_c_keyword(const DynBuf_uint8_t* restrict b);
 uint32_t c_ident_span(Comp* restrict c, uint32_t sid);
 void buf_push_c_escaped(DynBuf_uint8_t* restrict dst, const DynBuf_uint8_t* restrict pool, Span sp);
 bool err_start(Comp* restrict c, uint32_t line, uint32_t col);
+bool err_at_start(Comp* restrict c, uint32_t sid);
 void err_msg(Comp* restrict c, uint32_t line, uint32_t col, QttStr msg);
 void err_at(Comp* restrict c, uint32_t sid, QttStr msg);
 void err_append_str(Comp* restrict c, QttStr s);
 void err_append_span(Comp* restrict c, uint32_t sid);
 void err_append_u32(Comp* restrict c, uint32_t n);
+void err_set_expected_u32(Comp* restrict c, uint32_t n);
+void err_set_found_u32(Comp* restrict c, uint32_t n);
+bool buf_starts_with(const DynBuf_uint8_t* restrict b, QttStr s);
+bool buf_contains(const DynBuf_uint8_t* restrict b, QttStr s);
+uint32_t diag_classify(const DynBuf_uint8_t* restrict m);
+QttStr diag_code_str(uint32_t k);
+QttStr diag_code_title(uint32_t k);
+QttStr diag_code_hint(uint32_t k);
+void buf_push_json_byte(DynBuf_uint8_t* restrict dst, uint8_t b);
+void buf_push_json_buf(DynBuf_uint8_t* restrict dst, const DynBuf_uint8_t* restrict src);
+void buf_push_json_str(DynBuf_uint8_t* restrict dst, QttStr s);
+void diag_path_to(const Comp* restrict c, DynBuf_uint8_t* restrict dst);
+void diag_flush(Comp* restrict c);
 uint32_t u32list_push(Comp* restrict c, uint32_t head, uint32_t v);
 uint32_t u32list_get_top(const Comp* restrict c, uint32_t head, uint32_t idx);
 uint32_t u32list_get_level(const Comp* restrict c, uint32_t head, uint32_t lvl);
@@ -1453,6 +1481,8 @@ void err_append_sexp(Comp* restrict c, uint32_t sid);
 bool is_tok_delim(uint8_t b);
 bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint32_t* restrict out_forms);
 bool is_visited_import(const Comp* restrict c, uint32_t path_span);
+uint32_t src_file_register(Comp* restrict c, uint32_t path_sp);
+uint32_t src_content_key(Comp* restrict c, const DynBuf_uint8_t* restrict src);
 bool expand_imports(Comp* restrict c, const DynBuf_uint32_t* restrict forms, const DynBuf_uint8_t* restrict base_dir, DynBuf_uint32_t* restrict out_forms);
 uint32_t mk_term(Comp* restrict c, TermTag tag, uint32_t a, uint32_t b, uint32_t cc, uint32_t d);
 uint32_t mk_val(Comp* restrict c, ValTag tag, uint32_t a, uint32_t b, uint32_t cc, uint32_t d);
@@ -1543,12 +1573,17 @@ AtomRes rt_typed_atom(Comp* restrict c, uint32_t s, uint32_t exp_v, uint32_t u);
 PlaceRes rt_borrowed(Comp* restrict c, uint32_t s, bool is_inout);
 uint32_t rt_add_term(Comp* restrict c, uint32_t a, uint32_t b);
 uint32_t rt_index(Comp* restrict c, uint32_t e, uint32_t n_val, uint32_t i_s, bool has_proof, uint32_t proof_s);
+void err_arity(Comp* restrict c, uint32_t e, uint32_t name_sp, uint32_t nargs, uint32_t expected);
 ExprRes rt_call(Comp* restrict c, uint32_t e, uint32_t fi, uint32_t arg_offset, uint32_t nargs);
 uint32_t rt_register_fn(Comp* restrict c, uint32_t d, bool is_extern);
 ArrayInfoRes rt_array_of(Comp* restrict c, uint32_t s, uint32_t i);
 DbufInfoRes rt_dbuf_elem(Comp* restrict c, uint32_t s, uint32_t ty);
 StructFieldRes rt_struct_field_of(Comp* restrict c, uint32_t s, uint32_t ty, uint32_t f_sexp);
 bool rt_check_arity(Comp* restrict c, uint32_t e, uint32_t nargs, uint32_t expected);
+uint32_t edit_distance(const DynBuf_uint8_t* restrict a, const DynBuf_uint8_t* restrict b);
+uint32_t suggest_try(const DynBuf_uint8_t* restrict target, const DynBuf_uint8_t* restrict cand, DynBuf_uint8_t* restrict best, uint32_t best_d);
+QttStr rt_primitive_names(void);
+bool suggest_name(const Comp* restrict c, uint32_t name_sp, DynBuf_uint8_t* restrict out);
 QttStr binop_u32_op(const Comp* restrict c, uint32_t sp);
 uint32_t binop_u32_guard(const Comp* restrict c, uint32_t sp, uint32_t rhs);
 bool binop_u32_is_cmp(const Comp* restrict c, uint32_t sp);
@@ -1569,8 +1604,10 @@ bool rt_check_fn_body(Comp* restrict c, uint32_t d, uint32_t name, uint32_t prot
 FieldTypeRes check_field_type(Comp* restrict c, uint32_t s);
 bool toplevel_decl(Comp* restrict c, uint32_t d);
 void emit_bodies_with_args(const DynBuf_uint8_t* restrict bodies, DynBuf_uint8_t* restrict out);
-bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const DynBuf_uint8_t* restrict base_dir);
+bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const DynBuf_uint8_t* restrict base_dir, uint32_t main_sp);
 void print_err_str(QttStr s);
+void print_usage(void);
+uint32_t explain_code(const DynBuf_uint8_t* restrict code);
 
 uint32_t none_id(void) {
     return 4294967295u;
@@ -1617,6 +1654,11 @@ Comp comp_new(void) {
     DynBuf_uint8_t bodies_c = DynBuf_uint8_t_new(65536u);
     DynBuf_uint32_t tmp_u32 = DynBuf_uint32_t_new(256u);
     DynBuf_uint8_t tmp_str = DynBuf_uint8_t_new(1024u);
+    DynBuf_uint32_t src_files = DynBuf_uint32_t_new(16u);
+    DynBuf_uint8_t err_exp = DynBuf_uint8_t_new(64u);
+    DynBuf_uint8_t err_fnd = DynBuf_uint8_t_new(64u);
+    DynBuf_uint8_t diag_text = DynBuf_uint8_t_new(256u);
+    DynBuf_uint8_t diag_json = DynBuf_uint8_t_new(256u);
     Span sp0 = (Span){0u, 0u};
     DynBuf_Span_push(&spans, sp0);
     U32ListNode ul0 = (U32ListNode){0u, 0u, 0u};
@@ -1629,7 +1671,7 @@ Comp comp_new(void) {
     DynBuf_TermNode_push(&terms, tm0);
     ValNode vl0 = (ValNode){(ValTag){ .tag = ValTag_VlType }, 0u, 0u, 0u, 0u};
     DynBuf_ValNode_push(&vals, vl0);
-    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str};
+    Comp c = (Comp){pool, spans, err_buf, out_c, false, visited_imports, sexps, sexp_kids, terms, vals, u32list, closures, elims, decrs, gdefs, struct_fields, structs, variant_tys, variants, enums, fn_params, fns, pending_fns, false, 0u, 0u, 0u, 0u, 0u, 0u, false, 0u, 0u, 1u, locals, rt_env, rt_types, rt_names, loop_scopes, cnames, fn_out, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, dbuf_types, dbuf_helpers, c_inc_seen, c_includes_c, types_c, helpers_c, extern_protos_c, protos_c, bodies_c, tmp_u32, tmp_str, src_files, 0u, 0u, 0u, 0u, 0u, 0u, err_exp, err_fnd, diag_text, diag_json, 0u};
     return c;
 }
 
@@ -1674,6 +1716,16 @@ void comp_free(Comp c) {
     DynBuf_uint8_t bodies_c = c.bodies_c;
     DynBuf_uint32_t tmp_u32 = c.tmp_u32;
     DynBuf_uint8_t tmp_str = c.tmp_str;
+    DynBuf_uint32_t src_files = c.src_files;
+    DynBuf_uint8_t err_exp = c.err_exp;
+    DynBuf_uint8_t err_fnd = c.err_fnd;
+    DynBuf_uint8_t diag_text = c.diag_text;
+    DynBuf_uint8_t diag_json = c.diag_json;
+    free(src_files.data);
+    free(err_exp.data);
+    free(err_fnd.data);
+    free(diag_text.data);
+    free(diag_json.data);
     free(pool.data);
     free(spans.data);
     free(err_buf.data);
@@ -2317,11 +2369,32 @@ bool err_start(Comp* restrict c, uint32_t line, uint32_t col) {
     }
     c->has_err = true;
     (&c->err_buf)->len = 0u;
-    buf_push_u32(&c->err_buf, line);
-    DynBuf_uint8_t_push(&c->err_buf, (uint8_t)58u);
-    buf_push_u32(&c->err_buf, col);
-    buf_push_str(&c->err_buf, (QttStr){(const uint8_t*)": ", 2u});
+    (&c->err_exp)->len = 0u;
+    (&c->err_fnd)->len = 0u;
+    uint32_t f = (uint32_t)(line >> 20u);
+    uint32_t ln = (uint32_t)(line & 1048575u);
+    c->err_file = f;
+    c->err_line = ln;
+    c->err_col = col;
+    c->err_eline = ln;
+    c->err_ecol = col;
     return true;
+}
+
+bool err_at_start(Comp* restrict c, uint32_t sid) {
+    SexpNode nd = DynBuf_SexpNode_get(&c->sexps, sid);
+    uint32_t ln = nd.line;
+    uint32_t cl = nd.col;
+    bool ok = err_start(c, ln, cl);
+    if (ok) {
+        uint32_t el = nd.eline;
+        uint32_t el2 = (uint32_t)(el & 1048575u);
+        uint32_t ec = nd.ecol;
+        c->err_eline = el2;
+        c->err_ecol = ec;
+    } else {
+    }
+    return ok;
 }
 
 void err_msg(Comp* restrict c, uint32_t line, uint32_t col, QttStr msg) {
@@ -2333,10 +2406,11 @@ void err_msg(Comp* restrict c, uint32_t line, uint32_t col, QttStr msg) {
 }
 
 void err_at(Comp* restrict c, uint32_t sid, QttStr msg) {
-    SexpNode nd = DynBuf_SexpNode_get(&c->sexps, sid);
-    uint32_t ln = nd.line;
-    uint32_t cl = nd.col;
-    err_msg(c, ln, cl, msg);
+    bool ok = err_at_start(c, sid);
+    if (ok) {
+        buf_push_str(&c->err_buf, msg);
+    } else {
+    }
 }
 
 void err_append_str(Comp* restrict c, QttStr s) {
@@ -2350,6 +2424,899 @@ void err_append_span(Comp* restrict c, uint32_t sid) {
 
 void err_append_u32(Comp* restrict c, uint32_t n) {
     buf_push_u32(&c->err_buf, n);
+}
+
+void err_set_expected_u32(Comp* restrict c, uint32_t n) {
+    (&c->err_exp)->len = 0u;
+    buf_push_u32(&c->err_exp, n);
+}
+
+void err_set_found_u32(Comp* restrict c, uint32_t n) {
+    (&c->err_fnd)->len = 0u;
+    buf_push_u32(&c->err_fnd, n);
+}
+
+bool buf_starts_with(const DynBuf_uint8_t* restrict b, QttStr s) {
+    uint32_t lb = (b)->len;
+    uint32_t ls = (s).len;
+    bool short_ = (lb < ls);
+    if (short_) {
+        return false;
+    } else {
+    }
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= ls);
+        if (done) {
+            break;
+        } else {
+        }
+        uint8_t x = DynBuf_uint8_t_get(b, i);
+        uint8_t y = (uint8_t)((i) < (s).len ? (s).data[i] : 0u);
+        bool diff = (x != y);
+        if (diff) {
+            return false;
+        } else {
+        }
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    return true;
+}
+
+bool buf_contains(const DynBuf_uint8_t* restrict b, QttStr s) {
+    uint32_t lb = (b)->len;
+    uint32_t ls = (s).len;
+    bool short_ = (lb < ls);
+    if (short_) {
+        return false;
+    } else {
+    }
+    uint32_t last = (uint32_t)(lb - ls);
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i > last);
+        if (done) {
+            break;
+        } else {
+        }
+        uint32_t j = 0u;
+        bool same = true;
+        while (true) {
+            bool jd = (j >= ls);
+            if (jd) {
+                break;
+            } else {
+            }
+            uint32_t ij = (uint32_t)(i + j);
+            uint8_t x = DynBuf_uint8_t_get(b, ij);
+            uint8_t y = (uint8_t)((j) < (s).len ? (s).data[j] : 0u);
+            bool diff = (x != y);
+            if (diff) {
+                same = false;
+                break;
+            } else {
+            }
+            uint32_t j2 = (uint32_t)(j + 1u);
+            j = j2;
+        }
+        if (same) {
+            return true;
+        } else {
+        }
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    return false;
+}
+
+uint32_t diag_classify(const DynBuf_uint8_t* restrict m) {
+    bool a01 = buf_contains(m, (QttStr){(const uint8_t*)"A-Normal Form", 13u});
+    if (a01) {
+        return 15u;
+    } else {
+    }
+    bool a02 = buf_starts_with(m, (QttStr){(const uint8_t*)"non-Unit result must be bound", 29u});
+    if (a02) {
+        return 15u;
+    } else {
+    }
+    bool a03 = buf_starts_with(m, (QttStr){(const uint8_t*)"a Unit result cannot be bound", 29u});
+    if (a03) {
+        return 15u;
+    } else {
+    }
+    bool s01 = buf_starts_with(m, (QttStr){(const uint8_t*)"unclosed", 8u});
+    if (s01) {
+        return 1u;
+    } else {
+    }
+    bool s02 = buf_starts_with(m, (QttStr){(const uint8_t*)"unexpected ')'", 14u});
+    if (s02) {
+        return 1u;
+    } else {
+    }
+    bool s03 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown escape", 14u});
+    if (s03) {
+        return 1u;
+    } else {
+    }
+    bool s04 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown char escape", 19u});
+    if (s04) {
+        return 1u;
+    } else {
+    }
+    bool s05 = buf_starts_with(m, (QttStr){(const uint8_t*)"empty expression", 16u});
+    if (s05) {
+        return 1u;
+    } else {
+    }
+    bool i01 = buf_starts_with(m, (QttStr){(const uint8_t*)"cannot import", 13u});
+    if (i01) {
+        return 3u;
+    } else {
+    }
+    bool i02 = buf_starts_with(m, (QttStr){(const uint8_t*)"import expects", 14u});
+    if (i02) {
+        return 3u;
+    } else {
+    }
+    bool i03 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected (import", 16u});
+    if (i03) {
+        return 3u;
+    } else {
+    }
+    bool n01 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown identifier", 18u});
+    if (n01) {
+        return 4u;
+    } else {
+    }
+    bool n02 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown function", 16u});
+    if (n02) {
+        return 4u;
+    } else {
+    }
+    bool n07 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown variable", 16u});
+    if (n07) {
+        return 4u;
+    } else {
+    }
+    bool n03 = buf_contains(m, (QttStr){(const uint8_t*)"has no such field", 17u});
+    if (n03) {
+        return 4u;
+    } else {
+    }
+    bool n04 = buf_contains(m, (QttStr){(const uint8_t*)"has no such variant", 19u});
+    if (n04) {
+        return 4u;
+    } else {
+    }
+    bool n05 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown Vec constructor", 23u});
+    if (n05) {
+        return 4u;
+    } else {
+    }
+    bool n06 = buf_starts_with(m, (QttStr){(const uint8_t*)"unknown Nat constructor", 23u});
+    if (n06) {
+        return 4u;
+    } else {
+    }
+    bool d01 = buf_contains(m, (QttStr){(const uint8_t*)"is already defined", 18u});
+    if (d01) {
+        return 5u;
+    } else {
+    }
+    bool d02 = buf_starts_with(m, (QttStr){(const uint8_t*)"duplicate field", 15u});
+    if (d02) {
+        return 5u;
+    } else {
+    }
+    bool c01 = buf_starts_with(m, (QttStr){(const uint8_t*)"duplicate clause", 16u});
+    if (c01) {
+        return 11u;
+    } else {
+    }
+    bool c02 = buf_starts_with(m, (QttStr){(const uint8_t*)"duplicate wildcard", 18u});
+    if (c02) {
+        return 11u;
+    } else {
+    }
+    bool c03 = buf_starts_with(m, (QttStr){(const uint8_t*)"non-exhaustive", 14u});
+    if (c03) {
+        return 11u;
+    } else {
+    }
+    bool r01 = buf_starts_with(m, (QttStr){(const uint8_t*)"wrong number of", 15u});
+    if (r01) {
+        return 6u;
+    } else {
+    }
+    bool r02 = buf_contains(m, (QttStr){(const uint8_t*)"' expects ", 10u});
+    if (r02) {
+        return 6u;
+    } else {
+    }
+    bool r03 = buf_starts_with(m, (QttStr){(const uint8_t*)"function is applied to too many", 31u});
+    if (r03) {
+        return 6u;
+    } else {
+    }
+    bool t01 = buf_starts_with(m, (QttStr){(const uint8_t*)"type mismatch", 13u});
+    if (t01) {
+        return 7u;
+    } else {
+    }
+    bool t02 = buf_starts_with(m, (QttStr){(const uint8_t*)"conversion does not accept", 26u});
+    if (t02) {
+        return 7u;
+    } else {
+    }
+    bool t03 = buf_starts_with(m, (QttStr){(const uint8_t*)"lambda checked against", 22u});
+    if (t03) {
+        return 7u;
+    } else {
+    }
+    bool t04 = buf_starts_with(m, (QttStr){(const uint8_t*)"literal does not fit", 20u});
+    if (t04) {
+        return 7u;
+    } else {
+    }
+    bool t05 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected an Array", 17u});
+    if (t05) {
+        return 7u;
+    } else {
+    }
+    bool t06 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected an array", 17u});
+    if (t06) {
+        return 7u;
+    } else {
+    }
+    bool t07 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected a DynBuf", 17u});
+    if (t07) {
+        return 7u;
+    } else {
+    }
+    bool t08 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected a struct", 17u});
+    if (t08) {
+        return 7u;
+    } else {
+    }
+    bool t09 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected a File", 15u});
+    if (t09) {
+        return 7u;
+    } else {
+    }
+    bool t10 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected a Socket", 17u});
+    if (t10) {
+        return 7u;
+    } else {
+    }
+    bool t11 = buf_contains(m, (QttStr){(const uint8_t*)"expects a Fin index", 19u});
+    if (t11) {
+        return 7u;
+    } else {
+    }
+    bool t12 = buf_starts_with(m, (QttStr){(const uint8_t*)"cannot match on a value of this type", 36u});
+    if (t12) {
+        return 7u;
+    } else {
+    }
+    bool t13 = buf_starts_with(m, (QttStr){(const uint8_t*)"match in fn expects an enum", 27u});
+    if (t13) {
+        return 7u;
+    } else {
+    }
+    bool t14 = buf_starts_with(m, (QttStr){(const uint8_t*)"unpack expects a struct", 23u});
+    if (t14) {
+        return 7u;
+    } else {
+    }
+    bool f01 = buf_starts_with(m, (QttStr){(const uint8_t*)"cannot infer", 12u});
+    if (f01) {
+        return 8u;
+    } else {
+    }
+    bool e01 = buf_starts_with(m, (QttStr){(const uint8_t*)"termination", 11u});
+    if (e01) {
+        return 10u;
+    } else {
+    }
+    bool e02 = buf_starts_with(m, (QttStr){(const uint8_t*)"recursive", 9u});
+    if (e02) {
+        return 10u;
+    } else {
+    }
+    bool p01 = buf_starts_with(m, (QttStr){(const uint8_t*)"refl cannot prove", 17u});
+    if (p01) {
+        return 9u;
+    } else {
+    }
+    bool p02 = buf_starts_with(m, (QttStr){(const uint8_t*)"trans:", 6u});
+    if (p02) {
+        return 9u;
+    } else {
+    }
+    bool p03 = buf_starts_with(m, (QttStr){(const uint8_t*)"cong:", 5u});
+    if (p03) {
+        return 9u;
+    } else {
+    }
+    bool p04 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected an equality proof", 26u});
+    if (p04) {
+        return 9u;
+    } else {
+    }
+    bool p05 = buf_starts_with(m, (QttStr){(const uint8_t*)"nil has length", 14u});
+    if (p05) {
+        return 9u;
+    } else {
+    }
+    bool p06 = buf_starts_with(m, (QttStr){(const uint8_t*)"cons builds", 11u});
+    if (p06) {
+        return 9u;
+    } else {
+    }
+    bool p07 = buf_starts_with(m, (QttStr){(const uint8_t*)"cons: tail", 10u});
+    if (p07) {
+        return 9u;
+    } else {
+    }
+    bool p08 = buf_starts_with(m, (QttStr){(const uint8_t*)"index '", 7u});
+    if (p08) {
+        return 9u;
+    } else {
+    }
+    bool p09 = buf_starts_with(m, (QttStr){(const uint8_t*)"array index", 11u});
+    if (p09) {
+        return 9u;
+    } else {
+    }
+    bool p10 = buf_starts_with(m, (QttStr){(const uint8_t*)"cannot match on a Vec", 21u});
+    if (p10) {
+        return 9u;
+    } else {
+    }
+    bool b01 = buf_contains(m, (QttStr){(const uint8_t*)"' borrowed as '", 15u});
+    if (b01) {
+        return 13u;
+    } else {
+    }
+    bool b02 = buf_starts_with(m, (QttStr){(const uint8_t*)"cannot borrow", 13u});
+    if (b02) {
+        return 13u;
+    } else {
+    }
+    bool z01 = buf_contains(m, (QttStr){(const uint8_t*)"erased", 6u});
+    if (z01) {
+        return 14u;
+    } else {
+    }
+    bool z02 = buf_contains(m, (QttStr){(const uint8_t*)"multiplicity 0", 14u});
+    if (z02) {
+        return 14u;
+    } else {
+    }
+    bool z03 = buf_contains(m, (QttStr){(const uint8_t*)"no runtime representation", 25u});
+    if (z03) {
+        return 14u;
+    } else {
+    }
+    bool z04 = buf_contains(m, (QttStr){(const uint8_t*)"is a runtime fn", 15u});
+    if (z04) {
+        return 14u;
+    } else {
+    }
+    bool l01 = buf_contains(m, (QttStr){(const uint8_t*)"inear", 5u});
+    if (l01) {
+        return 12u;
+    } else {
+    }
+    bool l02 = buf_starts_with(m, (QttStr){(const uint8_t*)"consume", 7u});
+    if (l02) {
+        return 12u;
+    } else {
+    }
+    bool l03 = buf_starts_with(m, (QttStr){(const uint8_t*)"cannot use consume", 18u});
+    if (l03) {
+        return 12u;
+    } else {
+    }
+    bool k01 = buf_starts_with(m, (QttStr){(const uint8_t*)"break/continue", 14u});
+    if (k01) {
+        return 16u;
+    } else {
+    }
+    bool k02 = buf_starts_with(m, (QttStr){(const uint8_t*)"unreachable statement", 21u});
+    if (k02) {
+        return 16u;
+    } else {
+    }
+    bool k03 = buf_starts_with(m, (QttStr){(const uint8_t*)"fn must end", 11u});
+    if (k03) {
+        return 16u;
+    } else {
+    }
+    bool k04 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected (return)", 17u});
+    if (k04) {
+        return 16u;
+    } else {
+    }
+    bool g01 = buf_starts_with(m, (QttStr){(const uint8_t*)"expected", 8u});
+    if (g01) {
+        return 2u;
+    } else {
+    }
+    bool g02 = buf_starts_with(m, (QttStr){(const uint8_t*)"bad ", 4u});
+    if (g02) {
+        return 2u;
+    } else {
+    }
+    bool g03 = buf_starts_with(m, (QttStr){(const uint8_t*)"patterns are", 12u});
+    if (g03) {
+        return 2u;
+    } else {
+    }
+    bool g04 = buf_starts_with(m, (QttStr){(const uint8_t*)"nil pattern", 11u});
+    if (g04) {
+        return 2u;
+    } else {
+    }
+    bool g05 = buf_starts_with(m, (QttStr){(const uint8_t*)"cons pattern", 12u});
+    if (g05) {
+        return 2u;
+    } else {
+    }
+    bool g06 = buf_starts_with(m, (QttStr){(const uint8_t*)"enum variant expects", 20u});
+    if (g06) {
+        return 2u;
+    } else {
+    }
+    bool g07 = buf_contains(m, (QttStr){(const uint8_t*)"expects a string", 16u});
+    if (g07) {
+        return 2u;
+    } else {
+    }
+    return 17u;
+}
+
+QttStr diag_code_str(uint32_t k) {
+    bool k01 = (k == 1u);
+    if (k01) {
+        return (QttStr){(const uint8_t*)"E0001", 5u};
+    } else {
+    }
+    bool k02 = (k == 2u);
+    if (k02) {
+        return (QttStr){(const uint8_t*)"E0002", 5u};
+    } else {
+    }
+    bool k03 = (k == 3u);
+    if (k03) {
+        return (QttStr){(const uint8_t*)"E0101", 5u};
+    } else {
+    }
+    bool k04 = (k == 4u);
+    if (k04) {
+        return (QttStr){(const uint8_t*)"E0201", 5u};
+    } else {
+    }
+    bool k05 = (k == 5u);
+    if (k05) {
+        return (QttStr){(const uint8_t*)"E0202", 5u};
+    } else {
+    }
+    bool k06 = (k == 6u);
+    if (k06) {
+        return (QttStr){(const uint8_t*)"E0301", 5u};
+    } else {
+    }
+    bool k07 = (k == 7u);
+    if (k07) {
+        return (QttStr){(const uint8_t*)"E0401", 5u};
+    } else {
+    }
+    bool k08 = (k == 8u);
+    if (k08) {
+        return (QttStr){(const uint8_t*)"E0402", 5u};
+    } else {
+    }
+    bool k09 = (k == 9u);
+    if (k09) {
+        return (QttStr){(const uint8_t*)"E0501", 5u};
+    } else {
+    }
+    bool k10 = (k == 10u);
+    if (k10) {
+        return (QttStr){(const uint8_t*)"E0502", 5u};
+    } else {
+    }
+    bool k11 = (k == 11u);
+    if (k11) {
+        return (QttStr){(const uint8_t*)"E0503", 5u};
+    } else {
+    }
+    bool k12 = (k == 12u);
+    if (k12) {
+        return (QttStr){(const uint8_t*)"E0601", 5u};
+    } else {
+    }
+    bool k13 = (k == 13u);
+    if (k13) {
+        return (QttStr){(const uint8_t*)"E0602", 5u};
+    } else {
+    }
+    bool k14 = (k == 14u);
+    if (k14) {
+        return (QttStr){(const uint8_t*)"E0603", 5u};
+    } else {
+    }
+    bool k15 = (k == 15u);
+    if (k15) {
+        return (QttStr){(const uint8_t*)"E0701", 5u};
+    } else {
+    }
+    bool k16 = (k == 16u);
+    if (k16) {
+        return (QttStr){(const uint8_t*)"E0702", 5u};
+    } else {
+    }
+    return (QttStr){(const uint8_t*)"E0801", 5u};
+}
+
+QttStr diag_code_title(uint32_t k) {
+    bool k01 = (k == 1u);
+    if (k01) {
+        return (QttStr){(const uint8_t*)"syntax error", 12u};
+    } else {
+    }
+    bool k02 = (k == 2u);
+    if (k02) {
+        return (QttStr){(const uint8_t*)"malformed form", 14u};
+    } else {
+    }
+    bool k03 = (k == 3u);
+    if (k03) {
+        return (QttStr){(const uint8_t*)"import failed", 13u};
+    } else {
+    }
+    bool k04 = (k == 4u);
+    if (k04) {
+        return (QttStr){(const uint8_t*)"unknown name", 12u};
+    } else {
+    }
+    bool k05 = (k == 5u);
+    if (k05) {
+        return (QttStr){(const uint8_t*)"duplicate definition", 20u};
+    } else {
+    }
+    bool k06 = (k == 6u);
+    if (k06) {
+        return (QttStr){(const uint8_t*)"wrong number of arguments", 25u};
+    } else {
+    }
+    bool k07 = (k == 7u);
+    if (k07) {
+        return (QttStr){(const uint8_t*)"type mismatch", 13u};
+    } else {
+    }
+    bool k08 = (k == 8u);
+    if (k08) {
+        return (QttStr){(const uint8_t*)"cannot infer type", 17u};
+    } else {
+    }
+    bool k09 = (k == 9u);
+    if (k09) {
+        return (QttStr){(const uint8_t*)"proof failed or missing", 23u};
+    } else {
+    }
+    bool k10 = (k == 10u);
+    if (k10) {
+        return (QttStr){(const uint8_t*)"termination check failed", 24u};
+    } else {
+    }
+    bool k11 = (k == 11u);
+    if (k11) {
+        return (QttStr){(const uint8_t*)"match coverage", 14u};
+    } else {
+    }
+    bool k12 = (k == 12u);
+    if (k12) {
+        return (QttStr){(const uint8_t*)"linearity violation", 19u};
+    } else {
+    }
+    bool k13 = (k == 13u);
+    if (k13) {
+        return (QttStr){(const uint8_t*)"borrow conflict (Law of Exclusivity)", 36u};
+    } else {
+    }
+    bool k14 = (k == 14u);
+    if (k14) {
+        return (QttStr){(const uint8_t*)"erased value used at runtime", 28u};
+    } else {
+    }
+    bool k15 = (k == 15u);
+    if (k15) {
+        return (QttStr){(const uint8_t*)"not in A-Normal Form", 20u};
+    } else {
+    }
+    bool k16 = (k == 16u);
+    if (k16) {
+        return (QttStr){(const uint8_t*)"control flow", 12u};
+    } else {
+    }
+    return (QttStr){(const uint8_t*)"declaration or typing rule", 26u};
+}
+
+QttStr diag_code_hint(uint32_t k) {
+    bool k01 = (k == 1u);
+    if (k01) {
+        return (QttStr){(const uint8_t*)"close every '(' and string; escapes are \\n \\t \\r \\0 \\\\ \\\" \\'", 60u};
+    } else {
+    }
+    bool k02 = (k == 2u);
+    if (k02) {
+        return (QttStr){(const uint8_t*)"rewrite the form exactly as shown in the message", 48u};
+    } else {
+    }
+    bool k03 = (k == 3u);
+    if (k03) {
+        return (QttStr){(const uint8_t*)"import paths are relative to the importing file, then to the current directory", 78u};
+    } else {
+    }
+    bool k04 = (k == 4u);
+    if (k04) {
+        return (QttStr){(const uint8_t*)"check the spelling; `qttc sig <file>` lists every fn with its parameter modes", 77u};
+    } else {
+    }
+    bool k05 = (k == 5u);
+    if (k05) {
+        return (QttStr){(const uint8_t*)"names are global across imported files; rename one definition", 61u};
+    } else {
+    }
+    bool k06 = (k == 6u);
+    if (k06) {
+        return (QttStr){(const uint8_t*)"`qttc sig <file> <name>` prints the expected parameters", 55u};
+    } else {
+    }
+    bool k07 = (k == 7u);
+    if (k07) {
+        return (QttStr){(const uint8_t*)"convert explicitly (u8_to_u32, u32_to_u8, nat_to_u32, fin_to_u32) or pass a value of the expected type", 102u};
+    } else {
+    }
+    bool k08 = (k == 8u);
+    if (k08) {
+        return (QttStr){(const uint8_t*)"annotate the expression with (the T e)", 38u};
+    } else {
+    }
+    bool k09 = (k == 9u);
+    if (k09) {
+        return (QttStr){(const uint8_t*)"get an index proof with (if_lt (h i n) (then ...) (else ...)) or index with a (Fin n)", 85u};
+    } else {
+    }
+    bool k10 = (k == 10u);
+    if (k10) {
+        return (QttStr){(const uint8_t*)"each recursive call must take a structural subterm (the k of (S k), the tail of cons) of a matched argument; use while in fn", 124u};
+    } else {
+    }
+    bool k11 = (k == 11u);
+    if (k11) {
+        return (QttStr){(const uint8_t*)"add the missing clauses or one wildcard clause (_ ...)", 54u};
+    } else {
+    }
+    bool k12 = (k == 12u);
+    if (k12) {
+        return (QttStr){(const uint8_t*)"use each linear (1) value exactly once: pass it, return it, or free it (dbuf_free, io_close, net_close); borrow with (read x) or (inout x) to keep it", 149u};
+    } else {
+    }
+    bool k13 = (k == 13u);
+    if (k13) {
+        return (QttStr){(const uint8_t*)"a place borrowed inout cannot be borrowed again in the same call; copy what you need first", 90u};
+    } else {
+    }
+    bool k14 = (k == 14u);
+    if (k14) {
+        return (QttStr){(const uint8_t*)"erased (0) values exist only in types and proofs; bind runtime values with 1 or w", 81u};
+    } else {
+    }
+    bool k15 = (k == 15u);
+    if (k15) {
+        return (QttStr){(const uint8_t*)"bind each nested call first: (let (w tmp) (f ...)), then pass tmp", 65u};
+    } else {
+    }
+    bool k16 = (k == 16u);
+    if (k16) {
+        return (QttStr){(const uint8_t*)"every path of a fn must end with (return x); nothing may follow return, break or continue", 89u};
+    } else {
+    }
+    return (QttStr){(const uint8_t*)"", 0u};
+}
+
+void buf_push_json_byte(DynBuf_uint8_t* restrict dst, uint8_t b) {
+    bool is_q = (b == (uint8_t)34u);
+    bool is_bs = (b == (uint8_t)92u);
+    bool esc1 = (is_q || is_bs);
+    if (esc1) {
+        DynBuf_uint8_t_push(dst, (uint8_t)92u);
+        DynBuf_uint8_t_push(dst, b);
+        return;
+    } else {
+    }
+    bool is_nl = (b == (uint8_t)10u);
+    if (is_nl) {
+        DynBuf_uint8_t_push(dst, (uint8_t)92u);
+        DynBuf_uint8_t_push(dst, (uint8_t)110u);
+        return;
+    } else {
+    }
+    bool is_tab = (b == (uint8_t)9u);
+    if (is_tab) {
+        DynBuf_uint8_t_push(dst, (uint8_t)92u);
+        DynBuf_uint8_t_push(dst, (uint8_t)116u);
+        return;
+    } else {
+    }
+    bool is_cr = (b == (uint8_t)13u);
+    if (is_cr) {
+        DynBuf_uint8_t_push(dst, (uint8_t)92u);
+        DynBuf_uint8_t_push(dst, (uint8_t)114u);
+        return;
+    } else {
+    }
+    bool ctl = (b < (uint8_t)32u);
+    if (ctl) {
+        buf_push_str(dst, (QttStr){(const uint8_t*)"\\u00", 4u});
+        uint32_t b32 = (uint32_t)(b);
+        uint32_t hi = (uint32_t)(b32 >> 4u);
+        uint32_t lo = (uint32_t)(b32 & 15u);
+        uint32_t hc = (uint32_t)(hi + 48u);
+        uint8_t hc8 = (uint8_t)(hc);
+        DynBuf_uint8_t_push(dst, hc8);
+        bool lo_big = (lo >= 10u);
+        uint32_t lc = 48u;
+        if (lo_big) {
+            lc = 87u;
+        } else {
+        }
+        uint32_t lc2 = (uint32_t)(lc + lo);
+        uint8_t lc8 = (uint8_t)(lc2);
+        DynBuf_uint8_t_push(dst, lc8);
+        return;
+    } else {
+    }
+    DynBuf_uint8_t_push(dst, b);
+}
+
+void buf_push_json_buf(DynBuf_uint8_t* restrict dst, const DynBuf_uint8_t* restrict src) {
+    DynBuf_uint8_t_push(dst, (uint8_t)34u);
+    uint32_t n = (src)->len;
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint8_t b = DynBuf_uint8_t_get(src, i);
+        buf_push_json_byte(dst, b);
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    DynBuf_uint8_t_push(dst, (uint8_t)34u);
+}
+
+void buf_push_json_str(DynBuf_uint8_t* restrict dst, QttStr s) {
+    DynBuf_uint8_t_push(dst, (uint8_t)34u);
+    uint32_t n = (s).len;
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint8_t b = (uint8_t)((i) < (s).len ? (s).data[i] : 0u);
+        buf_push_json_byte(dst, b);
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    DynBuf_uint8_t_push(dst, (uint8_t)34u);
+}
+
+void diag_path_to(const Comp* restrict c, DynBuf_uint8_t* restrict dst) {
+    uint32_t f = c->err_file;
+    uint32_t nf = (&c->src_files)->len;
+    bool ok = (f < nf);
+    if (ok) {
+        uint32_t sp = DynBuf_uint32_t_get(&c->src_files, f);
+        span_push_to(c, dst, sp);
+    } else {
+    }
+}
+
+void diag_flush(Comp* restrict c) {
+    bool has = c->has_err;
+    bool no = (!(has));
+    if (no) {
+        return;
+    } else {
+    }
+    uint32_t k = diag_classify(&c->err_buf);
+    QttStr code = diag_code_str(k);
+    QttStr hint = diag_code_hint(k);
+    uint32_t hlen = (hint).len;
+    bool has_hint = (hlen > 0u);
+    DynBuf_uint8_t path = DynBuf_uint8_t_new(64u);
+    diag_path_to(c, &path);
+    uint32_t ln = c->err_line;
+    uint32_t cl = c->err_col;
+    uint32_t eln = c->err_eline;
+    uint32_t ecl = c->err_ecol;
+    buf_push_buf(&c->diag_text, &path);
+    DynBuf_uint8_t_push(&c->diag_text, (uint8_t)58u);
+    buf_push_u32(&c->diag_text, ln);
+    DynBuf_uint8_t_push(&c->diag_text, (uint8_t)58u);
+    buf_push_u32(&c->diag_text, cl);
+    buf_push_str(&c->diag_text, (QttStr){(const uint8_t*)": error[", 8u});
+    buf_push_str(&c->diag_text, code);
+    buf_push_str(&c->diag_text, (QttStr){(const uint8_t*)"]: ", 3u});
+    buf_push_buf(&c->diag_text, &c->err_buf);
+    DynBuf_uint8_t_push(&c->diag_text, (uint8_t)10u);
+    if (has_hint) {
+        buf_push_str(&c->diag_text, (QttStr){(const uint8_t*)"  hint: ", 8u});
+        buf_push_str(&c->diag_text, hint);
+        DynBuf_uint8_t_push(&c->diag_text, (uint8_t)10u);
+    } else {
+    }
+    uint32_t cnt = c->diag_count;
+    bool not_first = (cnt > 0u);
+    if (not_first) {
+        DynBuf_uint8_t_push(&c->diag_json, (uint8_t)44u);
+    } else {
+    }
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)"\n    {\"code\": ", 14u});
+    buf_push_json_str(&c->diag_json, code);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"severity\": \"error\", \"file\": ", 31u});
+    buf_push_json_buf(&c->diag_json, &path);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"range\": {\"start\": {\"line\": ", 30u});
+    buf_push_u32(&c->diag_json, ln);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"col\": ", 9u});
+    buf_push_u32(&c->diag_json, cl);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)"}, \"end\": {\"line\": ", 19u});
+    buf_push_u32(&c->diag_json, eln);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"col\": ", 9u});
+    buf_push_u32(&c->diag_json, ecl);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)"}}, \"title\": ", 13u});
+    QttStr title = diag_code_title(k);
+    buf_push_json_str(&c->diag_json, title);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"message\": ", 13u});
+    buf_push_json_buf(&c->diag_json, &c->err_buf);
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"expected\": ", 14u});
+    uint32_t elen = (&c->err_exp)->len;
+    bool has_e = (elen > 0u);
+    if (has_e) {
+        buf_push_json_buf(&c->diag_json, &c->err_exp);
+    } else {
+        buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)"null", 4u});
+    }
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"found\": ", 11u});
+    uint32_t flen = (&c->err_fnd)->len;
+    bool has_f = (flen > 0u);
+    if (has_f) {
+        buf_push_json_buf(&c->diag_json, &c->err_fnd);
+    } else {
+        buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)"null", 4u});
+    }
+    buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)", \"hint\": ", 10u});
+    if (has_hint) {
+        buf_push_json_str(&c->diag_json, hint);
+    } else {
+        buf_push_str(&c->diag_json, (QttStr){(const uint8_t*)"null", 4u});
+    }
+    DynBuf_uint8_t_push(&c->diag_json, (uint8_t)125u);
+    free(path.data);
+    uint32_t cnt2 = (uint32_t)(cnt + 1u);
+    c->diag_count = cnt2;
+    c->has_err = false;
 }
 
 uint32_t u32list_push(Comp* restrict c, uint32_t head, uint32_t v) {
@@ -2856,14 +3823,17 @@ bool is_tok_delim(uint8_t b) {
 bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint32_t* restrict out_forms) {
     uint32_t n = (src)->len;
     uint32_t i = 0u;
-    uint32_t line = 1u;
+    uint32_t fidx = c->cur_file;
+    uint32_t fbase = (uint32_t)(fidx << 20u);
+    uint32_t line0 = (uint32_t)(fbase | 1u);
+    uint32_t line = line0;
     uint32_t col = 1u;
     DynBuf_uint32_t items_buf = DynBuf_uint32_t_new(256u);
     DynBuf_uint32_t frame_starts = DynBuf_uint32_t_new(32u);
     DynBuf_uint32_t frame_lines = DynBuf_uint32_t_new(32u);
     DynBuf_uint32_t frame_cols = DynBuf_uint32_t_new(32u);
     DynBuf_uint32_t_push(&frame_starts, 0u);
-    DynBuf_uint32_t_push(&frame_lines, 1u);
+    DynBuf_uint32_t_push(&frame_lines, line0);
     DynBuf_uint32_t_push(&frame_cols, 1u);
     bool ok = true;
     while (true) {
@@ -2967,8 +3937,9 @@ bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint
                 k = k2;
             }
             DynBuf_uint32_t_trunc(&items_buf, fstart);
+            uint32_t col_end = (uint32_t)(col + 1u);
             uint32_t node_id = (&c->sexps)->len;
-            SexpNode nd = (SexpNode){(SexpKind){ .tag = SexpKind_SkList }, fline, fcol, kid_start, cnt};
+            SexpNode nd = (SexpNode){(SexpKind){ .tag = SexpKind_SkList }, fline, fcol, kid_start, cnt, line, col_end};
             DynBuf_SexpNode_push(&c->sexps, nd);
             DynBuf_uint32_t_push(&items_buf, node_id);
             uint32_t i2_4 = (uint32_t)(i + 1u);
@@ -3094,7 +4065,7 @@ bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint
             uint32_t sp_id = pool_intern_buf(c, &sbuf);
             free(sbuf.data);
             uint32_t node_id_1 = (&c->sexps)->len;
-            SexpNode nd_1 = (SexpNode){(SexpKind){ .tag = SexpKind_SkStr }, cur_line, cur_col, sp_id, 0u};
+            SexpNode nd_1 = (SexpNode){(SexpKind){ .tag = SexpKind_SkStr }, cur_line, cur_col, sp_id, 0u, line, col};
             DynBuf_SexpNode_push(&c->sexps, nd_1);
             DynBuf_uint32_t_push(&items_buf, node_id_1);
             continue;
@@ -3201,7 +4172,7 @@ bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint
             uint32_t c5 = (uint32_t)(col + 1u);
             col = c5;
             uint32_t node_id_2 = (&c->sexps)->len;
-            SexpNode nd_2 = (SexpNode){(SexpKind){ .tag = SexpKind_SkNum }, cur_line, cur_col, ch_val, 0u};
+            SexpNode nd_2 = (SexpNode){(SexpKind){ .tag = SexpKind_SkNum }, cur_line, cur_col, ch_val, 0u, line, col};
             DynBuf_SexpNode_push(&c->sexps, nd_2);
             DynBuf_uint32_t_push(&items_buf, node_id_2);
             continue;
@@ -3243,7 +4214,7 @@ bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint
         col = c2_5;
         if (all_dig) {
             uint32_t node_id_3 = (&c->sexps)->len;
-            SexpNode nd_3 = (SexpNode){(SexpKind){ .tag = SexpKind_SkNum }, cur_line, cur_col, num_val, 0u};
+            SexpNode nd_3 = (SexpNode){(SexpKind){ .tag = SexpKind_SkNum }, cur_line, cur_col, num_val, 0u, line, col};
             DynBuf_SexpNode_push(&c->sexps, nd_3);
             DynBuf_uint32_t_push(&items_buf, node_id_3);
         } else {
@@ -3263,7 +4234,7 @@ bool parse_src(Comp* restrict c, const DynBuf_uint8_t* restrict src, DynBuf_uint
             }
             uint32_t sp_id_1 = pool_intern_slice(c, pool_off, tlen);
             uint32_t node_id_4 = (&c->sexps)->len;
-            SexpNode nd_4 = (SexpNode){(SexpKind){ .tag = SexpKind_SkAtom }, cur_line, cur_col, sp_id_1, 0u};
+            SexpNode nd_4 = (SexpNode){(SexpKind){ .tag = SexpKind_SkAtom }, cur_line, cur_col, sp_id_1, 0u, line, col};
             DynBuf_SexpNode_push(&c->sexps, nd_4);
             DynBuf_uint32_t_push(&items_buf, node_id_4);
         }
@@ -3319,6 +4290,47 @@ bool is_visited_import(const Comp* restrict c, uint32_t path_span) {
         i = i2;
     }
     return false;
+}
+
+uint32_t src_file_register(Comp* restrict c, uint32_t path_sp) {
+    uint32_t idx = (&c->src_files)->len;
+    DynBuf_uint32_t_push(&c->src_files, path_sp);
+    c->cur_file = idx;
+    return idx;
+}
+
+uint32_t src_content_key(Comp* restrict c, const DynBuf_uint8_t* restrict src) {
+    uint32_t n = (src)->len;
+    uint32_t h1 = 2166136261u;
+    uint32_t h2 = 5381u;
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= n);
+        if (done) {
+            break;
+        } else {
+        }
+        uint8_t b = DynBuf_uint8_t_get(src, i);
+        uint32_t b32 = (uint32_t)(b);
+        uint32_t x1 = (uint32_t)(h1 ^ b32);
+        uint32_t m1 = (uint32_t)(x1 * 16777619u);
+        h1 = m1;
+        uint32_t m2 = (uint32_t)(h2 * 33u);
+        uint32_t a2 = (uint32_t)(m2 + b32);
+        h2 = a2;
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    DynBuf_uint8_t kb = DynBuf_uint8_t_new(40u);
+    buf_push_str(&kb, (QttStr){(const uint8_t*)"#content:", 9u});
+    buf_push_u32(&kb, h1);
+    DynBuf_uint8_t_push(&kb, (uint8_t)58u);
+    buf_push_u32(&kb, h2);
+    DynBuf_uint8_t_push(&kb, (uint8_t)58u);
+    buf_push_u32(&kb, n);
+    uint32_t k = pool_intern_buf(c, &kb);
+    free(kb.data);
+    return k;
 }
 
 bool expand_imports(Comp* restrict c, const DynBuf_uint32_t* restrict forms, const DynBuf_uint8_t* restrict base_dir, DynBuf_uint32_t* restrict out_forms) {
@@ -3412,13 +4424,48 @@ bool expand_imports(Comp* restrict c, const DynBuf_uint32_t* restrict forms, con
                     bool fail_read = (!(rok));
                     if (fail_read) {
                         free(sub_src.data);
+                        bool es = err_at_start(c, arg);
+                        if (es) {
+                            err_append_str(c, (QttStr){(const uint8_t*)"cannot import \"", 15u});
+                            err_append_span(c, rel_sp);
+                            err_append_str(c, (QttStr){(const uint8_t*)"\": no such file (looked for ", 28u});
+                            DynBuf_uint8_t tried = DynBuf_uint8_t_new(64u);
+                            if (not_abs_rel) {
+                                buf_push_buf(&tried, base_dir);
+                            } else {
+                            }
+                            span_push_to(c, &tried, rel_sp);
+                            DynBuf_uint8_t tried_n = DynBuf_uint8_t_new(64u);
+                            path_normalize(&tried, &tried_n);
+                            free(tried.data);
+                            buf_push_buf(&c->err_buf, &tried_n);
+                            free(tried_n.data);
+                            if (try_fb) {
+                                err_append_str(c, (QttStr){(const uint8_t*)" and ", 5u});
+                                buf_push_buf(&c->err_buf, &cand);
+                            } else {
+                            }
+                            err_append_str(c, (QttStr){(const uint8_t*)")", 1u});
+                        } else {
+                        }
                         free(cand.data);
-                        err_at(c, d, (QttStr){(const uint8_t*)"cannot import file", 18u});
                         (void)out_forms;
                         return false;
                     } else {
                     }
                     DynBuf_uint32_t_push(&c->visited_imports, fp_span);
+                    uint32_t ckey = src_content_key(c, &sub_src);
+                    bool dup_content = is_visited_import(c, ckey);
+                    if (dup_content) {
+                        free(sub_src.data);
+                        free(cand.data);
+                        uint32_t i2 = (uint32_t)(i + 1u);
+                        i = i2;
+                        continue;
+                    } else {
+                    }
+                    DynBuf_uint32_t_push(&c->visited_imports, ckey);
+                    uint32_t _fi = src_file_register(c, fp_span);
                     DynBuf_uint8_t sub_dir = DynBuf_uint8_t_new(64u);
                     path_dirname(&cand, &sub_dir);
                     free(cand.data);
@@ -3430,6 +4477,7 @@ bool expand_imports(Comp* restrict c, const DynBuf_uint32_t* restrict forms, con
                         free(sub_forms.data);
                         free(sub_dir.data);
                         (void)out_forms;
+                        (void)_fi;
                         return false;
                     }
                     bool eok = expand_imports(c, &sub_forms, &sub_dir, out_forms);
@@ -3437,15 +4485,17 @@ bool expand_imports(Comp* restrict c, const DynBuf_uint32_t* restrict forms, con
                     free(sub_dir.data);
                     if (eok) {
                     } else {
+                        (void)_fi;
                         return false;
                     }
+                    (void)_fi;
                 }
             }
         } else {
             DynBuf_uint32_t_push(out_forms, d);
         }
-        uint32_t i2 = (uint32_t)(i + 1u);
-        i = i2;
+        uint32_t i2_1 = (uint32_t)(i + 1u);
+        i = i2_1;
     }
     return true;
 }
@@ -6181,9 +7231,17 @@ void elab_type_mismatch(Comp* restrict c, Ctx ctx, uint32_t e, uint32_t exp_v, u
         err_append_str(c, (QttStr){(const uint8_t*)"type mismatch in '", 18u});
         err_append_sexp(c, e);
         err_append_str(c, (QttStr){(const uint8_t*)"': expected ", 12u});
-        err_append_val(c, ctx, exp_v);
+        DynBuf_uint8_t te = DynBuf_uint8_t_new(64u);
+        ctx_show_val_to_buf(c, ctx, exp_v, &te);
+        buf_push_buf(&c->err_buf, &te);
+        buf_push_buf(&c->err_exp, &te);
+        free(te.data);
         err_append_str(c, (QttStr){(const uint8_t*)", found ", 8u});
-        err_append_val(c, ctx, fnd_v);
+        DynBuf_uint8_t tf = DynBuf_uint8_t_new(64u);
+        ctx_show_val_to_buf(c, ctx, fnd_v, &tf);
+        buf_push_buf(&c->err_buf, &tf);
+        buf_push_buf(&c->err_fnd, &tf);
+        free(tf.data);
     } else {
     }
 }
@@ -6208,6 +7266,8 @@ bool elab_check_arity(Comp* restrict c, uint32_t e, uint32_t expected) {
         err_append_u32(c, expected);
         err_append_str(c, (QttStr){(const uint8_t*)" arguments, got ", 16u});
         err_append_u32(c, got);
+        err_set_expected_u32(c, expected);
+        err_set_found_u32(c, got);
     } else {
     }
     return false;
@@ -10057,6 +11117,21 @@ uint32_t rt_index(Comp* restrict c, uint32_t e, uint32_t n_val, uint32_t i_s, bo
     }
 }
 
+void err_arity(Comp* restrict c, uint32_t e, uint32_t name_sp, uint32_t nargs, uint32_t expected) {
+    bool es = err_at_start(c, e);
+    if (es) {
+        err_append_str(c, (QttStr){(const uint8_t*)"wrong number of arguments to '", 30u});
+        err_append_span(c, name_sp);
+        err_append_str(c, (QttStr){(const uint8_t*)"': expected ", 12u});
+        err_append_u32(c, expected);
+        err_append_str(c, (QttStr){(const uint8_t*)", found ", 8u});
+        err_append_u32(c, nargs);
+        err_set_expected_u32(c, expected);
+        err_set_found_u32(c, nargs);
+    } else {
+    }
+}
+
 ExprRes rt_call(Comp* restrict c, uint32_t e, uint32_t fi, uint32_t arg_offset, uint32_t nargs) {
     FnSigNode sig = DynBuf_FnSigNode_get(&c->fns, fi);
     uint32_t fname = sig.name;
@@ -10065,10 +11140,9 @@ ExprRes rt_call(Comp* restrict c, uint32_t e, uint32_t fi, uint32_t arg_offset, 
     uint32_t ret_tm = sig.ret_tm;
     bool bad_ar = (nargs != plen);
     if (bad_ar) {
-        err_at(c, e, (QttStr){(const uint8_t*)"wrong number of arguments in call", 33u});
+        err_arity(c, e, fname, nargs, plen);
         ExprRes r = (ExprRes){false, 0u, 0u, 0u, false, 0u};
         (void)arg_offset;
-        (void)fname;
         (void)pstart;
         (void)ret_tm;
         return r;
@@ -10078,7 +11152,6 @@ ExprRes rt_call(Comp* restrict c, uint32_t e, uint32_t fi, uint32_t arg_offset, 
     bool nex = (!(ex_ok));
     if (nex) {
         ExprRes r_1 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-        (void)fname;
         (void)ret_tm;
         return r_1;
     } else {
@@ -10195,7 +11268,6 @@ ExprRes rt_call(Comp* restrict c, uint32_t e, uint32_t fi, uint32_t arg_offset, 
     if (failed) {
         free(cargs.data);
         ExprRes r_2 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
-        (void)fname;
         (void)ret_tm;
         return r_2;
     } else {
@@ -10678,8 +11750,193 @@ bool rt_check_arity(Comp* restrict c, uint32_t e, uint32_t nargs, uint32_t expec
         return true;
     } else {
     }
-    err_at(c, e, (QttStr){(const uint8_t*)"wrong number of arguments", 25u});
+    uint32_t hsp = sexp_head_span(c, e);
+    err_arity(c, e, hsp, nargs, expected);
     return false;
+}
+
+uint32_t edit_distance(const DynBuf_uint8_t* restrict a, const DynBuf_uint8_t* restrict b) {
+    uint32_t la = (a)->len;
+    uint32_t lb = (b)->len;
+    uint32_t lb1 = (uint32_t)(lb + 1u);
+    DynBuf_uint32_t prev = DynBuf_uint32_t_new(lb1);
+    DynBuf_uint32_t cur = DynBuf_uint32_t_new(lb1);
+    uint32_t j = 0u;
+    while (true) {
+        bool jd = (j > lb);
+        if (jd) {
+            break;
+        } else {
+        }
+        DynBuf_uint32_t_push(&prev, j);
+        DynBuf_uint32_t_push(&cur, 0u);
+        uint32_t j2 = (uint32_t)(j + 1u);
+        j = j2;
+    }
+    uint32_t i = 1u;
+    while (true) {
+        bool id = (i > la);
+        if (id) {
+            break;
+        } else {
+        }
+        DynBuf_uint32_t_set(&cur, 0u, i);
+        uint32_t im1 = (uint32_t)(i - 1u);
+        uint8_t ca = DynBuf_uint8_t_get(a, im1);
+        j = 1u;
+        while (true) {
+            bool jd_1 = (j > lb);
+            if (jd_1) {
+                break;
+            } else {
+            }
+            uint32_t jm1 = (uint32_t)(j - 1u);
+            uint8_t cb = DynBuf_uint8_t_get(b, jm1);
+            bool same = (ca == cb);
+            uint32_t cost = 1u;
+            if (same) {
+                cost = 0u;
+            } else {
+            }
+            uint32_t del0 = DynBuf_uint32_t_get(&prev, j);
+            uint32_t del = (uint32_t)(del0 + 1u);
+            uint32_t ins0 = DynBuf_uint32_t_get(&cur, jm1);
+            uint32_t ins = (uint32_t)(ins0 + 1u);
+            uint32_t sub0 = DynBuf_uint32_t_get(&prev, jm1);
+            uint32_t sub = (uint32_t)(sub0 + cost);
+            uint32_t best = del;
+            bool l1 = (ins < best);
+            if (l1) {
+                best = ins;
+            } else {
+            }
+            bool l2 = (sub < best);
+            if (l2) {
+                best = sub;
+            } else {
+            }
+            DynBuf_uint32_t_set(&cur, j, best);
+            uint32_t j2_1 = (uint32_t)(j + 1u);
+            j = j2_1;
+        }
+        j = 0u;
+        while (true) {
+            bool jd_2 = (j > lb);
+            if (jd_2) {
+                break;
+            } else {
+            }
+            uint32_t cv = DynBuf_uint32_t_get(&cur, j);
+            DynBuf_uint32_t_set(&prev, j, cv);
+            uint32_t j2_2 = (uint32_t)(j + 1u);
+            j = j2_2;
+        }
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    uint32_t d = DynBuf_uint32_t_get(&prev, lb);
+    free(prev.data);
+    free(cur.data);
+    return d;
+}
+
+uint32_t suggest_try(const DynBuf_uint8_t* restrict target, const DynBuf_uint8_t* restrict cand, DynBuf_uint8_t* restrict best, uint32_t best_d) {
+    uint32_t d = edit_distance(target, cand);
+    bool closer = (d < best_d);
+    if (closer) {
+        (best)->len = 0u;
+        buf_push_buf(best, cand);
+        return d;
+    } else {
+    }
+    return best_d;
+}
+
+QttStr rt_primitive_names(void) {
+    return (QttStr){(const uint8_t*)"add32 and32 andb arr_get arr_set assign break consume continue dbuf_clear dbuf_free dbuf_get dbuf_len dbuf_new dbuf_pop dbuf_push dbuf_set dbuf_trunc div32 eq32 eq8 fin_shift fin_to_nat fin_to_u32 fin_weaken for ge32 ge8 get gt32 gt8 if if_lt io_argc io_argv io_close io_file_size io_flush_stderr io_flush_stdout io_fsync io_is_valid io_open_append io_open_read io_open_rw io_open_write io_print_stderr io_print_stdout io_random_bytes io_read_buf io_read_byte io_read_stdin_byte io_remove io_seek io_truncate io_write_buf le32 le8 let local lt32 lt8 match mod32 mul32 nat_add nat_to_u32 ne32 ne8 net_close net_is_valid net_local_port net_recv_buf net_send_buf net_set_recv_timeout net_tcp_accept net_tcp_connect net_tcp_listen net_udp_bind net_udp_recv_from net_udp_send_to notb or32 orb return set! setf shl32 shr32 str_eq str_get str_len sub32 time_now_mono_ms time_now_unix_sec u32_to_nat u32_to_u8 u8_to_u32 unpack var while xor32", 934u};
+}
+
+bool suggest_name(const Comp* restrict c, uint32_t name_sp, DynBuf_uint8_t* restrict out) {
+    DynBuf_uint8_t target = DynBuf_uint8_t_new(32u);
+    span_push_to(c, &target, name_sp);
+    uint32_t tl = (&target)->len;
+    DynBuf_uint8_t cand = DynBuf_uint8_t_new(32u);
+    uint32_t best_d = 4294967295u;
+    uint32_t nf = (&c->fns)->len;
+    uint32_t i = 0u;
+    while (true) {
+        bool done = (i >= nf);
+        if (done) {
+            break;
+        } else {
+        }
+        FnSigNode f = DynBuf_FnSigNode_get(&c->fns, i);
+        uint32_t fnm = f.name;
+        (&cand)->len = 0u;
+        span_push_to(c, &cand, fnm);
+        uint32_t nb = suggest_try(&target, &cand, out, best_d);
+        best_d = nb;
+        uint32_t i2 = (uint32_t)(i + 1u);
+        i = i2;
+    }
+    uint32_t ng = (&c->gdefs)->len;
+    i = 0u;
+    while (true) {
+        bool done_1 = (i >= ng);
+        if (done_1) {
+            break;
+        } else {
+        }
+        GDefNode gd = DynBuf_GDefNode_get(&c->gdefs, i);
+        uint32_t gnm = gd.name;
+        (&cand)->len = 0u;
+        span_push_to(c, &cand, gnm);
+        uint32_t nb_1 = suggest_try(&target, &cand, out, best_d);
+        best_d = nb_1;
+        uint32_t i2_1 = (uint32_t)(i + 1u);
+        i = i2_1;
+    }
+    QttStr prims = rt_primitive_names();
+    uint32_t pl = (prims).len;
+    (&cand)->len = 0u;
+    i = 0u;
+    while (true) {
+        bool at_end = (i >= pl);
+        bool flush = at_end;
+        if (at_end) {
+        } else {
+            uint8_t ch = (uint8_t)((i) < (prims).len ? (prims).data[i] : 0u);
+            bool sp = (ch == (uint8_t)32u);
+            if (sp) {
+                flush = true;
+            } else {
+                DynBuf_uint8_t_push(&cand, ch);
+            }
+        }
+        if (flush) {
+            uint32_t nb_2 = suggest_try(&target, &cand, out, best_d);
+            best_d = nb_2;
+            (&cand)->len = 0u;
+        } else {
+        }
+        if (at_end) {
+            break;
+        } else {
+        }
+        uint32_t i2_2 = (uint32_t)(i + 1u);
+        i = i2_2;
+    }
+    free(cand.data);
+    free(target.data);
+    uint32_t lim0 = (uint32_t)(tl / 3u);
+    uint32_t lim = lim0;
+    bool lz = (lim == 0u);
+    if (lz) {
+        lim = 1u;
+    } else {
+    }
+    bool ok = (best_d <= lim);
+    return ok;
 }
 
 QttStr binop_u32_op(const Comp* restrict c, uint32_t sp) {
@@ -13896,7 +15153,22 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
         return r_229;
     } else {
     }
-    err_at(c, e, (QttStr){(const uint8_t*)"unknown function or operation", 29u});
+    bool es_1 = err_at_start(c, e);
+    if (es_1) {
+        err_append_str(c, (QttStr){(const uint8_t*)"unknown function or operation '", 31u});
+        err_append_span(c, hsp);
+        err_append_str(c, (QttStr){(const uint8_t*)"'", 1u});
+        DynBuf_uint8_t sug = DynBuf_uint8_t_new(32u);
+        bool has_sug = suggest_name(c, hsp, &sug);
+        if (has_sug) {
+            err_append_str(c, (QttStr){(const uint8_t*)"; did you mean '", 16u});
+            buf_push_buf(&c->err_buf, &sug);
+            err_append_str(c, (QttStr){(const uint8_t*)"'?", 2u});
+        } else {
+        }
+        free(sug.data);
+    } else {
+    }
     ExprRes r_230 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
     return r_230;
 }
@@ -17430,7 +18702,9 @@ void emit_bodies_with_args(const DynBuf_uint8_t* restrict bodies, DynBuf_uint8_t
     }
 }
 
-bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const DynBuf_uint8_t* restrict base_dir) {
+bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const DynBuf_uint8_t* restrict base_dir, uint32_t main_sp) {
+    uint32_t prel_sp = pool_intern_str(c, (QttStr){(const uint8_t*)"<prelude>", 9u});
+    uint32_t _f0 = src_file_register(c, prel_sp);
     DynBuf_uint8_t prel_src = DynBuf_uint8_t_new(512u);
     buf_push_str(&prel_src, (QttStr){(const uint8_t*)"(def add (params (w n Nat) (w m Nat)) (ret Nat) (match n (Z m) ((S k) (S (add k m)))))\n", 87u});
     buf_push_str(&prel_src, (QttStr){(const uint8_t*)"(def ltb (params (w a Nat) (w b Nat)) (ret Nat) (match b (Z 0) ((S b1) (match a (Z 1) ((S a1) (ltb a1 b1))))))\n", 111u});
@@ -17443,9 +18717,14 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
         free(prel_forms.data);
         (void)src;
         (void)base_dir;
+        (void)main_sp;
+        (void)_f0;
         return false;
     } else {
     }
+    uint32_t _f1 = src_file_register(c, main_sp);
+    uint32_t main_key = src_content_key(c, src);
+    DynBuf_uint32_t_push(&c->visited_imports, main_key);
     DynBuf_uint32_t raw_forms = DynBuf_uint32_t_new(128u);
     bool pok2 = parse_src(c, src, &raw_forms);
     bool _a95 = (!(pok2));
@@ -17453,6 +18732,8 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
         free(raw_forms.data);
         free(prel_forms.data);
         (void)base_dir;
+        (void)_f0;
+        (void)_f1;
         return false;
     } else {
     }
@@ -17463,6 +18744,8 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     if (_a96) {
         free(user_forms.data);
         free(prel_forms.data);
+        (void)_f0;
+        (void)_f1;
         return false;
     } else {
     }
@@ -17490,6 +18773,8 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     bool _a101 = (!(ok));
     if (_a101) {
         free(user_forms.data);
+        (void)_f0;
+        (void)_f1;
         return false;
     } else {
     }
@@ -17522,6 +18807,8 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     bool _a107 = (!(ok));
     if (_a107) {
         free(fn_sexps.data);
+        (void)_f0;
+        (void)_f1;
         return false;
     } else {
     }
@@ -17564,6 +18851,8 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     free(fn_sexps.data);
     bool _a115 = (!(ok));
     if (_a115) {
+        (void)_f0;
+        (void)_f1;
         return false;
     } else {
     }
@@ -17582,11 +18871,25 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
         bool _a120 = rt_check_fn_body(c, _a117, _a118, _a119);
         bool _a121 = (!(_a120));
         if (_a121) {
-            return false;
+            ok = false;
+            diag_flush(c);
+            uint32_t nerr = c->diag_count;
+            bool too_many = (nerr >= 20u);
+            if (too_many) {
+                break;
+            } else {
+            }
         } else {
         }
         uint32_t _a122 = (uint32_t)(i + 1u);
         i = _a122;
+    }
+    bool _a122b = (!(ok));
+    if (_a122b) {
+        (void)_f0;
+        (void)_f1;
+        return false;
+    } else {
     }
     buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"/* Generated by qttc. Erased (multiplicity 0) terms and all proofs are gone.\n", 77u});
     buf_push_str(&c->out_c, (QttStr){(const uint8_t*)"   No heap, no GC, no reference counting, no runtime library. */\n", 65u});
@@ -17800,6 +19103,8 @@ bool compile_program(Comp* restrict c, const DynBuf_uint8_t* restrict src, const
     } else {
         buf_push_buf(&c->out_c, &c->bodies_c);
     }
+    (void)_f0;
+    (void)_f1;
     return true;
 }
 
@@ -17810,36 +19115,146 @@ void print_err_str(QttStr s) {
     free(b.data);
 }
 
+void print_usage(void) {
+    print_err_str((QttStr){(const uint8_t*)"usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc explain <CODE|all>\n", 118u});
+}
+
+uint32_t explain_code(const DynBuf_uint8_t* restrict code) {
+    bool all = buf_eq_str(code, (QttStr){(const uint8_t*)"all", 3u});
+    DynBuf_uint8_t out = DynBuf_uint8_t_new(512u);
+    bool found = false;
+    uint32_t k = 1u;
+    while (true) {
+        bool done = (k > 17u);
+        if (done) {
+            break;
+        } else {
+        }
+        QttStr cs = diag_code_str(k);
+        bool same = buf_eq_str(code, cs);
+        bool show = (all || same);
+        if (show) {
+            found = true;
+            buf_push_str(&out, cs);
+            buf_push_str(&out, (QttStr){(const uint8_t*)": ", 2u});
+            QttStr title = diag_code_title(k);
+            buf_push_str(&out, title);
+            DynBuf_uint8_t_push(&out, (uint8_t)10u);
+            QttStr hint = diag_code_hint(k);
+            uint32_t hl = (hint).len;
+            bool has_h = (hl > 0u);
+            if (has_h) {
+                buf_push_str(&out, (QttStr){(const uint8_t*)"  fix: ", 7u});
+                buf_push_str(&out, hint);
+                DynBuf_uint8_t_push(&out, (uint8_t)10u);
+            } else {
+            }
+        } else {
+        }
+        uint32_t k2 = (uint32_t)(k + 1u);
+        k = k2;
+    }
+    if (found) {
+        qtt_write_buf(stdout, &out);
+        free(out.data);
+        return 0u;
+    } else {
+    }
+    free(out.data);
+    print_err_str((QttStr){(const uint8_t*)"error: unknown error code (try `qttc explain all`)\n", 51u});
+    return 2u;
+}
+
 int main(int qtt_argc, char** qtt_argv) {
     qtt_g_argc = qtt_argc;
     qtt_g_argv = qtt_argv;
     uint32_t argc = (qtt_g_argc > 0 ? (uint32_t)qtt_g_argc : 0u);
     bool _a141 = (argc < 3u);
     if (_a141) {
-        print_err_str((QttStr){(const uint8_t*)"usage: qttc check <file.qtt>\n       qttc build <file.qtt> [-o out.c]\n", 69u});
+        print_usage();
         return (int)2u;
     } else {
     }
     DynBuf_uint8_t cmd = DynBuf_uint8_t_new(16u);
-    DynBuf_uint8_t in_path = DynBuf_uint8_t_new(128u);
     bool g1 = qtt_argv_push(1u, &cmd);
-    bool g2 = qtt_argv_push(2u, &in_path);
-    bool _a142 = (g1 && g2);
-    bool _a143 = (!(_a142));
-    if (_a143) {
-        free(cmd.data);
-        free(in_path.data);
+    bool is_check = buf_eq_str(&cmd, (QttStr){(const uint8_t*)"check", 5u});
+    bool is_build = buf_eq_str(&cmd, (QttStr){(const uint8_t*)"build", 5u});
+    bool is_explain = buf_eq_str(&cmd, (QttStr){(const uint8_t*)"explain", 7u});
+    free(cmd.data);
+    if (is_explain) {
+        DynBuf_uint8_t code = DynBuf_uint8_t_new(16u);
+        bool g2 = qtt_argv_push(2u, &code);
+        uint32_t xr = explain_code(&code);
+        free(code.data);
+        (void)g1;
+        (void)is_check;
+        (void)is_build;
+        (void)g2;
+        return (int)xr;
+    } else {
+    }
+    bool _a144 = (is_check || is_build);
+    bool _a145 = (!(_a144));
+    bool _a145b = (!(g1));
+    bool _a145c = (_a145 || _a145b);
+    if (_a145c) {
+        print_usage();
         return (int)2u;
     } else {
     }
-    bool is_check = buf_eq_str(&cmd, (QttStr){(const uint8_t*)"check", 5u});
-    bool is_build = buf_eq_str(&cmd, (QttStr){(const uint8_t*)"build", 5u});
-    bool _a144 = (is_check || is_build);
-    bool _a145 = (!(_a144));
-    if (_a145) {
-        print_err_str((QttStr){(const uint8_t*)"usage: qttc check <file.qtt>\n       qttc build <file.qtt> [-o out.c]\n", 69u});
-        free(cmd.data);
+    DynBuf_uint8_t in_path = DynBuf_uint8_t_new(128u);
+    DynBuf_uint8_t out_path = DynBuf_uint8_t_new(128u);
+    bool json = false;
+    bool have_in = false;
+    bool have_out = false;
+    bool bad_args = false;
+    uint32_t ai = 2u;
+    while (true) {
+        bool adone = (ai >= argc);
+        if (adone) {
+            break;
+        } else {
+        }
+        DynBuf_uint8_t arg = DynBuf_uint8_t_new(64u);
+        bool ga = qtt_argv_push(ai, &arg);
+        bool is_json = buf_eq_str(&arg, (QttStr){(const uint8_t*)"--json", 6u});
+        bool is_o = buf_eq_str(&arg, (QttStr){(const uint8_t*)"-o", 2u});
+        if (is_json) {
+            json = true;
+        } else {
+            if (is_o) {
+                uint32_t oi = (uint32_t)(ai + 1u);
+                bool no_val = (oi >= argc);
+                bool out_twice = (no_val || have_out);
+                bool o_bad = (out_twice || is_check);
+                if (o_bad) {
+                    bad_args = true;
+                } else {
+                    bool go = qtt_argv_push(oi, &out_path);
+                    have_out = true;
+                    ai = oi;
+                    (void)go;
+                }
+            } else {
+                if (have_in) {
+                    bad_args = true;
+                } else {
+                    buf_push_buf(&in_path, &arg);
+                    have_in = true;
+                }
+            }
+        }
+        free(arg.data);
+        uint32_t ai2 = (uint32_t)(ai + 1u);
+        ai = ai2;
+        (void)ga;
+    }
+    bool no_in = (!(have_in));
+    bool _a143 = (bad_args || no_in);
+    if (_a143) {
+        print_usage();
         free(in_path.data);
+        free(out_path.data);
         return (int)2u;
     } else {
     }
@@ -17854,8 +19269,8 @@ int main(int qtt_argc, char** qtt_argv) {
         qtt_write_buf(stderr, &em);
         free(em.data);
         free(src.data);
-        free(cmd.data);
         free(in_path.data);
+        free(out_path.data);
         return (int)2u;
     } else {
     }
@@ -17867,100 +19282,99 @@ int main(int qtt_argc, char** qtt_argv) {
     uint32_t ip_sp = pool_intern_buf(&comp, &norm_in);
     free(norm_in.data);
     DynBuf_uint32_t_push(&comp.visited_imports, ip_sp);
-    bool ok = compile_program(&comp, &src, &base_dir);
+    uint32_t disp_sp = pool_intern_buf(&comp, &in_path);
+    bool ok = compile_program(&comp, &src, &base_dir, disp_sp);
     free(src.data);
     free(base_dir.data);
     bool _a147 = (!(ok));
     if (_a147) {
+        diag_flush(&comp);
+        uint32_t nd0 = comp.diag_count;
+        bool none0 = (nd0 == 0u);
+        if (none0) {
+            bool es0 = err_start(&comp, 1048577u, 1u);
+            err_append_str(&comp, (QttStr){(const uint8_t*)"internal: compilation failed without a diagnostic", 49u});
+            diag_flush(&comp);
+            (void)es0;
+        } else {
+        }
         DynBuf_uint8_t em_1 = DynBuf_uint8_t_new(256u);
-        buf_push_buf(&em_1, &in_path);
-        DynBuf_uint8_t_push(&em_1, (uint8_t)58u);
-        buf_push_buf(&em_1, &comp.err_buf);
-        DynBuf_uint8_t_push(&em_1, (uint8_t)10u);
+        if (json) {
+            buf_push_str(&em_1, (QttStr){(const uint8_t*)"{\"version\": 1, \"ok\": false, \"file\": ", 36u});
+            buf_push_json_buf(&em_1, &in_path);
+            buf_push_str(&em_1, (QttStr){(const uint8_t*)", \"error_count\": ", 17u});
+            uint32_t ndj = comp.diag_count;
+            buf_push_u32(&em_1, ndj);
+            buf_push_str(&em_1, (QttStr){(const uint8_t*)", \"diagnostics\": [", 18u});
+            buf_push_buf(&em_1, &comp.diag_json);
+            buf_push_str(&em_1, (QttStr){(const uint8_t*)"\n  ]}\n", 6u});
+        } else {
+            buf_push_buf(&em_1, &comp.diag_text);
+            uint32_t ndt = comp.diag_count;
+            bool many = (ndt > 1u);
+            if (many) {
+                buf_push_u32(&em_1, ndt);
+                buf_push_str(&em_1, (QttStr){(const uint8_t*)" errors\n", 8u});
+            } else {
+            }
+        }
         qtt_write_buf(stderr, &em_1);
         free(em_1.data);
         comp_free(comp);
-        free(cmd.data);
         free(in_path.data);
+        free(out_path.data);
         return (int)1u;
     } else {
     }
-    bool _a148 = (argc == 3u);
-    bool _a149 = (is_check && _a148);
-    if (_a149) {
+    if (is_check) {
         DynBuf_uint8_t om = DynBuf_uint8_t_new(128u);
-        buf_push_str(&om, (QttStr){(const uint8_t*)"ok: ", 4u});
-        buf_push_buf(&om, &in_path);
-        DynBuf_uint8_t_push(&om, (uint8_t)10u);
+        if (json) {
+            buf_push_str(&om, (QttStr){(const uint8_t*)"{\"version\": 1, \"ok\": true, \"file\": ", 35u});
+            buf_push_json_buf(&om, &in_path);
+            buf_push_str(&om, (QttStr){(const uint8_t*)", \"error_count\": 0, \"diagnostics\": []}\n", 39u});
+        } else {
+            buf_push_str(&om, (QttStr){(const uint8_t*)"ok: ", 4u});
+            buf_push_buf(&om, &in_path);
+            DynBuf_uint8_t_push(&om, (uint8_t)10u);
+        }
         qtt_write_buf(stdout, &om);
         free(om.data);
         comp_free(comp);
-        free(cmd.data);
         free(in_path.data);
+        free(out_path.data);
         return (int)0u;
     } else {
     }
-    bool _a150 = (argc == 3u);
-    bool _a151 = (is_build && _a150);
-    if (_a151) {
+    bool to_stdout = (!(have_out));
+    if (to_stdout) {
         qtt_write_buf(stdout, &comp.out_c);
         comp_free(comp);
-        free(cmd.data);
         free(in_path.data);
+        free(out_path.data);
         return (int)0u;
     } else {
     }
-    bool _a152 = (argc == 5u);
-    bool _a153 = (is_build && _a152);
-    if (_a153) {
-        DynBuf_uint8_t flag = DynBuf_uint8_t_new(16u);
-        DynBuf_uint8_t out_path = DynBuf_uint8_t_new(128u);
-        bool g3 = qtt_argv_push(3u, &flag);
-        bool g4 = qtt_argv_push(4u, &out_path);
-        bool is_o = buf_eq_str(&flag, (QttStr){(const uint8_t*)"-o", 2u});
-        free(flag.data);
-        bool _a154 = (g3 && g4);
-        bool _a155 = (_a154 && is_o);
-        bool _a156 = (!(_a155));
-        if (_a156) {
-            print_err_str((QttStr){(const uint8_t*)"usage: qttc check <file.qtt>\n       qttc build <file.qtt> [-o out.c]\n", 69u});
-            free(out_path.data);
-            comp_free(comp);
-            free(cmd.data);
-            free(in_path.data);
-            return (int)2u;
-        } else {
-        }
-        FILE* wf = qtt_open_file(&out_path, "wb");
-        bool valid = (wf != NULL);
-        bool _a157 = (!(valid));
-        if (_a157) {
-            if (wf) fclose(wf);
-            print_err_str((QttStr){(const uint8_t*)"error: cannot write output file\n", 32u});
-            free(out_path.data);
-            comp_free(comp);
-            free(cmd.data);
-            free(in_path.data);
-            return (int)2u;
-        } else {
-        }
-        bool wok = qtt_write_buf(wf, &comp.out_c);
+    FILE* wf = qtt_open_file(&out_path, "wb");
+    bool valid = (wf != NULL);
+    bool _a157 = (!(valid));
+    if (_a157) {
         if (wf) fclose(wf);
-        free(out_path.data);
+        print_err_str((QttStr){(const uint8_t*)"error: cannot write output file\n", 32u});
         comp_free(comp);
-        free(cmd.data);
         free(in_path.data);
-        if (wok) {
-            return (int)0u;
-        } else {
-            return (int)2u;
-        }
+        free(out_path.data);
+        return (int)2u;
     } else {
     }
-    print_err_str((QttStr){(const uint8_t*)"usage: qttc check <file.qtt>\n       qttc build <file.qtt> [-o out.c]\n", 69u});
+    bool wok = qtt_write_buf(wf, &comp.out_c);
+    if (wf) fclose(wf);
     comp_free(comp);
-    free(cmd.data);
     free(in_path.data);
+    free(out_path.data);
+    if (wok) {
+        return (int)0u;
+    } else {
+    }
     return (int)2u;
 }
 

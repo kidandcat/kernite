@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=41
+TOTAL=42
 
 check_no_runtime() {
     local cfile="$1"
@@ -3982,5 +3982,129 @@ if ! grep -Fq "#define QTT_TRAP() abort()" "$OUT_DIR/dbuf_get_oob.c"; then
     exit 1
 fi
 echo "  [41/$TOTAL] ok: runtime_safety_total_arith_and_dynbuf_traps (div/mod/shift/str_get total; get/set/pop/trunc trap)"
+
+# ---- 42. Diagnostics: every broken fn body reported, stable codes, --json, explain ----
+DG="$OUT_DIR/diag"
+rm -rf "$DG"; mkdir -p "$DG/sub"
+cat > "$DG/multi.qtt" <<'EOF'
+(fn f (params (w x U32)) (ret U32)
+  (body
+    (let (w y) (add32 x))
+    (return y)))
+
+(fn g (params (w x U32)) (ret U32)
+  (body
+    (let (w y) (ad32 x 1))
+    (return y)))
+
+(fn h (params (w x U32)) (ret U32)
+  (body
+    (let (w y) (add32 x (add32 x 1)))
+    (return y)))
+
+(fn k (params (w x U32)) (ret U32)
+  (body
+    (let (w b) (u32_to_u8 x))
+    (let (w y) (f b))
+    (return y)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w r) (f 1 2))
+    (return r)))
+EOF
+diag_expect() {
+    local file="$1"; local needle="$2"
+    if ! grep -Fq -- "$needle" "$file"; then
+        echo "FAIL: diagnostics: missing '$needle' in $file:" >&2
+        cat "$file" >&2
+        exit 1
+    fi
+}
+diag_run() {
+    local out="$1"; shift
+    set +e
+    "$QTTC" "$@" > "$out.stdout" 2> "$out"
+    local rc=$?
+    set -e
+    echo "$rc"
+}
+rc=$(diag_run "$DG/multi.txt" check "$DG/multi.qtt")
+if [ "$rc" -ne 1 ]; then echo "FAIL: multi.qtt exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$DG/multi.txt" "multi.qtt:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1"
+diag_expect "$DG/multi.txt" "error[E0201]: unknown function or operation 'ad32'; did you mean 'add32'?"
+diag_expect "$DG/multi.txt" "multi.qtt:13:25: error[E0701]: arguments in fn must be atomic"
+diag_expect "$DG/multi.txt" "error[E0401]: type mismatch in 'b': expected U32, found U8"
+diag_expect "$DG/multi.txt" "wrong number of arguments to 'f': expected 1, found 2"
+diag_expect "$DG/multi.txt" "  hint: bind each nested call first"
+diag_expect "$DG/multi.txt" "5 errors"
+rc=$(diag_run "$DG/multi.json" check --json "$DG/multi.qtt")
+if [ "$rc" -ne 1 ]; then echo "FAIL: multi.qtt --json exit $rc, expected 1" >&2; exit 1; fi
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$DG/multi.json" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["error_count"] == 5, d
+ds = d["diagnostics"]
+assert [x["code"] for x in ds] == ["E0301", "E0201", "E0701", "E0401", "E0301"], ds
+a = ds[0]
+assert a["range"]["start"] == {"line": 3, "col": 16} and a["range"]["end"] == {"line": 3, "col": 25}, a
+assert a["expected"] == "2" and a["found"] == "1" and a["hint"], a
+assert ds[3]["expected"] == "U32" and ds[3]["found"] == "U8", ds[3]
+assert all(x["file"].endswith("multi.qtt") and x["severity"] == "error" for x in ds)
+PYEOF
+else
+    diag_expect "$DG/multi.json" '"error_count": 5'
+fi
+# Errors inside an imported file name that file; failed imports name the path tried.
+cat > "$DG/sub/a.qtt" <<'EOF'
+(fn a_val (params) (ret U32)
+  (body
+    (let (w y) (sub32 1))
+    (return y)))
+EOF
+cat > "$DG/imp_err.qtt" <<'EOF'
+(import "sub/a.qtt")
+(fn main (params) (ret U32) (body (let (w r) (a_val)) (return r)))
+EOF
+rc=$(diag_run "$DG/imp_err.txt" check "$DG/imp_err.qtt")
+if [ "$rc" -ne 1 ]; then echo "FAIL: imp_err.qtt exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$DG/imp_err.txt" "sub/a.qtt:3:16: error[E0301]: wrong number of arguments to 'sub32': expected 2, found 1"
+cat > "$DG/sub/b.qtt" <<'EOF'
+(import "missing.qtt")
+EOF
+cat > "$DG/imp_missing.qtt" <<'EOF'
+(import "sub/b.qtt")
+(fn main (params) (ret U32) (body (return 0)))
+EOF
+rc=$(diag_run "$DG/imp_missing.txt" check "$DG/imp_missing.qtt")
+if [ "$rc" -ne 1 ]; then echo "FAIL: imp_missing.qtt exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$DG/imp_missing.txt" "sub/b.qtt:1:9: error[E0101]: cannot import \"missing.qtt\": no such file (looked for "
+diag_expect "$DG/imp_missing.txt" "sub/missing.qtt"
+# One file reached through two paths (here a symlink) is imported once.
+cat > "$DG/sub/lib.qtt" <<'EOF'
+(fn lib_val (params) (ret U32) (body (return 42)))
+EOF
+ln -s lib.qtt "$DG/sub/lib_alias.qtt"
+cat > "$DG/dedup.qtt" <<'EOF'
+(import "sub/lib.qtt")
+(import "sub/lib_alias.qtt")
+(fn main (params) (ret U32) (body (let (w r) (lib_val)) (return r)))
+EOF
+"$QTTC" check "$DG/dedup.qtt" > /dev/null
+# --json on success, explain, and argument errors.
+"$QTTC" check --json "$DG/dedup.qtt" > "$DG/ok.json"
+diag_expect "$DG/ok.json" '"ok": true'
+"$QTTC" explain E0601 > "$DG/explain.txt"
+diag_expect "$DG/explain.txt" "E0601: linearity violation"
+diag_expect "$DG/explain.txt" "  fix: "
+"$QTTC" explain all > "$DG/explain_all.txt"
+diag_expect "$DG/explain_all.txt" "E0801: declaration or typing rule"
+rc=$(diag_run "$DG/explain_bad.txt" explain E9999)
+if [ "$rc" -ne 2 ]; then echo "FAIL: explain E9999 exit $rc, expected 2" >&2; exit 1; fi
+rc=$(diag_run "$DG/usage.txt" check "$DG/dedup.qtt" "$DG/multi.qtt")
+if [ "$rc" -ne 2 ]; then echo "FAIL: two input files exit $rc, expected 2" >&2; exit 1; fi
+diag_expect "$DG/usage.txt" "usage: qttc check [--json] <file.qtt>"
+echo "  [42/$TOTAL] ok: diagnostics (5 errors in one run, codes, --json ranges/expected/found, import paths, explain)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

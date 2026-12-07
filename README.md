@@ -3,9 +3,9 @@
 Experimental, **self-hosted** prototype of the design *"Verified Language without a Runtime (MVS + QTT) for LLMs and Embedded Systems"*. No external compiler or dependencies:
 
 * **C99 seed (`bootstrap/qttc.c`)**: fixed-point C99 output of the self-hosted compiler (`stage0` is built directly with any ISO C99 compiler such as `cc`, `gcc`, `clang` or `zig cc`);
-* **Self-hosted compiler (`selfhost/`, 8 modules, 11,204 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
+* **Self-hosted compiler (`selfhost/`, 8 modules, 11,988 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
 * **Built-in standard library (`std/`, 17 modules, 17,853 lines)** written in pure `qtt-lang` with no `extern` to external libraries ([`std/README.md`](std/README.md));
-* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **626,802 bytes**, SHA-256 `719ce00be3666b0c5a9fcee5c0a77ff6ab86510a6d1bb8e229bfbb97945f537e`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **671,066 bytes**, SHA-256 `8495fb5d8a22167b6df711c9e68c525693a4ea2719bcac0fabd7b5cccb1de9ad`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Main features:
 
@@ -52,6 +52,8 @@ Only a C99 compiler is required (`cc`, `gcc`, `clang`, `zig cc`):
 
 # Direct use of the generated compiler (build/stage2)
 ./build/stage2 check examples/proofs.qtt
+./build/stage2 check --json examples/proofs.qtt   # machine-readable diagnostics
+./build/stage2 explain E0601                      # what an error code means and how to fix it
 ./build/stage2 build examples/set_pixel.qtt -o set_pixel.c
 cc -std=c99 -Wall -Werror -pedantic set_pixel.c -o set_pixel && ./set_pixel; echo $?   # 7
 
@@ -86,7 +88,7 @@ rm -rf build/regen
 | `examples/uart_driver.qtt` | UART driver as a `struct linear`: `setf` consumes the handle and is compiled *in place*, `inout` → `Uart* restrict`, `consume` closes the resource. | exit `8` |
 | `examples/set_pixel.qtt` | Example 1 from the PDF: `n` and `h_ok : Lt idx n` (multiplicity `0`) disappear; C identical to the PDF. | exit `7` |
 | `tests/fail/*.qtt` | 25 negative programs (linearity, variable and field aliasing, `DynBuf`/`File` leaks, use-after-free, non-exhaustive `match`, indices without proof, non-termination, etc.). | 25/25 rejected by `stage2` |
-| `tests/run_tests.sh` | Full shell suite (**41/41 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`41/41`) and `leaks --atExit` (`0 leaks`). | 41/41 OK |
+| `tests/run_tests.sh` | Full shell suite (**42/42 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`42/42`) and `leaks --atExit` (`0 leaks`). | 42/42 OK |
 
 ## The language
 
@@ -123,28 +125,49 @@ Parameters carry `q ∈ {0, 1, w, inout, read}`. The `inout` and `read` modes ar
 * `dbuf_get`, `dbuf_set` and `dbuf_trunc` past the length, and `dbuf_pop` on an empty buffer, call `QTT_TRAP()`. So does an allocation failure or size overflow in `dbuf_new`/`dbuf_push`. `QTT_TRAP()` defaults to `abort()`; define it before the include (for example `-DQTT_TRAP()=my_panic()`) to route traps to a firmware handler. The handler must not return.
 * `Array` indexing still needs a static `Lt`/`Fin` proof and has no runtime check.
 
+**Diagnostics.** `qttc check`/`build` report every broken fn body in one run (up to 20), not only the first error. Parse errors, imports and top-level declarations still stop at the first error, to avoid cascades. Each diagnostic has a stable code, a range and a hint:
+
+```text
+multi.qtt:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1
+  in fn 'f'
+  hint: `qttc sig <file> <name>` prints the expected parameters
+multi.qtt:8:16: error[E0201]: unknown function or operation 'ad32'; did you mean 'add32'?
+  in fn 'g'
+  hint: check the spelling; `qttc sig <file>` lists every fn with its parameter modes
+2 errors
+```
+
+* The position names the file the error is in. An error inside an imported module points into that module, not into the main file.
+* A failed `(import ...)` lists the paths it tried.
+* `--json` prints one object: `{"version": 1, "ok": false, "file": ..., "error_count": N, "diagnostics": [...]}`. Each diagnostic carries `code`, `severity`, `file`, `range.start`/`range.end` (`line`, `col`), `title`, `message`, `expected`, `found` (for arity and type mismatches, else `null`) and `hint`. On failure it goes to stderr with exit code 1. `check --json` on success prints `{"ok": true, ...}` to stdout.
+* `qttc explain <CODE>` prints the title and the usual fix for one code; `qttc explain all` lists them all.
+
+The codes are E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate definition, E0301 argument count, E0401 type mismatch, E0402 cannot infer, E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased value at runtime, E0701 not in ANF, E0702 control flow and E0801 other declaration or typing rules.
+
+One file reached through two different paths (for example a symlink, or `std/x.qtt` from two directories) is imported once. Deduplication is by content as well as by normalized path.
+
 ## Self-Hosted Compiler (`selfhost/`)
 
 The self-hosted compiler follows a *data-oriented* design without GC or RC: every arena lives in a single `struct Comp linear` with flat `DynBuf`s (Sexp AST, Terms, Vals, Closures, Elims, persistent environments indexed by `U32`, def/struct/enum/fn tables and C99 emission buffers). At the end, `comp_free` destructures `Comp` with `unpack` and deterministically frees each arena — statically verified by QTT linearity.
 
 | Module | Lines | Responsibility |
 |---|---:|---|
-| `selfhost/types.qtt` | 470 | Data structures, arenas and linear `Comp` (`comp_new`, `comp_free`) |
-| `selfhost/util.qtt` | 592 | String pool (`Span`), buffers, formatting, C99 escaping, errors, path normalization and reading |
-| `selfhost/sexp.qtt` | 646 | S-expression lexer/parser (strings/chars) and `(import ...)` expansion with deduplication |
+| `selfhost/types.qtt` | 500 | Data structures, arenas and linear `Comp` (`comp_new`, `comp_free`) |
+| `selfhost/util.qtt` | 967 | String pool (`Span`), buffers, formatting, C99 escaping, diagnostics (codes, hints, text/JSON rendering), path normalization and reading |
+| `selfhost/sexp.qtt` | 724 | S-expression lexer/parser (strings/chars) and `(import ...)` expansion with deduplication |
 | `selfhost/core.qtt` | 1,142 | QTT kernel: NbE (`eval`, `app`, `nat_case`, `vec_case`), `quote`, `conv`, `show` |
-| `selfhost/elab.qtt` | 1,928 | Dependent type checker, match with index refinement, `cong`/`sym`/`trans`/`subst`, structural termination |
-| `selfhost/rt_base.qtt` | 1,312 | Runtime types, `(field ...)` places, MVS exclusivity, calls and signature registration (pass 1) |
-| `selfhost/rt.qtt` | 4,289 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
-| `selfhost/qttc.qtt` | 825 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`) |
-| **Total** | **11,204** | Complete self-hosted compiler |
+| `selfhost/elab.qtt` | 1,938 | Dependent type checker, match with index refinement, `cong`/`sym`/`trans`/`subst`, structural termination |
+| `selfhost/rt_base.qtt` | 1,328 | Runtime types, `(field ...)` places, MVS exclusivity, calls and signature registration (pass 1) |
+| `selfhost/rt.qtt` | 4,449 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
+| `selfhost/qttc.qtt` | 940 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`) |
+| **Total** | **11,988** | Complete self-hosted compiler |
 
 ## Verified portability
 
 The emitted C99 uses only fixed-width types (`uint8_t`, `uint32_t`, `bool`), unsigned literals (`u`), UB-free arithmetic and explicit conversions independent of `char` signedness and pointer/long size (`ILP32`/`LP64`). It compiles cleanly with `-std=c99 -Wall -Werror -pedantic` (and also with `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
 
 * **Run in v4 (fixed point `bootstrap/qttc.c` + full suite)**:
-  * macOS `arm64` (Apple Clang, native, `41/41`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `41/41` and `leaks --atExit` with `0 leaks`).
+  * macOS `arm64` (Apple Clang, native, `42/42`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `42/42` and `leaks --atExit` with `0 leaks`).
 * **Run in earlier phases**:
   * macOS `x86_64` (Apple Clang via Rosetta 2, base suite `19/19`), Linux `aarch64` (GNU GCC 12.2.0 / glibc in a Docker container, `./bootstrap.sh` `19/19`), Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU), Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU), and cross-compilation (`riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, `powerpc-linux-musleabihf`).
 

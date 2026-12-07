@@ -10,12 +10,16 @@
   (SkStr)
   (SkList))
 
+; `line` carries the source file index in its top 12 bits (see sexp_line_file);
+; (eline, ecol) is the position just past the end of the node.
 (struct SexpNode
   (kind SexpKind)
   (line U32)
   (col U32)
   (a U32)
-  (b U32))
+  (b U32)
+  (eline U32)
+  (ecol U32))
 
 ; ---- Core QTT Terms & Values ----------------------------------------------
 ; Multiplicity: 0 = Zero, 1 = One, 2 = Many
@@ -334,7 +338,21 @@
   (bodies_c (DynBuf U8))
   ; Scratch buffers for exclusivity/match
   (tmp_u32 (DynBuf U32))
-  (tmp_str (DynBuf U8)))
+  (tmp_str (DynBuf U8))
+  ; Diagnostics: source files (path spans), the error being built, and the
+  ; rendered list of all errors reported so far (text and JSON).
+  (src_files (DynBuf U32))
+  (cur_file U32)
+  (err_file U32)
+  (err_line U32)
+  (err_col U32)
+  (err_eline U32)
+  (err_ecol U32)
+  (err_exp (DynBuf U8))
+  (err_fnd (DynBuf U8))
+  (diag_text (DynBuf U8))
+  (diag_json (DynBuf U8))
+  (diag_count U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -381,6 +399,11 @@
     (let (1 bodies_c) (dbuf_new U8 65536))
     (let (1 tmp_u32) (dbuf_new U32 256))
     (let (1 tmp_str) (dbuf_new U8 1024))
+    (let (1 src_files) (dbuf_new U32 16))
+    (let (1 err_exp) (dbuf_new U8 64))
+    (let (1 err_fnd) (dbuf_new U8 64))
+    (let (1 diag_text) (dbuf_new U8 256))
+    (let (1 diag_json) (dbuf_new U8 256))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -408,7 +431,8 @@
       false false false false false false false false
       false false false false
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
-      tmp_u32 tmp_str))
+      tmp_u32 tmp_str
+      src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -427,7 +451,13 @@
       _ _ _ _ _ _ _ _
       _ _ _ _
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
-      tmp_u32 tmp_str))
+      tmp_u32 tmp_str
+      src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _))
+    (dbuf_free src_files)
+    (dbuf_free err_exp)
+    (dbuf_free err_fnd)
+    (dbuf_free diag_text)
+    (dbuf_free diag_json)
     (dbuf_free pool)
     (dbuf_free spans)
     (dbuf_free err_buf)

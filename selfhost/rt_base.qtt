@@ -967,6 +967,22 @@
     (return 0))))
       (_ (err_at (inout c) i_s "array index must be (Fin n) or Nat") (return 0)))))
 
+; "wrong number of arguments to 'f': expected N, found M" (+ expected/found for --json).
+(fn err_arity (params (inout c Comp) (w e U32) (w name_sp U32) (w nargs U32) (w expected U32)) (ret Unit)
+  (body
+    (let (w es) (err_at_start (inout c) e))
+    (if es
+      (then
+        (err_append_str (inout c) "wrong number of arguments to '")
+        (err_append_span (inout c) name_sp)
+        (err_append_str (inout c) "': expected ")
+        (err_append_u32 (inout c) expected)
+        (err_append_str (inout c) ", found ")
+        (err_append_u32 (inout c) nargs)
+        (err_set_expected_u32 (inout c) expected)
+        (err_set_found_u32 (inout c) nargs))
+      (else))))
+
 (fn rt_call (params (inout c Comp) (w e U32) (w fi U32) (w arg_offset U32) (w nargs U32)) (ret ExprRes)
   (body
     (let (w sig) (dbuf_get (field c fns) fi))
@@ -977,7 +993,7 @@
     (let (w bad_ar) (ne32 nargs plen))
     (if bad_ar
       (then
-        (err_at (inout c) e "wrong number of arguments in call")
+        (err_arity (inout c) e fname nargs plen)
         (let (w r) (ExprRes false 0 0 0 false 0))
         (return r))
       (else))

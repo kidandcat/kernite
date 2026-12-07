@@ -155,7 +155,11 @@
   (body
     (let (w n) (dbuf_len src))
     (var i U32 0)
-    (var line U32 1)
+    ; The current file index lives in the top bits of every line number.
+    (let (w fidx) (get c cur_file))
+    (let (w fbase) (shl32 fidx 20))
+    (let (w line0) (or32 fbase 1))
+    (var line U32 line0)
     (var col U32 1)
     ; Stack of open list frames: start index in items_buf, line, col
     (let (1 items_buf) (dbuf_new U32 256))
@@ -164,7 +168,7 @@
     (let (1 frame_cols) (dbuf_new U32 32))
     ; Push root frame (depth 0)
     (dbuf_push frame_starts 0)
-    (dbuf_push frame_lines 1)
+    (dbuf_push frame_lines line0)
     (dbuf_push frame_cols 1)
     (var ok Bool true)
     (while true
@@ -249,8 +253,9 @@
             (let (w k2) (add32 k 1))
             (assign k k2))
           (dbuf_trunc items_buf fstart)
+          (let (w col_end) (add32 col 1))
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkList fline fcol kid_start cnt))
+          (let (w nd) (SexpNode SkList fline fcol kid_start cnt line col_end))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id)
           (let (w i2) (add32 i 1))
@@ -352,7 +357,7 @@
           (let (w sp_id) (pool_intern_buf (inout c) (read sbuf)))
           (dbuf_free sbuf)
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkStr cur_line cur_col sp_id 0))
+          (let (w nd) (SexpNode SkStr cur_line cur_col sp_id 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id)
           (continue))
@@ -437,7 +442,7 @@
           (let (w c5) (add32 col 1))
           (assign col c5)
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkNum cur_line cur_col ch_val 0))
+          (let (w nd) (SexpNode SkNum cur_line cur_col ch_val 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id)
           (continue))
@@ -472,7 +477,7 @@
       (if all_dig
         (then
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkNum cur_line cur_col num_val 0))
+          (let (w nd) (SexpNode SkNum cur_line cur_col num_val 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id))
         (else
@@ -488,7 +493,7 @@
             (assign j j2))
           (let (w sp_id) (pool_intern_slice (inout c) pool_off tlen))
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkAtom cur_line cur_col sp_id 0))
+          (let (w nd) (SexpNode SkAtom cur_line cur_col sp_id 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id))))
     (if ok
@@ -531,6 +536,47 @@
       (let (w i2) (add32 i 1))
       (assign i i2))
     (return false)))
+
+; Registers a source file (path span) and makes it the file being parsed.
+(fn src_file_register (params (inout c Comp) (w path_sp U32)) (ret U32)
+  (body
+    (let (w idx) (dbuf_len (field c src_files)))
+    (dbuf_push (field c src_files) path_sp)
+    (set! c cur_file idx)
+    (return idx)))
+
+; Content key of a source file: two 32-bit hashes plus the length. Two files with
+; the same bytes would only redefine each other, so the second one is skipped
+; (this also catches one file reached through two different relative paths).
+(fn src_content_key (params (inout c Comp) (read src (DynBuf U8))) (ret U32)
+  (body
+    (let (w n) (dbuf_len src))
+    (var h1 U32 2166136261)
+    (var h2 U32 5381)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w b) (dbuf_get src i))
+      (let (w b32) (u8_to_u32 b))
+      (let (w x1) (xor32 h1 b32))
+      (let (w m1) (mul32 x1 16777619))
+      (assign h1 m1)
+      (let (w m2) (mul32 h2 33))
+      (let (w a2) (add32 m2 b32))
+      (assign h2 a2)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (1 kb) (dbuf_new U8 40))
+    (buf_push_str (inout kb) "#content:")
+    (buf_push_u32 (inout kb) h1)
+    (dbuf_push kb ':')
+    (buf_push_u32 (inout kb) h2)
+    (dbuf_push kb ':')
+    (buf_push_u32 (inout kb) n)
+    (let (w k) (pool_intern_buf (inout c) (read kb)))
+    (dbuf_free kb)
+    (return k)))
 
 ; Expands (import "rel.qtt") recursively, appending non-import forms into out_forms.
 (fn expand_imports (params (inout c Comp) (read forms (DynBuf U32)) (read base_dir (DynBuf U8)) (inout out_forms (DynBuf U32))) (ret Bool)
@@ -618,11 +664,43 @@
                   (if fail_read
                     (then
                       (dbuf_free sub_src)
+                      (let (w es) (err_at_start (inout c) arg))
+                      (if es
+                        (then
+                          (err_append_str (inout c) "cannot import \"")
+                          (err_append_span (inout c) rel_sp)
+                          (err_append_str (inout c) "\": no such file (looked for ")
+                          (let (1 tried) (dbuf_new U8 64))
+                          (if not_abs_rel (then (buf_push_buf (inout tried) (read base_dir))) (else))
+                          (span_push_to (read c) (inout tried) rel_sp)
+                          (let (1 tried_n) (dbuf_new U8 64))
+                          (path_normalize (read tried) (inout tried_n))
+                          (dbuf_free tried)
+                          (buf_push_buf (inout (field c err_buf)) (read tried_n))
+                          (dbuf_free tried_n)
+                          (if try_fb
+                            (then
+                              (err_append_str (inout c) " and ")
+                              (buf_push_buf (inout (field c err_buf)) (read cand)))
+                            (else))
+                          (err_append_str (inout c) ")"))
+                        (else))
                       (dbuf_free cand)
-                      (err_at (inout c) d "cannot import file")
                       (return false))
                     (else))
                   (dbuf_push (field c visited_imports) fp_span)
+                  (let (w ckey) (src_content_key (inout c) (read sub_src)))
+                  (let (w dup_content) (is_visited_import (read c) ckey))
+                  (if dup_content
+                    (then
+                      (dbuf_free sub_src)
+                      (dbuf_free cand)
+                      (let (w i2) (add32 i 1))
+                      (assign i i2)
+                      (continue))
+                    (else))
+                  (dbuf_push (field c visited_imports) ckey)
+                  (let (w _fi) (src_file_register (inout c) fp_span))
                   (let (1 sub_dir) (dbuf_new U8 64))
                   (path_dirname (read cand) (inout sub_dir))
                   (dbuf_free cand)
