@@ -556,6 +556,10 @@
     (let (w _a126b) (orb _a126 _u_net_hdr))
     (let (w _a127) (orb _a125 _a126b))
     (if _a127 (then (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n#ifndef KN_TRAP\n#define KN_TRAP() abort()\n#endif\n")) (else))
+    ; Only the Nat overflow trap: a freestanding build defines KN_TRAP and
+    ; never sees <stdlib.h>.
+    (if (andb (notb _a127) (ne32 (and32 (get c int_used) 4194304) 0))
+      (then (buf_push_str (inout (field c out_c)) "#ifndef KN_TRAP\n#include <stdlib.h>\n#define KN_TRAP() abort()\n#endif\n")))
     (let (w _need_time) (orb _u_tunix_hdr _u_tmono_hdr))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
     (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))
@@ -609,6 +613,7 @@
     (if (ne32 (and32 _u_int 131072) 0) (then (buf_push_str (inout (field c out_c)) "static inline bool kn_ovf_add_i64(int64_t a, int64_t b) { return (b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b); }\n")))
     (if (ne32 (and32 _u_int 262144) 0) (then (buf_push_str (inout (field c out_c)) "static inline bool kn_ovf_sub_i64(int64_t a, int64_t b) { return (b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b); }\n")))
     (if (ne32 (and32 _u_int 524288) 0) (then (buf_push_str (inout (field c out_c)) "static inline bool kn_ovf_mul_i64(int64_t a, int64_t b) {\n    if (a == 0 || b == 0) return false;\n    if (a > 0) return b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a;\n    return b > 0 ? a < INT64_MIN / b : a < INT64_MAX / b;\n}\n")))
+    (if (ne32 (and32 _u_int 4194304) 0) (then (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_nat_add(uint32_t a, uint32_t b) { if (a > 4294967295u - b) KN_TRAP(); return a + b; }\n")))
     (if (ne32 _u_int 0) (then (dbuf_push (field c out_c) 10)))
     (buf_push_buf (inout (field c out_c)) (read (field c types_c)))
     (buf_push_buf (inout (field c out_c)) (read (field c helpers_c)))

@@ -613,8 +613,8 @@
     (let (w a) (get nd a))
     (let (w b) (get nd b))
     (match k
-      (SkNum (if (ne32 b 0)
-          (then (err_at (inout c) e "Nat literal does not fit in 32 bits") (return (InferRes 0 0)))) (let (w tm) (core_nat_term (inout c) a)) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
+      (SkNum (if (andb (eq32 a 4294967295) (eq32 b 4294967295))
+          (then (err_at (inout c) e "Nat literal does not fit: numerals in types and proofs go up to 18446744073709551614") (return (InferRes 0 0)))) (let (w tm) (core_nat_term64 (inout c) a b)) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
       (SkNeg (err_at (inout c) e "a negative literal needs a signed type: annotate it, e.g. (the I32 -5)") (return (InferRes 0 0)))
       (SkStr (let (w tm) (mk_term (inout c) TmStrLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlStr 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
       (SkAtom (let (w r) (elab_infer_atom (inout c) ctx e a)) (return r))
@@ -1365,7 +1365,7 @@
     (if is_nil
       (then
         (match tt
-          (VlVec (let (w vn) (get tnd a)) (let (w nnd) (dbuf_get (field c vals) vn)) (let (w ntg) (get nnd tag)) (match ntg
+          (VlVec (let (w vn) (get tnd a)) (let (w nnd) (dbuf_get (field c vals) (core_nat_view (inout c) vn))) (let (w ntg) (get nnd tag)) (match ntg
               (VlZero (let (w t) (mk_term (inout c) TmNil 0 0 0 0)) (return t))
               (_ (let (w _a135) (get snd line)) (let (w _a136) (get snd col)) (let (w es) (err_start (inout c) _a135 _a136)) (if es
                   (then
@@ -1457,7 +1457,7 @@
     (if c_check
       (then
         (match tt
-          (VlVec (let (w vn) (get tnd a)) (let (w va) (get tnd b)) (let (w nnd) (dbuf_get (field c vals) vn)) (let (w ntg) (get nnd tag)) (match ntg
+          (VlVec (let (w vn) (get tnd a)) (let (w va) (get tnd b)) (let (w nnd) (dbuf_get (field c vals) (core_nat_view (inout c) vn))) (let (w ntg) (get nnd tag)) (match ntg
               (VlSucc (let (w kv) (get nnd a)) (let (w a1) (sexp_list_get (read c) e 1)) (let (w a2) (sexp_list_get (read c) e 2)) (let (w ht) (elab_check (inout c) ctx a1 va)) (let (w _a141) (get c has_err)) (if _a141 (then (return 0)) (else)) (let (w vka) (mk_val (inout c) VlVec kv va 0 0)) (let (w tlt) (elab_check (inout c) ctx a2 vka)) (let (w _a142) (get c has_err)) (if _a142 (then (return 0)) (else)) (let (w _a143) (get ctx depth)) (let (w kt) (core_quote (inout c) _a143 kv)) (let (w ct) (mk_term (inout c) TmCons kt ht tlt 0)) (return ct))
               (_ (err_at (inout c) e "cons builds a non-empty Vec, but expected length is not S") (return 0))))
           (_)))
@@ -1763,7 +1763,7 @@
       (else
         (let (w vn) (get sty_nd a))
         (let (w va) (get sty_nd b))
-        (let (w nnd) (dbuf_get (field c vals) vn))
+        (let (w nnd) (dbuf_get (field c vals) (core_nat_view (inout c) vn)))
         (let (w ntg) (get nnd tag))
         (var nvar U32 none)
         (var n_is_zero Bool false)

@@ -211,6 +211,8 @@
         (let (w v) (mk_val (inout c) VlLam a env b 0))
         (return v))
       (TmApp
+        (let (w fast) (core_eval_nat_prim (inout c) env a b))
+        (if (ne32 fast (none_id)) (then (return fast)))
         (let (w fv) (core_eval (inout c) env a))
         (let (w av) (core_eval (inout c) env b))
         (let (w v) (core_app (inout c) fv av))
@@ -223,8 +225,8 @@
         (return v))
       (TmSucc
         (let (w nv) (core_eval (inout c) env a))
-        (let (w v) (mk_val (inout c) VlSucc nv 0 0 0))
-        (return v))
+        (return (core_succ (inout c) nv)))
+      (TmNatLit (return (mk_val (inout c) VlNatLit a b 0 0)))
       (TmU32
         (let (w v) (mk_val (inout c) VlU32 0 0 0 0))
         (return v))
@@ -465,8 +467,9 @@
       (_
         (return fv)))))
 
-(fn core_nat_case (params (inout c Comp) (w sv U32) (w env U32) (w z_tm U32) (w k_tm U32)) (ret U32)
+(fn core_nat_case (params (inout c Comp) (w sv0 U32) (w env U32) (w z_tm U32) (w k_tm U32)) (ret U32)
   (body
+    (let (w sv) (core_nat_view (inout c) sv0))
     (let (w sn) (dbuf_get (field c vals) sv))
     (let (w stag) (get sn tag))
     (let (w sa) (get sn a))
@@ -616,6 +619,7 @@
         (return t))
       (VlNat (let (w t) (mk_term (inout c) TmNat 0 0 0 0)) (return t))
       (VlZero (let (w t) (mk_term (inout c) TmZero 0 0 0 0)) (return t))
+      (VlNatLit (return (mk_term (inout c) TmNatLit a b 0 0)))
       (VlSucc
         (let (w qn) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmSucc qn 0 0 0))
@@ -752,6 +756,14 @@
     (let (w tb) (get nb tag))
     (let (w aa) (get na a)) (let (w ba) (get na b)) (let (w ca) (get na c)) (let (w da) (get na d))
     (let (w ab) (get nb a)) (let (w bb) (get nb b)) (let (w cb) (get nb c)) (let (w db) (get nb d))
+    ; Nat literals: two literals compare by value; otherwise unfold one S.
+    (var a_lit Bool false)
+    (var b_lit Bool false)
+    (match ta (VlNatLit (assign a_lit true)) (_))
+    (match tb (VlNatLit (assign b_lit true)) (_))
+    (if (andb a_lit b_lit) (then (return (andb (eq32 aa ab) (eq32 ba bb)))))
+    (if a_lit (then (return (core_conv (inout c) d (core_nat_view (inout c) va) vb))))
+    (if b_lit (then (return (core_conv (inout c) d va (core_nat_view (inout c) vb)))))
     ; Eta for Lam on either side
     (match ta
       (VlLam
@@ -945,6 +957,7 @@
       (VlTT (match tb (VlTT (return true)) (_ (return false))))
       (VlRefl (match tb (VlRefl (return true)) (_ (return false))))
       (VlNil (match tb (VlNil (return true)) (_ (return false))))
+      (VlNatLit (return false))
       (VlLam (return false)))))
 
 ; Returns numeric value of closed Nat, or none_id if not closed.
@@ -957,6 +970,11 @@
       (let (w vt) (get vn tag))
       (match vt
         (VlZero (return k))
+        (VlNatLit
+          (let (w n) (nat_lit_u64 (get vn a) (get vn b)))
+          (let (w tot) (add64 (cast U64 k) n))
+          (if (orb (ovf_add64 (cast U64 k) n) (notb (fits U32 tot))) (then (return (none_id))))
+          (return (cast U32 tot)))
         (VlSucc
           (let (w inner) (get vn a))
           (assign cur inner)
@@ -967,19 +985,117 @@
           (return none))))
     (return k)))
 
+; A numeral is one node, TmNatLit n (n >= 1), not n nested TmSucc: a literal
+; such as 4294967295 costs O(1) memory. Its value behaves exactly as S^n Z:
+; core_nat_view unfolds one S on demand (match, conversion).
 (fn core_nat_term (params (inout c Comp) (w n U32)) (ret U32)
   (body
-    (let (w z) (mk_term (inout c) TmZero 0 0 0 0))
-    (var t U32 z)
-    (var i U32 0)
+    (if (eq32 n 0) (then (return (mk_term (inout c) TmZero 0 0 0 0))))
+    (return (mk_term (inout c) TmNatLit n 0 0 0))))
+
+; Numerals in values: VlZero, or VlNatLit lo hi for 1 <= n < 2^64 - 1.
+(fn core_nat_lit (params (inout c Comp) (w n U64)) (ret U32)
+  (body
+    (if (eq64 n 0) (then (return (mk_val (inout c) VlZero 0 0 0 0))))
+    (let (w lo) (cast U32 n))
+    (let (w hi) (cast U32 (shr64 n 32)))
+    (return (mk_val (inout c) VlNatLit lo hi 0 0))))
+
+(fn nat_lit_u64 (params (w lo U32) (w hi U32)) (ret U64)
+  (body (return (or64 (shl64 (cast U64 hi) 32) (cast U64 lo)))))
+
+; Largest numeral kept as a literal; also the "not a closed numeral" mark.
+(fn nat_lit_none (params) (ret U64)
+  (body (return 0xFFFF_FFFF_FFFF_FFFF)))
+
+(fn core_nat_term64 (params (inout c Comp) (w lo U32) (w hi U32)) (ret U32)
+  (body
+    (if (andb (eq32 lo 0) (eq32 hi 0)) (then (return (mk_term (inout c) TmZero 0 0 0 0))))
+    (return (mk_term (inout c) TmNatLit lo hi 0 0))))
+
+; S applied to a value: closed numerals stay literals.
+(fn core_succ (params (inout c Comp) (w nv U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) nv))
+    (match (get nd tag)
+      (VlZero (return (core_nat_lit (inout c) 1)))
+      (VlNatLit
+        (let (w n) (nat_lit_u64 (get nd a) (get nd b)))
+        (let (w n1) (add64 n 1))
+        (if (lt64 n1 (nat_lit_none)) (then (return (core_nat_lit (inout c) n1)))))
+      (_))
+    (return (mk_val (inout c) VlSucc nv 0 0 0))))
+
+; VlNatLit n seen as VlSucc (n - 1); any other value is returned unchanged.
+(fn core_nat_view (params (inout c Comp) (w v U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (match (get nd tag)
+      (VlNatLit
+        (let (w n) (nat_lit_u64 (get nd a) (get nd b)))
+        (let (w p) (core_nat_lit (inout c) (sub64 n 1)))
+        (return (mk_val (inout c) VlSucc p 0 0 0)))
+      (_ (return v)))))
+
+; Value of a closed numeral (S...S literal-or-Z), or nat_lit_none.
+(fn core_nat_value64 (params (read c Comp) (w val_id U32)) (ret U64)
+  (body
+    (var cur U32 val_id)
+    (var k U64 0)
     (while true
-      (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
-      (let (w nt) (mk_term (inout c) TmSucc t 0 0 0))
-      (assign t nt)
-      (let (w i2) (add32 i 1))
-      (assign i i2))
-    (return t)))
+      (let (w vn) (dbuf_get (field c vals) cur))
+      (match (get vn tag)
+        (VlZero (return k))
+        (VlNatLit
+          (let (w n) (nat_lit_u64 (get vn a) (get vn b)))
+          (if (ovf_add64 k n) (then (return (nat_lit_none))))
+          (return (add64 k n)))
+        (VlSucc
+          (assign cur (get vn a))
+          (assign k (add64 k 1)))
+        (_ (return (nat_lit_none)))))
+    (return k)))
+
+; (add x y) and (ltb x y) of the prelude on closed numerals are computed
+; directly (same result as unfolding the defs, which takes O(x) steps). A sum
+; of 2^64 - 1 or more stays an opaque application (add x y): sound, since it
+; is only equal to itself, but such equations cannot be proved.
+; none_id if `f_tm` is not (add x) / (ltb x).
+(fn core_eval_nat_prim (params (inout c Comp) (w env U32) (w f_tm U32) (w y_tm U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w fnd) (dbuf_get (field c terms) f_tm))
+    (var is_app Bool false)
+    (match (get fnd tag) (TmApp (assign is_app true)) (_))
+    (if (notb is_app) (then (return none)))
+    (let (w g_tm) (get fnd a))
+    (let (w gn) (dbuf_get (field c terms) g_tm))
+    (var is_glob Bool false)
+    (match (get gn tag) (TmGlobal (assign is_glob true)) (_))
+    (if (notb is_glob) (then (return none)))
+    (let (w gname) (get gn a))
+    (let (w is_add) (span_eq_str (read c) gname "add"))
+    (let (w is_ltb) (span_eq_str (read c) gname "ltb"))
+    (if (notb (orb is_add is_ltb)) (then (return none)))
+    (let (w xv) (core_eval (inout c) env (get fnd b)))
+    (let (w yv) (core_eval (inout c) env y_tm))
+    (let (w nx) (core_nat_value64 (read c) xv))
+    (let (w ny) (core_nat_value64 (read c) yv))
+    (let (w nn) (nat_lit_none))
+    (if (andb (ne64 nx nn) (ne64 ny nn))
+      (then
+        (if is_ltb
+          (then
+            (if (lt64 nx ny) (then (return (core_nat_lit (inout c) 1))))
+            (return (core_nat_lit (inout c) 0))))
+        (let (w sum) (add64 nx ny))
+        (if (andb (notb (ovf_add64 nx ny)) (lt64 sum nn)) (then (return (core_nat_lit (inout c) sum))))
+        (let (w stuck) (mk_val (inout c) VlNeu 1 gname 0 0))
+        (let (w s1) (core_app (inout c) stuck xv))
+        (return (core_app (inout c) s1 yv))))
+    (let (w gv) (core_eval (inout c) env g_tm))
+    (let (w g1) (core_app (inout c) gv xv))
+    (return (core_app (inout c) g1 yv))))
 
 (fn core_mentions_var (params (read c Comp) (w tm_id U32) (w idx U32)) (ret Bool)
   (body
@@ -1124,6 +1240,7 @@
         (dbuf_free args_rev))
       (TmNat (buf_push_str (inout dst) "Nat"))
       (TmZero (dbuf_push dst '0'))
+      (TmNatLit (buf_push_u64 (inout dst) b a))
       (TmSucc
         (var k U32 1)
         (var cur U32 a)
@@ -1144,9 +1261,10 @@
         (let (w cn2) (dbuf_get (field c terms) cur))
         (let (w ct2) (get cn2 tag))
         (var is_z Bool false)
-        (match ct2 (TmZero (assign is_z true)) (_))
-        (if is_z
-          (then (buf_push_u32 (inout dst) k))
+        (var base U32 0)
+        (match ct2 (TmZero (assign is_z true)) (TmNatLit (assign is_z true) (assign base (get cn2 a))) (_))
+        (if (andb is_z (andb (eq32 (get cn2 b) 0) (notb (ovf_add32 k base))))
+          (then (buf_push_u32 (inout dst) (add32 k base)))
           (else
             (var p U32 0)
             (while true

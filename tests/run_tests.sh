@@ -22,12 +22,14 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=51
+TOTAL=52
 
 check_no_runtime() {
     local cfile="$1"
+    # A <stdlib.h> guarded by #ifndef KN_TRAP (default trap for Nat overflow)
+    # is not runtime: freestanding builds define KN_TRAP and never include it.
     for bad in "malloc" "calloc" "realloc" "free(" "refcount" "gc_" "#include <stdlib.h>" "#include <stdio.h>"; do
-        if grep -Fq -- "$bad" "$cfile"; then
+        if sed '/^#ifndef KN_TRAP$/,/^#endif$/d' "$cfile" | grep -Fq -- "$bad"; then
             echo "FAIL: $cfile mentions forbidden runtime symbol '$bad'" >&2
             exit 1
         fi
@@ -4526,7 +4528,7 @@ assert_fails int_fn_name "(fn add64 (params (w a U32)) (ret U32) (body (return a
 $(int_main '')" "'add64' is already defined as a builtin integer primitive"
 assert_fails int_struct_name "(struct I64 (v U32))
 $(int_main '')" "expected an identifier, found 'I64'"
-assert_fails int_nat_lit "(def n (params) (ret Nat) 4294967296)" "Nat literal does not fit in 32 bits"
+assert_fails int_nat_lit "(def n (params) (ret Nat) 18446744073709551615)" "Nat literal does not fit: numerals in types and proofs go up to 18446744073709551614"
 assert_fails int_suggest "$(int_main '(let (w x U64) 1) (let (w y) (addd64 x x))')" "did you mean 'add64'"
 echo "  [50/$TOTAL] ok: int_widths (U8/U16/U32/U64/I32/I64 families, 64-bit/hex literals, cast/fits, total ops, range errors)"
 
@@ -4579,5 +4581,63 @@ assert_fails gen_mismatch "$GOPT
 (fn g (params (w x (Opt U8))) (ret U32) (body (return 0)))
 $(int_main '(let (w s) (Some 5)) (let (w r) (g s))')" "expected (Opt U8), found (Opt U32)"
 echo "  [51/$TOTAL] ok: generics (monomorphized (Opt T)/(Pair A B), inference from fields and expected types, recursion/arity/bare/linearity errors)"
+
+# 52. nat_soundness: numerals are O(1) kernel literals (4294967295 no longer
+#     builds 2^32 S nodes), add/ltb on closed numerals compute directly, and a
+#     runtime Nat (uint32_t) never wraps: nat_add / fin_shift trap through
+#     KN_TRAP on overflow; KN_TRAP can be redefined (freestanding builds).
+assert_ok nat_big_proofs "(theorem t1 (params) (ret (Eq Nat (add 4000000000 294967295) 4294967295)) refl)
+(theorem t2 (params) (ret (Eq Nat (add 4294967295 4294967295) 8589934590)) refl)
+(theorem t3 (params) (ret (Lt 1000000 18446744073709551614)) refl)
+(theorem t4 (params) (ret (Eq Nat (S 41) 42)) refl)
+(def pred (params (w n Nat)) (ret Nat) (match n (Z 0) ((S k) k)))
+(theorem t5 (params) (ret (Eq Nat (pred 100000) 99999)) refl)
+(theorem t6 (params (w n Nat)) (ret (Eq Nat (add 1 n) (S n))) refl)
+(theorem t7 (params) (ret (Eq Nat (add 18446744073709551613 1) 18446744073709551614)) refl)
+$(int_main '(let (w a Nat) 4294967295) (let (w b) (nat_to_u32 a))')"
+assert_fails nat_big_wrong "(theorem bad (params) (ret (Eq Nat (add 4000000000 294967295) 4294967294)) refl)
+$(int_main '')" "refl cannot prove 4294967295 = 4294967294"
+assert_fails nat_rt_lit "$(int_main '(let (w a Nat) 4294967296)')" "Nat literal must be between 0 and 4294967295"
+cat > "$OUT_DIR/nat_ovf.kn" <<'KN'
+(fn bump (params (w a Nat) (w b Nat)) (ret U32)
+  (body
+    (let (w s) (nat_add a b))
+    (return (cast U32 (nat_to_u32 s)))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w x Nat) 4294967290)
+    (let (w ok) (bump x 5))
+    (if (ne32 ok 4294967295) (then (return 1)))
+    (let (w bad) (bump x 6))
+    (return 2)))
+KN
+"$KERNC" build "$OUT_DIR/nat_ovf.kn" -o "$OUT_DIR/nat_ovf.c"
+if ! grep -Fq "kn_nat_add(a, b)" "$OUT_DIR/nat_ovf.c"; then
+    echo "FAIL: nat_ovf.c should add through kn_nat_add" >&2
+    exit 1
+fi
+check_no_runtime "$OUT_DIR/nat_ovf.c"
+compile_c "$OUT_DIR/nat_ovf.c" "$OUT_DIR/nat_ovf" "-include stdlib.h -DKN_TRAP()=exit(7) -Wextra -Wconversion -Wsign-conversion"
+set +e
+run_bin "$OUT_DIR/nat_ovf"
+no_rc=$?
+set -e
+if [ "$no_rc" -ne 7 ]; then
+    echo "FAIL: nat_ovf should trap with KN_TRAP (exit 7), got $no_rc" >&2
+    exit 1
+fi
+# Freestanding: with KN_TRAP defined, the zero-runtime example never sees <stdlib.h>.
+"$KERNC" build "$ROOT/examples/vec_append.kn" -o "$OUT_DIR/nat_vec.c"
+if ! grep -Fq "kn_nat_add(n, i_1)" "$OUT_DIR/nat_vec.c"; then
+    echo "FAIL: fin_shift should add through kn_nat_add" >&2
+    exit 1
+fi
+$CC -std=c99 -E "-DKN_TRAP()=for (;;) {}" "$OUT_DIR/nat_vec.c" > "$OUT_DIR/nat_vec.i"
+if grep -Fq "abort" "$OUT_DIR/nat_vec.i"; then
+    echo "FAIL: nat_vec.c pulls in <stdlib.h> although KN_TRAP is defined" >&2
+    exit 1
+fi
+echo "  [52/$TOTAL] ok: nat_soundness (O(1) numerals up to 2^64-2 in proofs, fast add/ltb, runtime Nat overflow traps via KN_TRAP, freestanding-friendly)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"
