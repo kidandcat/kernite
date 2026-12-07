@@ -128,6 +128,9 @@
       (TmFile
         (let (w v) (mk_val (inout c) VlFile 0 0 0 0))
         (return v))
+      (TmSocket
+        (let (w v) (mk_val (inout c) VlSocket 0 0 0 0))
+        (return v))
       (TmDynBuf
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlDynBuf av 0 0 0))
@@ -505,6 +508,7 @@
       (VlUnit (let (w t) (mk_term (inout c) TmUnit 0 0 0 0)) (return t))
       (VlStr (let (w t) (mk_term (inout c) TmStr 0 0 0 0)) (return t))
       (VlFile (let (w t) (mk_term (inout c) TmFile 0 0 0 0)) (return t))
+      (VlSocket (let (w t) (mk_term (inout c) TmSocket 0 0 0 0)) (return t))
       (VlDynBuf
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
@@ -817,6 +821,7 @@
       (VlUnit (match tb (VlUnit (return true)) (_ (return false))))
       (VlStr (match tb (VlStr (return true)) (_ (return false))))
       (VlFile (match tb (VlFile (return true)) (_ (return false))))
+      (VlSocket (match tb (VlSocket (return true)) (_ (return false))))
       (VlTT (match tb (VlTT (return true)) (_ (return false))))
       (VlRefl (match tb (VlRefl (return true)) (_ (return false))))
       (VlNil (match tb (VlNil (return true)) (_ (return false))))
@@ -1044,6 +1049,7 @@
       (TmUnit (buf_push_str (inout dst) "Unit"))
       (TmStr (buf_push_str (inout dst) "Str"))
       (TmFile (buf_push_str (inout dst) "File"))
+      (TmSocket (buf_push_str (inout dst) "Socket"))
       (TmDynBuf
         (buf_push_str (inout dst) "(DynBuf ")
         (show_term_to_buf (read c) a (inout names) (inout dst))

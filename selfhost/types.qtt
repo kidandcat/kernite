@@ -37,6 +37,7 @@
   (TmUnit)
   (TmStr)
   (TmFile)
+  (TmSocket)
   (TmDynBuf)
   (TmLit)
   (TmBoolLit)
@@ -77,6 +78,7 @@
   (VlUnit)
   (VlStr)
   (VlFile)
+  (VlSocket)
   (VlDynBuf)
   (VlLit)
   (VlBoolLit)
@@ -300,6 +302,15 @@
   (used_remove_file Bool)
   (used_args Bool)
   (used_argv_push Bool)
+  (used_random Bool)
+  (used_net Bool)
+  (used_net_listen Bool)
+  (used_net_connect Bool)
+  (used_net_accept Bool)
+  (used_net_local_port Bool)
+  (used_net_send Bool)
+  (used_net_recv Bool)
+  (used_net_close Bool)
   (dbuf_types (DynBuf U32))
   (dbuf_helpers (DynBuf U32))
   (c_inc_seen (DynBuf U32))
@@ -381,6 +392,7 @@
       0 0 0 0 false 0 0 1
       locals rt_env rt_types rt_names loop_scopes cnames fn_out
       false false false false false false false false false
+      false false false false false false false false false
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str))
     (return c)))
@@ -396,6 +408,7 @@
       _ _ _
       _ _ _ _ _ _ _ _
       locals rt_env rt_types rt_names loop_scopes cnames fn_out
+      _ _ _ _ _ _ _ _ _
       _ _ _ _ _ _ _ _ _
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str))

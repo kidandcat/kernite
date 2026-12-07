@@ -15,6 +15,7 @@
   (else (return false))))
       (VlDynBuf (return true))
       (VlFile (return true))
+      (VlSocket (return true))
       (_ (return false)))))
 
 (fn rt_is_by_ref_read (params (read c Comp) (w val_id U32)) (ret Bool)
@@ -52,6 +53,7 @@
       (VlUnit (let (w sp) (pool_intern_str (inout c) "void")) (return sp))
       (VlStr (let (w sp) (pool_intern_str (inout c) "QttStr")) (return sp))
       (VlFile (let (w sp) (pool_intern_str (inout c) "FILE*")) (return sp))
+      (VlSocket (let (w sp) (pool_intern_str (inout c) "QttSocket")) (return sp))
       (VlDynBuf (let (w lin) (rt_is_linear_ty (read c) a)) (let (w ua) (rt_is_unit_or_array (read c) a)) (let (w bad) (orb lin ua)) (if bad (then (return none)) (else)) (let (w ect) (rt_ctype (inout c) a)) (let (w no_e) (eq32 ect none)) (if no_e (then (return none)) (else)) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlStruct (let (w si) (find_struct (read c) a)) (let (w ok) (ne32 si none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlEnum (let (w ei) (find_enum (read c) a)) (let (w ok) (ne32 ei none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
@@ -67,6 +69,7 @@
     (match tg
       (VlStr (set! c used_str true))
       (VlFile (set! c used_file true) (let (w u8s) (pool_intern_str (inout c) "uint8_t")) (let (w _) (record_dbuf (inout c) u8s)))
+      (VlSocket (set! c used_net true) (let (w u8s) (pool_intern_str (inout c) "uint8_t")) (let (w _) (record_dbuf (inout c) u8s)))
       (VlDynBuf (rt_register_ty (inout c) a) (let (w ect) (rt_ctype (inout c) a)) (let (w ok) (ne32 ect none)) (if ok (then (let (w _) (record_dbuf (inout c) ect))) (else)))
       (VlArray (rt_register_ty (inout c) b))
       (_))))

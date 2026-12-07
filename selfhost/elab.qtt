@@ -118,6 +118,8 @@
     (if r07 (then (return true)) (else))
     (let (w r08) (span_eq_str (read c) sp "File"))
     (if r08 (then (return true)) (else))
+    (let (w r08s) (span_eq_str (read c) sp "Socket"))
+    (if r08s (then (return true)) (else))
     (let (w r09) (span_eq_str (read c) sp "DynBuf"))
     (if r09 (then (return true)) (else))
     (let (w r10) (span_eq_str (read c) sp "Z"))
@@ -852,6 +854,10 @@
     (let (w i8) (span_eq_str (read c) sp "File"))
     (if i8
       (then (let (w t) (mk_term (inout c) TmFile 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
+      (else))
+    (let (w i8s) (span_eq_str (read c) sp "Socket"))
+    (if i8s
+      (then (let (w t) (mk_term (inout c) TmSocket 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
       (else))
     (let (w i9) (span_eq_str (read c) sp "Z"))
     (if i9
