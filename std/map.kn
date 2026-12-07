@@ -1,8 +1,8 @@
-; std/map.qtt - Linear open-addressing hash maps (IntMap and StrMap) with MVS ownership,
+; std/map.kn - Linear open-addressing hash maps (IntMap and StrMap) with MVS ownership,
 ; tombstone compaction and pool compaction on rehash.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 ; ---- IntMap (U32 -> U32) ---------------------------------------------------
 

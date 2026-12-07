@@ -1,5 +1,5 @@
 ; Core QTT terms, values, Normalization by Evaluation (NbE), conversion and pretty printer.
-(import "sexp.qtt")
+(import "sexp.kn")
 
 ; ---- Constructors for Term and Val nodes ----------------------------------
 (fn mk_term (params (inout c Comp) (w tag TermTag) (w a U32) (w b U32) (w cc U32) (w d U32)) (ret U32)

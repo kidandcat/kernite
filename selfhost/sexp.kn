@@ -1,5 +1,5 @@
 ; S-expression lexer, parser, pretty printer, and import expander.
-(import "util.qtt")
+(import "util.kn")
 
 (fn sexp_is_atom (params (read c Comp) (w id U32)) (ret Bool)
   (body
@@ -637,7 +637,7 @@
     (dbuf_free kb)
     (return k)))
 
-; Expands (import "rel.qtt") recursively, appending non-import forms into out_forms.
+; Expands (import "rel.kn") recursively, appending non-import forms into out_forms.
 (fn expand_imports (params (inout c Comp) (read forms (DynBuf U32)) (read base_dir (DynBuf U8)) (inout out_forms (DynBuf U32))) (ret Bool)
   (body
     (let (w n) (dbuf_len forms))
@@ -653,7 +653,7 @@
           (let (w bad_len) (ne32 len 2))
           (if bad_len
             (then
-              (err_at (inout c) d "expected (import \"path.qtt\")")
+              (err_at (inout c) d "expected (import \"path.kn\")")
               (return false))
             (else))
           (let (w arg) (sexp_list_get (read c) d 1))

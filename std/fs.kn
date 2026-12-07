@@ -1,8 +1,8 @@
-; std/fs.qtt - Linear file I/O handles, high-level file helpers and pure path utilities.
-; Pure qtt-lang over minimal ISO C99 stdio primitives.
+; std/fs.kn - Linear file I/O handles, high-level file helpers and pure path utilities.
+; Pure Kernite over minimal ISO C99 stdio primitives.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 (enum ResFile linear
   (OkFile File)

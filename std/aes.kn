@@ -1,8 +1,8 @@
-; std/aes.qtt - FIPS 197 AES-128 / AES-256 and NIST SP 800-38D AES-GCM.
-; Pure qtt-lang: zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, constant-time GHASH & tag check.
+; std/aes.kn - FIPS 197 AES-128 / AES-256 and NIST SP 800-38D AES-GCM.
+; Pure Kernite: zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, constant-time GHASH & tag check.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 ; ---- Pure ISO C99 constant-time comparison & O(1) hex S-Box lookup ----------
 

@@ -1,8 +1,8 @@
-; std/net.qtt - Pure qtt-lang TCP networking wrappers over linear Socket handles.
+; std/net.kn - Pure Kernite TCP networking wrappers over linear Socket handles.
 ; Zero extern to third-party libraries; uses minimal POSIX TCP primitives in runtime.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 (enum ResSocket linear
   (OkSocket Socket)

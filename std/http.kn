@@ -1,9 +1,9 @@
-; std/http.qtt - Pure qtt-lang HTTP/1.1 parser, builder, serializer, client and server helpers.
-; Built entirely in qtt-lang over std/str and std/net (linear Socket).
+; std/http.kn - Pure Kernite HTTP/1.1 parser, builder, serializer, client and server helpers.
+; Built entirely in Kernite over std/str and std/net (linear Socket).
 
-(import "result.qtt")
-(import "str.qtt")
-(import "net.qtt")
+(import "result.kn")
+(import "str.kn")
+(import "net.kn")
 
 (struct HttpHeaderEntry
   (name_off U32)

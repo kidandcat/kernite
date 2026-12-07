@@ -1,29 +1,29 @@
-# AGENTS.md: writing qtt-lang as an AI agent
+# AGENTS.md: writing Kernite as an AI agent
 
-qtt-lang is a verified language with no runtime: QTT multiplicities + mutable value semantics, compiled by `qttc` to strict C99 with no GC and no reference counting. This page is what an agent needs to write code that passes `qttc check` on the first or second try. For the full language description see [README.md](README.md); the standard library is in [std/README.md](std/README.md).
+Kernite is a verified language with no runtime: QTT multiplicities + mutable value semantics, compiled by `kernc` to strict C99 with no GC and no reference counting. This page is what an agent needs to write code that passes `kernc check` on the first or second try. For the full language description see [README.md](README.md); the standard library is in [std/README.md](std/README.md).
 
 ## Workflow
 
 ```sh
 ./bootstrap.sh                                   # once: builds build/stage2 (the compiler) from the C99 seed
-Q=./build/stage2
-$Q check --json my.qtt                           # type/linearity check; JSON diagnostics on stderr, exit 1 on error
-$Q build my.qtt -o my.c && cc -std=c99 my.c -o my
-$Q sig std/str.qtt                               # every declaration of a module (and its imports), bodies omitted
-$Q sig std/map.qtt strmap_                       # only names starting with a prefix
-$Q doc selfhost/qttc.qtt diag_                   # like sig, plus the ; comment block above each declaration
+Q=./build/kernc                                  # symlink to build/stage2, the compiler
+$Q check --json my.kn                            # type/linearity check; JSON diagnostics on stderr, exit 1 on error
+$Q build my.kn -o my.c && cc -std=c99 my.c -o my
+$Q sig std/str.kn                                # every declaration of a module (and its imports), bodies omitted
+$Q sig std/map.kn strmap_                        # only names starting with a prefix
+$Q doc selfhost/kernc.kn diag_                   # like sig, plus the ; comment block above each declaration
 $Q explain E0601                                 # what an error code means and the usual fix
-$Q test my_test.qtt -o t.c && cc -std=c99 t.c -o t && ./t   # runs every (fn test_x (params) (ret Bool)); exit 1 if one fails
-$Q fmt -w my.qtt                                 # canonical layout in place (--check: list unformatted files, exit 1)
+$Q test my_test.kn -o t.c && cc -std=c99 t.c -o t && ./t   # runs every (fn test_x (params) (ret Bool)); exit 1 if one fails
+$Q fmt -w my.kn                                  # canonical layout in place (--check: list unformatted files, exit 1)
 ./tests/run_tests.sh ./build/stage2              # full test suite
 ```
 
 * `check` reports every broken fn body in one run (up to 20). Fix them all, then re-run.
 * With `--json`, each diagnostic carries `code`, `file`, `range` (1-based `line`/`col`), `message`, `expected`/`found` (arity and type mismatches) and `hint`. The format is documented in README.md, section "Diagnostics".
-* With an MCP client, register `tools/qttc_mcp.py` (`python3 tools/qttc_mcp.py`) to get the same commands as tools: `qttc_check`, `qttc_sig`, `qttc_doc`, `qttc_explain`, `qttc_fmt`, `qttc_build`, `qttc_test`.
-* Put unit tests in a file without `main` that imports the module under test: `(fn test_x (params) (ret Bool) ...)`. `qttc test` emits a runner that prints `test_x ... ok`/`FAIL` and a summary (see `tests/unit/`).
-* Run `qttc fmt -w` on files you write. Layout is canonical (two spaces per open list, one space between tokens); line breaks stay where you put them.
-* Look up signatures with `qttc sig` instead of guessing parameter modes; it reads only the source, so it works even when the file does not type-check.
+* With an MCP client, register `tools/kernc_mcp.py` (`python3 tools/kernc_mcp.py`) to get the same commands as tools: `kernc_check`, `kernc_sig`, `kernc_doc`, `kernc_explain`, `kernc_fmt`, `kernc_build`, `kernc_test`.
+* Put unit tests in a file without `main` that imports the module under test: `(fn test_x (params) (ret Bool) ...)`. `kernc test` emits a runner that prints `test_x ... ok`/`FAIL` and a summary (see `tests/unit/`).
+* Run `kernc fmt -w` on files you write. Layout is canonical (two spaces per open list, one space between tokens); line breaks stay where you put them.
+* Look up signatures with `kernc sig` instead of guessing parameter modes; it reads only the source, so it works even when the file does not type-check.
 
 ## The rules that cause most errors
 
@@ -57,7 +57,7 @@ $Q fmt -w my.qtt                                 # canonical layout in place (--
 ## Declarations
 
 ```lisp
-(import "../std/str.qtt")                         ; relative to this file, then to the current directory
+(import "../std/str.kn")                         ; relative to this file, then to the current directory
 (struct Point (x U32) (y U32))                    ; value struct: copied freely
 (struct Stack linear (items (DynBuf U32)) (n U32)); linear: owns resources
 (enum Shape (Dot Point) (Rect Point Point))       ; tagged union; add `linear` if a payload is linear
@@ -97,17 +97,17 @@ Arithmetic is on `U32` (wrapping) and never has undefined behaviour: `div32 x 0 
 | Bool | `notb` : `Bool -> Bool`; `andb orb` : `Bool Bool -> Bool` |
 | Conversions | `u8_to_u32 u32_to_u8 nat_to_u32 u32_to_nat fin_to_u32 fin_to_nat fin_weaken fin_shift nat_add` |
 | `Str` (static literals) | `(str_len s) -> U32`, `(str_get s i) -> U8` (0 past the end), `(str_eq s t) -> Bool` |
-| `(DynBuf T)` (linear) | `(dbuf_new T cap)`, `(dbuf_free b)`, `(dbuf_len b) -> U32`, `(dbuf_get b i) -> T`, `(dbuf_set b i v)`, `(dbuf_push b v)`, `(dbuf_pop b) -> T`, `(dbuf_clear b)`, `(dbuf_trunc b n)`. Out-of-range `get`/`set`/`trunc` and `pop` on empty call `QTT_TRAP()` (default `abort()`). |
+| `(DynBuf T)` (linear) | `(dbuf_new T cap)`, `(dbuf_free b)`, `(dbuf_len b) -> U32`, `(dbuf_get b i) -> T`, `(dbuf_set b i v)`, `(dbuf_push b v)`, `(dbuf_pop b) -> T`, `(dbuf_clear b)`, `(dbuf_trunc b n)`. Out-of-range `get`/`set`/`trunc` and `pop` on empty call `KN_TRAP()` (default `abort()`). |
 | Files (`File`, linear) | `(io_open_read path)`, `io_open_write`, `io_open_append`, `io_open_rw` (`path` is a `(DynBuf U8)`) -> `File`; `(io_is_valid f) -> Bool`; `(io_read_byte f) -> U32` (256 = EOF); `(io_read_buf f out n) -> U32`; `(io_write_buf f data) -> Bool`; `(io_seek f off) -> Bool`; `(io_file_size f) -> U32`; `(io_fsync f)`, `(io_truncate f n)` -> `Bool`; `(io_remove path) -> Bool`; `(io_close f)` |
 | Process | `(io_print_stdout b)`, `(io_print_stderr b)` (b: `(DynBuf U8)`), `io_flush_stdout`, `io_flush_stderr`, `(io_argc) -> U32`, `(io_argv i out) -> Bool` (appends argument `i` to `out`), `(io_read_stdin_byte) -> U32` (256 = EOF), `(io_random_bytes out n) -> Bool`, `(time_now_unix_sec) -> U32`, `(time_now_mono_ms) -> U32` |
 | Sockets (`Socket`, linear) | `(net_tcp_listen ipv4_be port)`, `(net_tcp_connect host port)`, `(net_tcp_accept listener)`, `(net_udp_bind ipv4_be port)` -> `Socket`; `(net_is_valid s) -> Bool`; `(net_local_port s) -> U32`; `(net_send_buf s data) -> Bool`; `(net_recv_buf s out max) -> U32` (0xFFFFFFFF on error); `(net_udp_send_to s ip port data) -> Bool`; `(net_udp_recv_from s out max meta) -> U32`; `(net_set_recv_timeout s ms) -> Bool`; `(net_close s)` |
 
-Open calls always return a `File`/`Socket` that must be closed, even when `io_is_valid`/`net_is_valid` says it failed. The `std/` wrappers (`std/fs.qtt`, `std/net.qtt`) return `ResFile`/`ResSocket` instead and are easier to use.
+Open calls always return a `File`/`Socket` that must be closed, even when `io_is_valid`/`net_is_valid` says it failed. The `std/` wrappers (`std/fs.kn`, `std/net.kn`) return `ResFile`/`ResSocket` instead and are easier to use.
 
 ## Error codes
 
-Run `qttc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules.
+Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules.
 
 ## A complete example
 
-[`examples/agent_tour.qtt`](examples/agent_tour.qtt) shows value and linear structs, an enum with `match`, `inout`/`read`/`1` parameters, a `while` loop and `unpack`. The test suite builds and runs it (exit code 42). For bigger, idiomatic code read `std/str.qtt`, `std/map.qtt` and `std/json.qtt`.
+[`examples/agent_tour.kn`](examples/agent_tour.kn) shows value and linear structs, an enum with `match`, `inout`/`read`/`1` parameters, a `while` loop and `unpack`. The test suite builds and runs it (exit code 42). For bigger, idiomatic code read `std/str.kn`, `std/map.kn` and `std/json.kn`.

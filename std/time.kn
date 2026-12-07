@@ -1,8 +1,8 @@
-; std/time.qtt - Pure qtt-lang timestamps, monotonic timers, and ISO-8601 UTC formatting/parsing.
+; std/time.kn - Pure Kernite timestamps, monotonic timers, and ISO-8601 UTC formatting/parsing.
 ; Uses minimal time_now_unix_sec / time_now_mono_ms runtime primitives.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 (struct DateTime
   (year U32)

@@ -1,8 +1,8 @@
-; std/io.qtt - Standard console I/O (stdout/stderr/stdin) and CLI argument helpers.
-; Pure qtt-lang over minimal ISO C99 stdio primitives.
+; std/io.kn - Standard console I/O (stdout/stderr/stdin) and CLI argument helpers.
+; Pure Kernite over minimal ISO C99 stdio primitives.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 ; ---- Stdout & Stderr -------------------------------------------------------
 

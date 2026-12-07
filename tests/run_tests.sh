@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Full qttc test suite (ported from the former Cargo integration tests + stage2 feature tests).
-# Usage: tests/run_tests.sh [qttc-bin]
+# Full kernc test suite (ported from the former Cargo integration tests + stage2 feature tests).
+# Usage: tests/run_tests.sh [kernc-bin]
 # Respects env: CC, CC_ARCH_FLAGS, CC_OPT_FLAGS, RUN_PREFIX, TEST_OUT_DIR
 
 set -euo pipefail
@@ -8,9 +8,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-QTTC="${1:-$ROOT/build/stage2}"
-if [ ! -x "$QTTC" ]; then
-    echo "FAIL: qttc binary not found or not executable: $QTTC" >&2
+KERNC="${1:-$ROOT/build/stage2}"
+if [ ! -x "$KERNC" ]; then
+    echo "FAIL: kernc binary not found or not executable: $KERNC" >&2
     exit 1
 fi
 
@@ -56,9 +56,9 @@ run_bin() {
 assert_ok() {
     local name="$1"
     local src="$2"
-    local qfile="$OUT_DIR/${name}.qtt"
+    local qfile="$OUT_DIR/${name}.kn"
     printf '%s\n' "$src" > "$qfile"
-    if ! err="$("$QTTC" check "$qfile" 2>&1)"; then
+    if ! err="$("$KERNC" check "$qfile" 2>&1)"; then
         echo "FAIL: $name expected success, got:" >&2
         printf '%s\n' "$err" >&2
         exit 1
@@ -69,10 +69,10 @@ assert_fails() {
     local name="$1"
     local src="$2"
     local expect="$3"
-    local qfile="$OUT_DIR/${name}.qtt"
+    local qfile="$OUT_DIR/${name}.kn"
     printf '%s\n' "$src" > "$qfile"
     set +e
-    err="$("$QTTC" check "$qfile" 2>&1)"
+    err="$("$KERNC" check "$qfile" 2>&1)"
     rc=$?
     set -e
     if [ "$rc" -eq 0 ]; then
@@ -94,7 +94,7 @@ build_and_run() {
     shift 4
     local cfile="$OUT_DIR/${name}.c"
     local bin="$OUT_DIR/${name}"
-    "$QTTC" build "$qfile" -o "$cfile"
+    "$KERNC" build "$qfile" -o "$cfile"
     if [ "$no_rt" -eq 1 ]; then
         check_no_runtime "$cfile"
     fi
@@ -110,7 +110,7 @@ build_and_run() {
 }
 
 # 1. example_vec_append_runs
-build_and_run vec_append "$ROOT/examples/vec_append.qtt" 27 1
+build_and_run vec_append "$ROOT/examples/vec_append.kn" 27 1
 if ! grep -Fq "uint32_t* restrict out" "$OUT_DIR/vec_append.c"; then
     echo "FAIL: vec_append.c missing 'uint32_t* restrict out'" >&2
     exit 1
@@ -118,7 +118,7 @@ fi
 echo "  [1/$TOTAL] ok: example_vec_append_runs -> exit 27 (zero runtime)"
 
 # 2. example_uart_driver_runs_in_place
-build_and_run uart_driver "$ROOT/examples/uart_driver.qtt" 8 1
+build_and_run uart_driver "$ROOT/examples/uart_driver.kn" 8 1
 if ! grep -Fq "u.baud = baud; /* in-place update of linear 'u' */" "$OUT_DIR/uart_driver.c"; then
     echo "FAIL: uart_driver.c missing in-place update comment" >&2
     exit 1
@@ -130,7 +130,7 @@ fi
 echo "  [2/$TOTAL] ok: example_uart_driver_runs_in_place -> exit 8 (zero runtime)"
 
 # 3. example_set_pixel_erases_proofs
-build_and_run set_pixel "$ROOT/examples/set_pixel.qtt" 7 1
+build_and_run set_pixel "$ROOT/examples/set_pixel.kn" 7 1
 if ! awk '
     /void set_pixel\(uint8_t\* restrict buf, uint32_t idx, uint8_t val\) \{/ {
         if (getline l2 > 0 && l2 == "    buf[idx] = val;" && getline l3 > 0 && l3 == "}") {
@@ -149,8 +149,8 @@ fi
 echo "  [3/$TOTAL] ok: example_set_pixel_erases_proofs -> exit 7 (zero runtime)"
 
 # 4. example_proofs_check_and_vanish
-"$QTTC" check "$ROOT/examples/proofs.qtt" >/dev/null
-"$QTTC" build "$ROOT/examples/proofs.qtt" -o "$OUT_DIR/proofs.c"
+"$KERNC" check "$ROOT/examples/proofs.kn" >/dev/null
+"$KERNC" build "$ROOT/examples/proofs.kn" -o "$OUT_DIR/proofs.c"
 for erased in plus_zero add_comm append head vmap; do
     if grep -Fq -- "$erased" "$OUT_DIR/proofs.c"; then
         echo "FAIL: erased proof '$erased' leaked into proofs.c" >&2
@@ -162,7 +162,7 @@ echo "  [4/$TOTAL] ok: example_proofs_check_and_vanish (all proofs erased, cc -c
 
 # 5. negative_tests_fail_with_expected_error
 neg_count=0
-for f in "$ROOT"/tests/fail/*.qtt; do
+for f in "$ROOT"/tests/fail/*.kn; do
     first_line="$(head -n 1 "$f")"
     case "$first_line" in
         "; expect: "*)
@@ -174,7 +174,7 @@ for f in "$ROOT"/tests/fail/*.qtt; do
             ;;
     esac
     set +e
-    err="$("$QTTC" check "$f" 2>&1)"
+    err="$("$KERNC" check "$f" 2>&1)"
     rc=$?
     set -e
     if [ "$rc" -eq 0 ]; then
@@ -211,8 +211,8 @@ assert_fails vec_4 "(def hd (params (0 n Nat) (w xs (Vec n Nat))) (ret Nat) (mat
 echo "  [7/$TOTAL] ok: vec_length_is_enforced"
 
 # 8. erased_params_cost_nothing
-printf '%s\n' "(fn id (params (0 T Type) (0 n Nat) (w x U32) (0 p (Eq Nat n n))) (ret U32) (body (return x)))" > "$OUT_DIR/erased_params.qtt"
-"$QTTC" build "$OUT_DIR/erased_params.qtt" -o "$OUT_DIR/erased_params.c"
+printf '%s\n' "(fn id (params (0 T Type) (0 n Nat) (w x U32) (0 p (Eq Nat n n))) (ret U32) (body (return x)))" > "$OUT_DIR/erased_params.kn"
+"$KERNC" build "$OUT_DIR/erased_params.kn" -o "$OUT_DIR/erased_params.c"
 if ! grep -Fq "uint32_t id(uint32_t x)" "$OUT_DIR/erased_params.c"; then
     echo "FAIL: erased_params_cost_nothing missing 'uint32_t id(uint32_t x)'" >&2
     exit 1
@@ -221,11 +221,11 @@ compile_c "$OUT_DIR/erased_params.c" "$OUT_DIR/erased_params.o" "-c"
 echo "  [8/$TOTAL] ok: erased_params_cost_nothing"
 
 # 9. erased_let_proofs_and_theorem_calls_in_fn
-cat << 'EOF' > "$OUT_DIR/erased_let.qtt"
+cat << 'EOF' > "$OUT_DIR/erased_let.kn"
 (theorem pz (params (0 n Nat)) (ret (Eq Nat (add n Z) n)) (match n (Z refl) ((S k) (cong S (pz k)))))
 (fn f (params (w n Nat)) (ret Nat) (body (let (0 h) (pz n)) (return n)))
 EOF
-"$QTTC" build "$OUT_DIR/erased_let.qtt" -o "$OUT_DIR/erased_let.c"
+"$KERNC" build "$OUT_DIR/erased_let.kn" -o "$OUT_DIR/erased_let.c"
 if grep -Fq "pz" "$OUT_DIR/erased_let.c"; then
     echo "FAIL: erased_let_proofs_and_theorem_calls_in_fn leaked 'pz' into C" >&2
     exit 1
@@ -255,7 +255,7 @@ assert_fails anf_3 \
 echo "  [11/$TOTAL] ok: anf_auto_flattening"
 
 # 12. strings_and_chars_run
-cat << 'EOF' > "$OUT_DIR/strings_chars.qtt"
+cat << 'EOF' > "$OUT_DIR/strings_chars.kn"
 (fn main (params) (ret U32)
   (body
     (let (w s) "hello\n")
@@ -271,11 +271,11 @@ cat << 'EOF' > "$OUT_DIR/strings_chars.qtt"
       (then (return n))
       (else (return 99)))))
 EOF
-build_and_run strings_chars "$OUT_DIR/strings_chars.qtt" 6 1
+build_and_run strings_chars "$OUT_DIR/strings_chars.kn" 6 1
 echo "  [12/$TOTAL] ok: strings_and_chars_run -> exit 6 (zero runtime)"
 
 # 13. enums_and_match_run
-cat << 'EOF' > "$OUT_DIR/enums_match.qtt"
+cat << 'EOF' > "$OUT_DIR/enums_match.kn"
 (enum Expr
   (Num U32)
   (Add U32 U32)
@@ -302,11 +302,11 @@ cat << 'EOF' > "$OUT_DIR/enums_match.qtt"
     (let (w s2) (add32 s1 r3))
     (return s2)))
 EOF
-build_and_run enums_match "$OUT_DIR/enums_match.qtt" 22 1
+build_and_run enums_match "$OUT_DIR/enums_match.kn" 22 1
 echo "  [13/$TOTAL] ok: enums_and_match_run -> exit 22 (zero runtime)"
 
 # 14. linear_enum_and_dynbuf_and_field_borrows_run
-cat << 'EOF' > "$OUT_DIR/dynbuf_fields.qtt"
+cat << 'EOF' > "$OUT_DIR/dynbuf_fields.kn"
 (struct Item (key U32) (val U32))
 (struct State linear
   (items (DynBuf Item))
@@ -360,11 +360,11 @@ cat << 'EOF' > "$OUT_DIR/dynbuf_fields.qtt"
     (let (w s3) (add32 s2 mv))
     (return s3)))
 EOF
-build_and_run dynbuf_fields "$OUT_DIR/dynbuf_fields.qtt" 22 0
+build_and_run dynbuf_fields "$OUT_DIR/dynbuf_fields.kn" 22 0
 echo "  [14/$TOTAL] ok: linear_enum_and_dynbuf_and_field_borrows_run -> exit 22"
 
 # 15. mutual_recursion_while_break_continue_run
-cat << 'EOF' > "$OUT_DIR/mutual_while.qtt"
+cat << 'EOF' > "$OUT_DIR/mutual_while.kn"
 (fn is_even (params (w n U32)) (ret Bool)
   (body
     (let (w z) (eq32 n 0))
@@ -403,11 +403,11 @@ cat << 'EOF' > "$OUT_DIR/mutual_while.qtt"
     ; even numbers < 10: 0 + 2 + 4 + 6 + 8 = 20
     (return sum)))
 EOF
-build_and_run mutual_while "$OUT_DIR/mutual_while.qtt" 20 1
+build_and_run mutual_while "$OUT_DIR/mutual_while.kn" 20 1
 echo "  [15/$TOTAL] ok: mutual_recursion_while_break_continue_run -> exit 20 (zero runtime)"
 
 # 16. file_io_and_cli_args_run
-cat << 'EOF' > "$OUT_DIR/file_io.qtt"
+cat << 'EOF' > "$OUT_DIR/file_io.kn"
 (fn push_str (params (inout b (DynBuf U8)) (w s Str)) (ret Unit)
   (body
     (let (w n) (str_len s))
@@ -429,7 +429,7 @@ cat << 'EOF' > "$OUT_DIR/file_io.qtt"
     (let (w got) (io_argv 1 path))
     (if got (then) (else (dbuf_free path) (return 92)))
     (let (1 msg) (dbuf_new U8 32))
-    (push_str (inout msg) "hello qtt")
+    (push_str (inout msg) "hello kernite")
     (let (1 wf) (io_open_write path))
     (let (w wv) (io_is_valid wf))
     (if wv (then) (else (io_close wf) (dbuf_free msg) (dbuf_free path) (return 93)))
@@ -449,13 +449,13 @@ cat << 'EOF' > "$OUT_DIR/file_io.qtt"
       (assign cnt c2))
     (io_close rf)
     (dbuf_free path)
-    ; "hello qtt" has 9 bytes
+    ; "hello kernite" has 13 bytes
     (return cnt)))
 EOF
 IO_TEST_FILE="$OUT_DIR/io_test.txt"
 rm -f "$IO_TEST_FILE"
-build_and_run file_io "$OUT_DIR/file_io.qtt" 9 0 "$IO_TEST_FILE"
-if [ "$(cat "$IO_TEST_FILE")" != "hello qtt" ] || [ "$(wc -c < "$IO_TEST_FILE" | tr -d ' ')" -ne 9 ]; then
+build_and_run file_io "$OUT_DIR/file_io.kn" 13 0 "$IO_TEST_FILE"
+if [ "$(cat "$IO_TEST_FILE")" != "hello kernite" ] || [ "$(wc -c < "$IO_TEST_FILE" | tr -d ' ')" -ne 13 ]; then
     echo "FAIL: file_io.txt content mismatch" >&2
     exit 1
 fi
@@ -463,20 +463,20 @@ echo "  [16/$TOTAL] ok: file_io_and_cli_args_run -> exit 9 (content verified)"
 
 # 17. extern_ffi_and_imports_run
 mkdir -p "$OUT_DIR/imp_test"
-cat << 'EOF' > "$OUT_DIR/imp_test/helper.qtt"
+cat << 'EOF' > "$OUT_DIR/imp_test/helper.kn"
 (fn add_ten (params (w x U32)) (ret U32) (body (let (w y) (add32 x 10)) (return y)))
 EOF
-cat << 'EOF' > "$OUT_DIR/imp_test/main.qtt"
-(import "helper.qtt")
-(import "helper.qtt") ; duplicate import is deduplicated
+cat << 'EOF' > "$OUT_DIR/imp_test/main.kn"
+(import "helper.kn")
+(import "helper.kn") ; duplicate import is deduplicated
 (fn main (params) (ret U32)
   (body
     (let (w r) (add_ten 15))
     (return r)))
 EOF
-build_and_run import_test "$OUT_DIR/imp_test/main.qtt" 25 1
+build_and_run import_test "$OUT_DIR/imp_test/main.kn" 25 1
 
-cat << 'EOF' > "$OUT_DIR/extern_abs.qtt"
+cat << 'EOF' > "$OUT_DIR/extern_abs.kn"
 (c_include "<stdlib.h>")
 (extern abs (params (0 proof Type) (w x U32)) (ret U32))
 (fn f (params (w x U32)) (ret U32)
@@ -484,7 +484,7 @@ cat << 'EOF' > "$OUT_DIR/extern_abs.qtt"
     (let (w r) (abs Nat x))
     (return r)))
 EOF
-"$QTTC" build "$OUT_DIR/extern_abs.qtt" -o "$OUT_DIR/extern_abs.c"
+"$KERNC" build "$OUT_DIR/extern_abs.kn" -o "$OUT_DIR/extern_abs.c"
 for pat in "#include <stdlib.h>" "extern uint32_t abs(uint32_t x);" "abs(x)"; do
     if ! grep -Fq -- "$pat" "$OUT_DIR/extern_abs.c"; then
         echo "FAIL: extern_abs.c missing '$pat'" >&2
@@ -494,7 +494,7 @@ done
 echo "  [17/$TOTAL] ok: extern_ffi_and_imports_run -> exit 25 + extern FFI ok"
 
 # 18. stage2_feature_suite (combined smoke test)
-cat << 'EOF' > "$OUT_DIR/feat_all.qtt"
+cat << 'EOF' > "$OUT_DIR/feat_all.kn"
 (struct Item (k U32) (v U32))
 (struct Box linear (items (DynBuf Item)) (bytes (DynBuf U8)))
 (enum Expr (ENum U32) (EAdd U32 U32) (EZero))
@@ -562,11 +562,11 @@ cat << 'EOF' > "$OUT_DIR/feat_all.qtt"
     (let (w s3) (add32 s2 bonus))
     (return s3)))
 EOF
-build_and_run feat_all "$OUT_DIR/feat_all.qtt" 25 0
+build_and_run feat_all "$OUT_DIR/feat_all.kn" 25 0
 echo "  [18/$TOTAL] ok: stage2_feature_suite -> exit 25"
 
 # 19. portability_edge_cases_run (signed-int io_argv bounds + non-ASCII bytes across char signedness)
-cat << 'EOF' > "$OUT_DIR/portability_edge.qtt"
+cat << 'EOF' > "$OUT_DIR/portability_edge.kn"
 (fn main (params) (ret U32)
   (body
     (let (w argc) (io_argc))
@@ -618,12 +618,12 @@ EOF
 PORT_FILE="$OUT_DIR/port_edge_café.bin"
 rm -f "$PORT_FILE"
 UTF8_BYTES="$(printf "\303\251")"
-build_and_run portability_edge "$OUT_DIR/portability_edge.qtt" 42 0 "$PORT_FILE" "$UTF8_BYTES"
+build_and_run portability_edge "$OUT_DIR/portability_edge.kn" 42 0 "$PORT_FILE" "$UTF8_BYTES"
 echo "  [19/$TOTAL] ok: portability_edge_cases_run -> exit 42"
 
 # 20. std_result_zero_runtime
-cat << 'EOF' > "$OUT_DIR/std_result.qtt"
-(import "std/result.qtt")
+cat << 'EOF' > "$OUT_DIR/std_result.kn"
+(import "std/result.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -727,12 +727,12 @@ cat << 'EOF' > "$OUT_DIR/std_result.qtt"
 
     (return 42)))
 EOF
-build_and_run std_result "$OUT_DIR/std_result.qtt" 42 1
+build_and_run std_result "$OUT_DIR/std_result.kn" 42 1
 echo "  [20/$TOTAL] ok: std_result_zero_runtime -> exit 42 (zero runtime)"
 
 # 21. std_str
-cat << 'EOF' > "$OUT_DIR/std_str.qtt"
-(import "std/str.qtt")
+cat << 'EOF' > "$OUT_DIR/std_str.kn"
+(import "std/str.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -761,10 +761,10 @@ cat << 'EOF' > "$OUT_DIR/std_str.qtt"
     (let (w c3_ok) (ord_is_eq c3))
     (if c3_ok (then) (else (return 99)))
 
-    (let (w sw) (str_starts_with "hello_qtt" "hello"))
-    (let (w ew) (str_ends_with "hello_qtt" "qtt"))
-    (let (w ct) (str_contains "hello_qtt" "lo_q"))
-    (let (w nc) (str_contains "hello_qtt" "nope"))
+    (let (w sw) (str_starts_with "hello_kernite" "hello"))
+    (let (w ew) (str_ends_with "hello_kernite" "kernite"))
+    (let (w ct) (str_contains "hello_kernite" "lo_k"))
+    (let (w nc) (str_contains "hello_kernite" "nope"))
     (let (w f0) (str_find "banana" "na" 3))
     (let (w f0v) (opt_u32_unwrap_or f0 999))
     (let (w f0ok) (eq32 f0v 4))
@@ -874,12 +874,12 @@ cat << 'EOF' > "$OUT_DIR/std_str.qtt"
 
     (return 42)))
 EOF
-build_and_run std_str "$OUT_DIR/std_str.qtt" 42 0
+build_and_run std_str "$OUT_DIR/std_str.kn" 42 0
 echo "  [21/$TOTAL] ok: std_str -> exit 42"
 
 # 22. std_map
-cat << 'EOF' > "$OUT_DIR/std_map.qtt"
-(import "std/map.qtt")
+cat << 'EOF' > "$OUT_DIR/std_map.kn"
+(import "std/map.kn")
 
 (fn make_key (params (w prefix Str) (w idx U32) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -1114,12 +1114,12 @@ cat << 'EOF' > "$OUT_DIR/std_map.qtt"
     (let (w r2) (test_strmap))
     (return r2)))
 EOF
-build_and_run std_map "$OUT_DIR/std_map.qtt" 42 0
+build_and_run std_map "$OUT_DIR/std_map.kn" 42 0
 echo "  [22/$TOTAL] ok: std_map -> exit 42"
 
 # 23. std_json
-cat << 'EOF' > "$OUT_DIR/std_json.qtt"
-(import "std/json.qtt")
+cat << 'EOF' > "$OUT_DIR/std_json.kn"
+(import "std/json.kn")
 
 (fn expect_json_err (params (w s Str) (w exp ErrCode)) (ret Bool)
   (body
@@ -1307,12 +1307,12 @@ cat << 'EOF' > "$OUT_DIR/std_json.qtt"
 
     (return 42)))
 EOF
-build_and_run std_json "$OUT_DIR/std_json.qtt" 42 0
+build_and_run std_json "$OUT_DIR/std_json.kn" 42 0
 echo "  [23/$TOTAL] ok: std_json -> exit 42"
 
 # 24. std_io
-cat << 'EOF' > "$OUT_DIR/std_io.qtt"
-(import "std/io.qtt")
+cat << 'EOF' > "$OUT_DIR/std_io.kn"
+(import "std/io.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1358,17 +1358,17 @@ cat << 'EOF' > "$OUT_DIR/std_io.qtt"
     (stderr_flush)
     (return 42)))
 EOF
-"$QTTC" build "$OUT_DIR/std_io.qtt" -o "$OUT_DIR/std_io.c"
+"$KERNC" build "$OUT_DIR/std_io.kn" -o "$OUT_DIR/std_io.c"
 compile_c "$OUT_DIR/std_io.c" "$OUT_DIR/std_io"
 set +e
-printf 'alpha\r\nbeta\n' | run_bin "$OUT_DIR/std_io" --name qtt --verbose > "$OUT_DIR/std_io.stdout" 2> "$OUT_DIR/std_io.stderr"
+printf 'alpha\r\nbeta\n' | run_bin "$OUT_DIR/std_io" --name kernite --verbose > "$OUT_DIR/std_io.stdout" 2> "$OUT_DIR/std_io.stderr"
 io_rc=$?
 set -e
 if [ "$io_rc" -ne 42 ]; then
     echo "FAIL: std_io returned $io_rc, expected 42" >&2
     exit 1
 fi
-EXP_IO_OUT="$(printf 'arg:qtt\nl1:alpha\nl2:beta\nn:2\n')"
+EXP_IO_OUT="$(printf 'arg:kernite\nl1:alpha\nl2:beta\nn:2\n')"
 if [ "$(cat "$OUT_DIR/std_io.stdout")" != "$EXP_IO_OUT" ]; then
     echo "FAIL: std_io stdout mismatch" >&2
     cat "$OUT_DIR/std_io.stdout" >&2
@@ -1382,8 +1382,8 @@ fi
 echo "  [24/$TOTAL] ok: std_io -> exit 42 (CLI + stdin CRLF/LF + stdout/stderr verified)"
 
 # 25. std_fs
-cat << 'EOF' > "$OUT_DIR/std_fs.qtt"
-(import "std/fs.qtt")
+cat << 'EOF' > "$OUT_DIR/std_fs.kn"
+(import "std/fs.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1442,7 +1442,7 @@ cat << 'EOF' > "$OUT_DIR/std_fs.qtt"
         (let (w both_ok) (andb b0_ok rest_ok))
         (if both_ok (then) (else (dbuf_free src_p) (dbuf_free dst_p) (return 101)))))
 
-    (let (1 missing) (fs_open_read_str "definitely_nonexistent_qtt_file_xyz.tmp"))
+    (let (1 missing) (fs_open_read_str "definitely_nonexistent_kernite_file_xyz.tmp"))
     (match missing
       ((OkFile f) (fs_close f) (dbuf_free src_p) (dbuf_free dst_p) (return 102))
       ((ErrFile code)
@@ -1470,9 +1470,9 @@ cat << 'EOF' > "$OUT_DIR/std_fs.qtt"
     (let (w e_ok) (buf_eq_str (read out) "gz"))
     (dbuf_free p1)
     (let (1 jd) (buf_from_str "a/b/"))
-    (let (1 jn) (buf_from_str "c.qtt"))
+    (let (1 jn) (buf_from_str "c.kn"))
     (fs_path_join (read jd) (read jn) (inout out))
-    (let (w j_ok) (buf_eq_str (read out) "a/b/c.qtt"))
+    (let (w j_ok) (buf_eq_str (read out) "a/b/c.kn"))
     (dbuf_free jd)
     (dbuf_free jn)
     (dbuf_free out)
@@ -1484,7 +1484,7 @@ EOF
 FS_SRC="$OUT_DIR/fs_src.txt"
 FS_DST="$OUT_DIR/fs_dst.txt"
 rm -f "$FS_SRC" "$FS_DST"
-build_and_run std_fs "$OUT_DIR/std_fs.qtt" 42 0 "$FS_SRC" "$FS_DST"
+build_and_run std_fs "$OUT_DIR/std_fs.kn" 42 0 "$FS_SRC" "$FS_DST"
 if [ -e "$FS_SRC" ] || [ -e "$FS_DST" ]; then
     echo "FAIL: std_fs temp files were not removed" >&2
     exit 1
@@ -1492,8 +1492,8 @@ fi
 echo "  [25/$TOTAL] ok: std_fs -> exit 42"
 
 # 26. std_crypto
-cat << 'EOF' > "$OUT_DIR/std_crypto.qtt"
-(import "std/crypto.qtt")
+cat << 'EOF' > "$OUT_DIR/std_crypto.kn"
+(import "std/crypto.kn")
 
 (fn digest_matches_hex (params (w d Sha256Digest) (w exp Str)) (ret Bool)
   (body
@@ -1569,31 +1569,31 @@ cat << 'EOF' > "$OUT_DIR/std_crypto.qtt"
     (let (w ok_hm6) (digest_matches_hex hm6 "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"))
     (if ok_hm6 (then (return 42)) (else (return 100)))))
 EOF
-build_and_run std_crypto "$OUT_DIR/std_crypto.qtt" 42 0
+build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
 # 27. std_all_combined_and_diamond_import (all 17 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
-cat << EOF > "$ALL_DIR/main.qtt"
-(import "std/result.qtt")
-(import "$REL_TO_ROOT/std/str.qtt")
-(import "std/map.qtt")
-(import "$REL_TO_ROOT/std/json.qtt")
-(import "std/io.qtt")
-(import "$REL_TO_ROOT/std/fs.qtt")
-(import "std/crypto.qtt")
-(import "$REL_TO_ROOT/std/net.qtt")
-(import "std/http.qtt")
-(import "$REL_TO_ROOT/std/time.qtt")
-(import "std/pager.qtt")
-(import "$REL_TO_ROOT/std/db.qtt")
-(import "std/sha512.qtt")
-(import "$REL_TO_ROOT/std/aes.qtt")
-(import "std/curve25519.qtt")
-(import "$REL_TO_ROOT/std/dns.qtt")
-(import "std/tls.qtt")
+cat << EOF > "$ALL_DIR/main.kn"
+(import "std/result.kn")
+(import "$REL_TO_ROOT/std/str.kn")
+(import "std/map.kn")
+(import "$REL_TO_ROOT/std/json.kn")
+(import "std/io.kn")
+(import "$REL_TO_ROOT/std/fs.kn")
+(import "std/crypto.kn")
+(import "$REL_TO_ROOT/std/net.kn")
+(import "std/http.kn")
+(import "$REL_TO_ROOT/std/time.kn")
+(import "std/pager.kn")
+(import "$REL_TO_ROOT/std/db.kn")
+(import "std/sha512.kn")
+(import "$REL_TO_ROOT/std/aes.kn")
+(import "std/curve25519.kn")
+(import "$REL_TO_ROOT/std/dns.kn")
+(import "std/tls.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1632,7 +1632,7 @@ cat << EOF > "$ALL_DIR/main.qtt"
         (let (w rok2) (res_unit_is_ok nr))
         (let (w rokb) (andb rok1 rok2))
         (if rokb (then) (else (dbuf_free anonce) (dbuf_free akey) (dbuf_free json_bytes) (dbuf_free fpath) (return 97)))
-        (let (1 aaad) (buf_from_str "qtt-v2"))
+        (let (1 aaad) (buf_from_str "kernite-v2"))
         (let (1 act) (dbuf_new U8 64))
         (let (1 atag) (dbuf_new U8 16))
         (let (1 apt) (dbuf_new U8 64))
@@ -1698,8 +1698,8 @@ cat << EOF > "$ALL_DIR/main.qtt"
         (if ipok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 99)))
 
         ; Exercise v4 modules (sha512, aes, curve25519, dns, tls) across all 17 modules
-        (let (w d5a) (sha512_str "qtt-v4"))
-        (let (w d5b) (sha512_str "qtt-v4"))
+        (let (w d5a) (sha512_str "kernite-v4"))
+        (let (w d5b) (sha512_str "kernite-v4"))
         (let (w d5eq) (sha512_digest_eq d5a d5b))
         (let (1 a_k) (dbuf_new U8 16))
         (buf_push_repeat (inout a_k) 1 16)
@@ -1724,7 +1724,7 @@ cat << EOF > "$ALL_DIR/main.qtt"
         (dbuf_free x_pk) (dbuf_free x_sk)
         (let (w x_ok) (res_unit_is_ok x_res))
         (let (1 dpkt) (dbuf_new U8 64))
-        (let (w dbld) (dns_build_query_a 77 "v4.qtt.local" (inout dpkt)))
+        (let (w dbld) (dns_build_query_a 77 "v4.kernite.local" (inout dpkt)))
         (let (1 dmsg_r) (dns_parse_message (read dpkt)))
         (dbuf_free dpkt)
         (var dns_ok Bool false)
@@ -1746,7 +1746,7 @@ cat << EOF > "$ALL_DIR/main.qtt"
         (if v4_all (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 103)))
 
         (let (1 hreq) (http_req_new "POST" "/check"))
-        (http_req_add_header (inout hreq) "X-Proto" "qtt")
+        (http_req_add_header (inout hreq) "X-Proto" "kernite")
         (http_req_set_body_buf (inout hreq) (read json_bytes))
         (let (1 hwire) (dbuf_new U8 128))
         (http_write_request (read hreq) (inout hwire))
@@ -1787,8 +1787,8 @@ cat << EOF > "$ALL_DIR/main.qtt"
 EOF
 ALL_TMP_FILE="$OUT_DIR/std_all_report.json"
 rm -f "$ALL_TMP_FILE"
-REL_MAIN="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ALL_DIR/main.qtt" "$ROOT")"
-"$QTTC" build "$REL_MAIN" -o "$OUT_DIR/std_all.c"
+REL_MAIN="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ALL_DIR/main.kn" "$ROOT")"
+"$KERNC" build "$REL_MAIN" -o "$OUT_DIR/std_all.c"
 compile_c "$OUT_DIR/std_all.c" "$OUT_DIR/std_all"
 set +e
 all_out="$(run_bin "$OUT_DIR/std_all" "$ALL_TMP_FILE")"
@@ -1802,37 +1802,37 @@ echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (17 modul
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
-"(import \"std/map.qtt\")
+"(import \"std/map.kn\")
 (fn main (params) (ret U32) (body (let (1 m) (intmap_new)) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_strmap \
-"(import \"std/map.qtt\")
+"(import \"std/map.kn\")
 (fn main (params) (ret U32) (body (let (1 m) (strmap_new)) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_json \
-"(import \"std/json.qtt\")
+"(import \"std/json.kn\")
 (fn main (params) (ret U32) (body (let (1 d) (json_doc_new)) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_sha256 \
-"(import \"std/crypto.qtt\")
+"(import \"std/crypto.kn\")
 (fn main (params) (ret U32) (body (let (1 st) (sha256_init)) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_resbuf \
-"(import \"std/str.qtt\")
+"(import \"std/str.kn\")
 (fn main (params) (ret U32) (body (let (1 b) (buf_from_str \"abc\")) (let (1 r) (buf_slice (read b) 0 1)) (dbuf_free b) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_resfile \
-"(import \"std/fs.qtt\")
+"(import \"std/fs.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (fs_open_read_str \"x.txt\")) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_resjson \
-"(import \"std/json.qtt\")
+"(import \"std/json.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (json_parse_str \"1\")) (return 0)))" \
 "is never consumed"
 
@@ -1845,31 +1845,31 @@ assert_fails std_neg_consume_socket \
 "cannot use consume on DynBuf, File or Socket"
 
 assert_fails std_neg_ressock \
-"(import \"std/net.qtt\")
+"(import \"std/net.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (tcp_listen_loopback 0)) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_httpreq \
-"(import \"std/http.qtt\")
+"(import \"std/http.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (http_req_new \"GET\" \"/\")) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_httpresp \
-"(import \"std/http.qtt\")
+"(import \"std/http.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (http_resp_new 200)) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_reshttpreq \
-"(import \"std/http.qtt\")
+"(import \"std/http.kn\")
 (fn main (params) (ret U32) (body (let (1 b) (buf_from_str \"bad\")) (let (1 r) (http_parse_request_buf (read b))) (dbuf_free b) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_reshttpresp \
-"(import \"std/http.qtt\")
+"(import \"std/http.kn\")
 (fn main (params) (ret U32) (body (let (1 b) (buf_from_str \"bad\")) (let (1 r) (http_parse_response_buf (read b))) (dbuf_free b) (return 0)))" \
 "is never consumed"
 assert_fails std_neg_pager \
-"(import \"std/pager.qtt\")
+"(import \"std/pager.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 pr) (pager_open_str \"x.db\"))
@@ -1879,12 +1879,12 @@ assert_fails std_neg_pager \
 "is never consumed"
 
 assert_fails std_neg_respager \
-"(import \"std/pager.qtt\")
+"(import \"std/pager.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (pager_open_str \"x.db\")) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_db \
-"(import \"std/db.qtt\")
+"(import \"std/db.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 dr) (db_open_str \"x.db\"))
@@ -1894,12 +1894,12 @@ assert_fails std_neg_db \
 "is never consumed"
 
 assert_fails std_neg_resdb \
-"(import \"std/db.qtt\")
+"(import \"std/db.kn\")
 (fn main (params) (ret U32) (body (let (1 r) (db_open_str \"x.db\")) (return 0)))" \
 "is never consumed"
 
 assert_fails std_neg_dbres \
-"(import \"std/db.qtt\")
+"(import \"std/db.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 dr) (db_open_str \"x.db\"))
@@ -1912,7 +1912,7 @@ assert_fails std_neg_dbres \
 "is never consumed"
 
 assert_fails std_neg_resdbres \
-"(import \"std/db.qtt\")
+"(import \"std/db.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 dr) (db_open_str \"x.db\"))
@@ -1924,7 +1924,7 @@ assert_fails std_neg_resdbres \
         (return 0)))))" \
 "is never consumed"
 assert_fails std_neg_sha512 \
-"(import \"std/sha512.qtt\")
+"(import \"std/sha512.kn\")
 (fn main (params) (ret U32) (body (let (1 st) (sha512_init)) (return 0)))" \
 "is never consumed"
 
@@ -1933,7 +1933,7 @@ assert_fails std_neg_udp_socket \
 "is never consumed"
 
 assert_fails std_neg_dns_msg \
-"(import \"std/dns.qtt\")
+"(import \"std/dns.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 pkt) (dbuf_new U8 32))
@@ -1944,7 +1944,7 @@ assert_fails std_neg_dns_msg \
 "is never consumed"
 
 assert_fails std_neg_res_dns \
-"(import \"std/dns.qtt\")
+"(import \"std/dns.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 pkt) (dbuf_new U8 32))
@@ -1954,7 +1954,7 @@ assert_fails std_neg_res_dns \
 "is never consumed"
 
 assert_fails std_neg_res_tls_conn \
-"(import \"std/tls.qtt\")
+"(import \"std/tls.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 pk) (dbuf_new U8 32))
@@ -1964,7 +1964,7 @@ assert_fails std_neg_res_tls_conn \
 "is never consumed"
 
 assert_fails std_neg_res_tls_cpend \
-"(import \"std/tls.qtt\")
+"(import \"std/tls.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 s) (net_tcp_listen 2130706433 0))
@@ -1973,7 +1973,7 @@ assert_fails std_neg_res_tls_cpend \
 "is never consumed"
 
 assert_fails std_neg_res_tls_spend \
-"(import \"std/tls.qtt\")
+"(import \"std/tls.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 s) (net_tcp_listen 2130706433 0))
@@ -1984,7 +1984,7 @@ assert_fails std_neg_res_tls_spend \
 "is never consumed"
 
 assert_fails std_neg_tls_conn_leak \
-"(import \"std/tls.qtt\")
+"(import \"std/tls.kn\")
 (fn main (params) (ret U32)
   (body
     (let (1 s) (net_tcp_listen 2130706433 0))
@@ -1998,8 +1998,8 @@ assert_fails std_neg_tls_conn_leak \
 echo "  [28/$TOTAL] ok: std_negative_linear_safety (28/28 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
-cat << 'EOF' > "$OUT_DIR/std_crypto_v2.qtt"
-(import "std/crypto.qtt")
+cat << 'EOF' > "$OUT_DIR/std_crypto_v2.kn"
+(import "std/crypto.kn")
 
 (fn buf_matches_hex (params (read got (DynBuf U8)) (w exp_hex Str)) (ret Bool)
   (body
@@ -2317,12 +2317,12 @@ cat << 'EOF' > "$OUT_DIR/std_crypto_v2.qtt"
     (let (w all2) (andb all1 a_t))
     (if all2 (then (return 42)) (else (return 100)))))
 EOF
-build_and_run std_crypto_v2 "$OUT_DIR/std_crypto_v2.qtt" 42 0
+build_and_run std_crypto_v2 "$OUT_DIR/std_crypto_v2.kn" 42 0
 echo "  [29/$TOTAL] ok: std_crypto_v2 -> exit 42 (CSPRNG, HKDF, PBKDF2, ChaCha20-Poly1305 verified)"
 
 # 30. std_net_tcp (live 127.0.0.1:0 loopback)
-cat << 'EOF' > "$OUT_DIR/std_net_tcp.qtt"
-(import "std/net.qtt")
+cat << 'EOF' > "$OUT_DIR/std_net_tcp.kn"
+(import "std/net.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -2350,14 +2350,14 @@ cat << 'EOF' > "$OUT_DIR/std_net_tcp.qtt"
             (match ar
               ((ErrSocket _) (tcp_close cli) (tcp_close listener) (return 96))
               ((OkSocket srv)
-                (let (w sres) (tcp_send_str (inout cli) "hello_qtt_tcp"))
+                (let (w sres) (tcp_send_str (inout cli) "hello_kernite"))
                 (let (w sok) (res_unit_is_ok sres))
                 (if sok (then) (else (tcp_close srv) (tcp_close cli) (tcp_close listener) (return 97)))
 
                 (let (1 reqb) (dbuf_new U8 32))
                 (let (w rr) (tcp_recv_exact (inout srv) (inout reqb) 13))
                 (let (w rok) (res_unit_is_ok rr))
-                (let (w req_eq) (buf_eq_str (read reqb) "hello_qtt_tcp"))
+                (let (w req_eq) (buf_eq_str (read reqb) "hello_kernite"))
                 (dbuf_free reqb)
                 (let (w rb) (andb rok req_eq))
                 (if rb (then) (else (tcp_close srv) (tcp_close cli) (tcp_close listener) (return 98)))
@@ -2377,13 +2377,13 @@ cat << 'EOF' > "$OUT_DIR/std_net_tcp.qtt"
                 (let (w done_ok) (andb r2ok rsp_eq))
                 (if done_ok (then (return 42)) (else (return 100)))))))))))
 EOF
-build_and_run std_net_tcp "$OUT_DIR/std_net_tcp.qtt" 42 0
+build_and_run std_net_tcp "$OUT_DIR/std_net_tcp.kn" 42 0
 echo "  [30/$TOTAL] ok: std_net_tcp -> exit 42 (127.0.0.1:0 TCP round-trip verified)"
 
 # 31. std_http (HTTP/1.1 parser/serializer/chunked + live 127.0.0.1:0 HTTP+JSON round-trip)
-cat << 'EOF' > "$OUT_DIR/std_http.qtt"
-(import "std/http.qtt")
-(import "std/json.qtt")
+cat << 'EOF' > "$OUT_DIR/std_http.kn"
+(import "std/http.kn")
+(import "std/json.kn")
 
 (fn test_http_unit (params) (ret U32)
   (body
@@ -2510,7 +2510,7 @@ cat << 'EOF' > "$OUT_DIR/std_http.qtt"
 
                 (let (1 resp) (http_resp_new 200))
                 (http_resp_add_header (inout resp) "Content-Type" "application/json")
-                (http_resp_add_header (inout resp) "X-Server" "qtt-http")
+                (http_resp_add_header (inout resp) "X-Server" "kernite-http")
                 (http_resp_set_body_buf (inout resp) (read rjson))
                 (dbuf_free rjson)
                 (let (w srsp) (http_send_response (inout srv) (read resp)))
@@ -2531,7 +2531,7 @@ cat << 'EOF' > "$OUT_DIR/std_http.qtt"
                     (let (w st_ok) (eq32 gst 200))
                     (let (1 xsv) (dbuf_new U8 16))
                     (let (w has_xs) (http_headers_get_str (read (field got_resp headers)) "x-server" (inout xsv)))
-                    (let (w xs_eq) (buf_eq_str (read xsv) "qtt-http"))
+                    (let (w xs_eq) (buf_eq_str (read xsv) "kernite-http"))
                     (dbuf_free xsv)
                     (let (1 jp2) (json_parse_buf (read (field got_resp body))))
                     (http_resp_free got_resp)
@@ -2573,12 +2573,12 @@ cat << 'EOF' > "$OUT_DIR/std_http.qtt"
                             (http_req_free ch_req)
                             (if ch_ok (then (return final_sum)) (else (return 125)))))))))))))))))
 EOF
-build_and_run std_http "$OUT_DIR/std_http.qtt" 42 0
+build_and_run std_http "$OUT_DIR/std_http.kn" 42 0
 echo "  [31/$TOTAL] ok: std_http -> exit 42 (HTTP/1.1 parser, chunked & live JSON round-trip verified)"
 
 # 32. std_time
-cat << 'EOF' > "$OUT_DIR/std_time.qtt"
-(import "std/time.qtt")
+cat << 'EOF' > "$OUT_DIR/std_time.kn"
+(import "std/time.kn")
 
 (fn check_rt (params (w unix U32) (w exp_iso Str)) (ret Bool)
   (body
@@ -2646,14 +2646,14 @@ cat << 'EOF' > "$OUT_DIR/std_time.qtt"
     (let (w all_t) (andb u_ok e_ok))
     (if all_t (then (return 42)) (else (return 94)))))
 EOF
-build_and_run std_time "$OUT_DIR/std_time.qtt" 42 0
+build_and_run std_time "$OUT_DIR/std_time.kn" 42 0
 echo "  [32/$TOTAL] ok: std_time -> exit 42 (clocks, leap years, ISO-8601 & U32 bounds verified)"
 
 # 33. std_pager_wal (4KB pages, CRC32, WAL rollback, crash recovery, checkpoint)
-cat << 'EOF' > "$OUT_DIR/std_pager_wal.qtt"
-(import "std/pager.qtt")
-(import "std/fs.qtt")
-(import "std/io.qtt")
+cat << 'EOF' > "$OUT_DIR/std_pager_wal.kn"
+(import "std/pager.kn")
+(import "std/fs.kn")
+(import "std/io.kn")
 
 (fn make_pattern_page (params (w seed U32) (inout pg (DynBuf U8))) (ret Unit)
   (body
@@ -2853,7 +2853,7 @@ cat << 'EOF' > "$OUT_DIR/std_pager_wal.qtt"
 EOF
 PAGER_TMP_DB="$OUT_DIR/test_pager.db"
 rm -f "$PAGER_TMP_DB" "${PAGER_TMP_DB}-wal"
-"$QTTC" build "$OUT_DIR/std_pager_wal.qtt" -o "$OUT_DIR/std_pager_wal.c"
+"$KERNC" build "$OUT_DIR/std_pager_wal.kn" -o "$OUT_DIR/std_pager_wal.c"
 compile_c "$OUT_DIR/std_pager_wal.c" "$OUT_DIR/std_pager_wal"
 set +e
 run_bin "$OUT_DIR/std_pager_wal" "$PAGER_TMP_DB"
@@ -2866,10 +2866,10 @@ fi
 echo "  [33/$TOTAL] ok: std_pager_wal -> exit 42 (4KB pages, CRC32, rollback, crash recovery & checkpoint verified)"
 
 # 34. std_db_sql (KV + DDL/DML SQL + transactions + crash recovery)
-cat << 'EOF' > "$OUT_DIR/std_db_sql.qtt"
-(import "std/db.qtt")
-(import "std/fs.qtt")
-(import "std/io.qtt")
+cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
+(import "std/db.kn")
+(import "std/fs.kn")
+(import "std/io.kn")
 
 (fn exec_ok (params (inout db Db) (w sql Str) (w exp_aff U32)) (ret Bool)
   (body
@@ -3101,7 +3101,7 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.qtt"
 EOF
 DB_TMP_FILE="$OUT_DIR/test_sql.db"
 rm -f "$DB_TMP_FILE" "${DB_TMP_FILE}-wal"
-"$QTTC" build "$OUT_DIR/std_db_sql.qtt" -o "$OUT_DIR/std_db_sql.c"
+"$KERNC" build "$OUT_DIR/std_db_sql.kn" -o "$OUT_DIR/std_db_sql.c"
 compile_c "$OUT_DIR/std_db_sql.c" "$OUT_DIR/std_db_sql"
 set +e
 run_bin "$OUT_DIR/std_db_sql" "$DB_TMP_FILE"
@@ -3114,8 +3114,8 @@ fi
 echo "  [34/$TOTAL] ok: std_db_sql -> exit 42 (KV + SQL + WAL transactions + crash recovery verified)"
 
 # 35. std_sha512 (FIPS 180-4 SHA-512 & SHA-384 + HMAC-SHA-512/384; pure ISO C99)
-cat << 'EOF' > "$OUT_DIR/std_sha512.qtt"
-(import "std/sha512.qtt")
+cat << 'EOF' > "$OUT_DIR/std_sha512.kn"
+(import "std/sha512.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -3180,7 +3180,7 @@ cat << 'EOF' > "$OUT_DIR/std_sha512.qtt"
     (let (w all) (andb b12 ok7))
     (if all (then (return 42)) (else (return 1)))))
 EOF
-build_and_run std_sha512 "$OUT_DIR/std_sha512.qtt" 42 0
+build_and_run std_sha512 "$OUT_DIR/std_sha512.kn" 42 0
 if grep -qE '_POSIX_C_SOURCE|stdio\.h' "$OUT_DIR/std_sha512.c"; then
     echo "FAIL: std_sha512.c emitted POSIX or stdio headers unexpectedly" >&2
     exit 1
@@ -3188,8 +3188,8 @@ fi
 echo "  [35/$TOTAL] ok: std_sha512 -> exit 42 (FIPS 180-4 SHA-512/384 & RFC 4231 HMAC verified)"
 
 # 36. std_aes_gcm (FIPS 197 AES-128/256 & NIST SP 800-38D AES-GCM; pure ISO C99)
-cat << 'EOF' > "$OUT_DIR/std_aes_gcm.qtt"
-(import "std/aes.qtt")
+cat << 'EOF' > "$OUT_DIR/std_aes_gcm.kn"
+(import "std/aes.kn")
 
 (fn t_hex_dec (params (w hex Str) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -3330,7 +3330,7 @@ cat << 'EOF' > "$OUT_DIR/std_aes_gcm.qtt"
     (let (w all) (andb p12 p3))
     (if all (then (return 42)) (else (return 94)))))
 EOF
-build_and_run std_aes_gcm "$OUT_DIR/std_aes_gcm.qtt" 42 0
+build_and_run std_aes_gcm "$OUT_DIR/std_aes_gcm.kn" 42 0
 if grep -qE '_POSIX_C_SOURCE|stdio\.h' "$OUT_DIR/std_aes_gcm.c"; then
     echo "FAIL: std_aes_gcm.c emitted POSIX or stdio headers unexpectedly" >&2
     exit 1
@@ -3338,8 +3338,8 @@ fi
 echo "  [36/$TOTAL] ok: std_aes_gcm -> exit 42 (FIPS 197 AES-128/256 & NIST SP 800-38D GCM verified)"
 
 # 37. std_curve25519 (RFC 7748 X25519 + RFC 8032 Ed25519; pure ISO C99)
-cat << 'EOF' > "$OUT_DIR/std_curve25519.qtt"
-(import "std/curve25519.qtt")
+cat << 'EOF' > "$OUT_DIR/std_curve25519.kn"
+(import "std/curve25519.kn")
 
 (fn c_hex_dec (params (w hex Str) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -3511,7 +3511,7 @@ cat << 'EOF' > "$OUT_DIR/std_curve25519.qtt"
     (let (w all_ed) (andb e12 ed3v))
     (if all_ed (then (return 42)) (else (return 94)))))
 EOF
-build_and_run std_curve25519 "$OUT_DIR/std_curve25519.qtt" 42 0
+build_and_run std_curve25519 "$OUT_DIR/std_curve25519.kn" 42 0
 if grep -qE '_POSIX_C_SOURCE|stdio\.h' "$OUT_DIR/std_curve25519.c"; then
     echo "FAIL: std_curve25519.c emitted POSIX or stdio headers unexpectedly" >&2
     exit 1
@@ -3519,8 +3519,8 @@ fi
 echo "  [37/$TOTAL] ok: std_curve25519 -> exit 42 (RFC 7748 X25519 & RFC 8032 Ed25519 verified)"
 
 # 38. std_net_udp_dns (RFC 1035 wire compression, loop rejection, live loopback UDP + timeout)
-cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.qtt"
-(import "std/dns.qtt")
+cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.kn"
+(import "std/dns.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -3551,7 +3551,7 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.qtt"
             (let (w _ts) (net_set_timeout_ms (inout srv) 1000))
             (let (w _tc) (net_set_timeout_ms (inout cli) 1000))
             (let (1 qpkt) (dbuf_new U8 64))
-            (let (w _qb) (dns_build_query_a 4660 "api.qtt.local" (inout qpkt)))
+            (let (w _qb) (dns_build_query_a 4660 "api.kernite.local" (inout qpkt)))
             (let (w _qs) (udp_send_to (inout cli) lo_ip srv_port (read qpkt)))
             (dbuf_free qpkt)
 
@@ -3575,12 +3575,12 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.qtt"
                     (let (w qid) (get qh id))
                     (let (1 qnb) (dbuf_new U8 32))
                     (let (w _qn) (dns_msg_question_name_push (read qmsg) 0 (inout qnb)))
-                    (let (w name_ok) (buf_eq_str (read qnb) "api.qtt.local"))
+                    (let (w name_ok) (buf_eq_str (read qnb) "api.kernite.local"))
                     (dbuf_free qnb)
                     (dns_msg_free qmsg)
                     (let (w ans_ip) (net_ipv4 10 20 30 40))
                     (let (1 resp_pkt) (dbuf_new U8 128))
-                    (let (w _rb) (dns_build_response_a_compressed qid "api.qtt.local" ans_ip 300 (inout resp_pkt)))
+                    (let (w _rb) (dns_build_response_a_compressed qid "api.kernite.local" ans_ip 300 (inout resp_pkt)))
                     (let (w _rs) (udp_send_to (inout srv) from_ip from_port (read resp_pkt)))
                     (dbuf_free resp_pkt)
                     (let (w id_eq) (eq32 qid 4660))
@@ -3610,7 +3610,7 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.qtt"
                     (let (w ttl_got) (opt_u32_unwrap_or ottl 0))
                     (let (1 anb) (dbuf_new U8 32))
                     (let (w _an) (dns_msg_answer_name_push (read amsg) 0 (inout anb)))
-                    (let (w an_eq) (buf_eq_str (read anb) "api.qtt.local"))
+                    (let (w an_eq) (buf_eq_str (read anb) "api.kernite.local"))
                     (dbuf_free anb)
                     (dns_msg_free amsg)
                     (let (w exp_ip) (net_ipv4 10 20 30 40))
@@ -3638,12 +3638,12 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.qtt"
             (let (w all_u) (andb sc_ok to_ok))
             (if all_u (then (return 42)) (else (return 94)))))))))
 EOF
-build_and_run std_net_udp_dns "$OUT_DIR/std_net_udp_dns.qtt" 42 0
+build_and_run std_net_udp_dns "$OUT_DIR/std_net_udp_dns.kn" 42 0
 echo "  [38/$TOTAL] ok: std_net_udp_dns -> exit 42 (RFC 1035 compression, loop check, loopback UDP & timeout verified)"
 
 # 39. std_tls_vectors (RFC 8448 Sec 3 Key Schedule + Record 0x1301/0x1303 + DER Ed25519 cert)
-cat << 'EOF' > "$OUT_DIR/std_tls_vectors.qtt"
-(import "std/tls.qtt")
+cat << 'EOF' > "$OUT_DIR/std_tls_vectors.kn"
+(import "std/tls.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -3761,7 +3761,7 @@ cat << 'EOF' > "$OUT_DIR/std_tls_vectors.qtt"
     (let (1 seed) (dbuf_new U8 32)) (buf_push_repeat (inout seed) 42 32)
     (let (1 pk_exp) (dbuf_new U8 32)) (let (1 cert_der) (dbuf_new U8 384)) (let (1 pk_ext) (dbuf_new U8 32))
     (let (w _epk) (ed25519_public_key (read seed) (inout pk_exp)))
-    (let (w rcb) (tls13_build_ed25519_cert_der (read seed) "srv.qtt.local" (inout cert_der)))
+    (let (w rcb) (tls13_build_ed25519_cert_der (read seed) "srv.kernite.local" (inout cert_der)))
     (let (w rce) (tls13_extract_ed25519_pubkey_der (read cert_der) (inout pk_ext)))
     (let (w rcbo) (res_unit_is_ok rcb))
     (let (w rceo) (res_unit_is_ok rce))
@@ -3771,12 +3771,12 @@ cat << 'EOF' > "$OUT_DIR/std_tls_vectors.qtt"
     (dbuf_free pk_ext) (dbuf_free cert_der) (dbuf_free pk_exp) (dbuf_free seed)
     (if ok_der (then (return 42)) (else (return 93)))))
 EOF
-build_and_run std_tls_vectors "$OUT_DIR/std_tls_vectors.qtt" 42 0
+build_and_run std_tls_vectors "$OUT_DIR/std_tls_vectors.kn" 42 0
 echo "  [39/$TOTAL] ok: std_tls_vectors -> exit 42 (RFC 8448 key schedule, records & DER X.509 verified)"
 
 # 40. std_tls_handshake (Live loopback TCP full TLS 1.3 handshake + app data for 0x1301 & 0x1303)
-cat << 'EOF' > "$OUT_DIR/std_tls_handshake.qtt"
-(import "std/tls.qtt")
+cat << 'EOF' > "$OUT_DIR/std_tls_handshake.kn"
+(import "std/tls.kn")
 
 (fn run_tls_suite (params (w cs U32) (w bad_pk Bool)) (ret Bool)
   (body
@@ -3805,7 +3805,7 @@ cat << 'EOF' > "$OUT_DIR/std_tls_handshake.qtt"
             (match ares
               ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close c_sock) (return false))
               ((OkSocket s_sock)
-                (let (1 cp_r) (tls_client_start c_sock "qtt.local" cs))
+                (let (1 cp_r) (tls_client_start c_sock "kernite.local" cs))
                 (match cp_r
                   ((ErrTlsClientPending _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close s_sock) (return false))
                   ((OkTlsClientPending cpend)
@@ -3881,11 +3881,11 @@ cat << 'EOF' > "$OUT_DIR/std_tls_handshake.qtt"
     (let (w ok3) (run_tls_suite cs1 true))
     (if ok3 (then (return 42)) (else (return 93)))))
 EOF
-build_and_run std_tls_handshake "$OUT_DIR/std_tls_handshake.qtt" 42 0
+build_and_run std_tls_handshake "$OUT_DIR/std_tls_handshake.kn" 42 0
 echo "  [40/$TOTAL] ok: std_tls_handshake -> exit 42 (Live TLS 1.3 0x1301 & 0x1303 handshakes + pin reject verified)"
 
 # 41. runtime_safety_total_arith_and_dynbuf_traps
-cat > "$OUT_DIR/total_arith.qtt" <<'EOF'
+cat > "$OUT_DIR/total_arith.kn" <<'EOF'
 (fn calc (params (w x U32) (w y U32)) (ret U32)
   (body
     (let (w d) (div32 x y))
@@ -3917,7 +3917,7 @@ cat > "$OUT_DIR/total_arith.qtt" <<'EOF'
     (let (w h_ok) (eq8 h 'i'))
     (if h_ok (then (return 42)) (else (return 4)))))
 EOF
-build_and_run total_arith "$OUT_DIR/total_arith.qtt" 42 1
+build_and_run total_arith "$OUT_DIR/total_arith.kn" 42 1
 if ! grep -Fq "(uint32_t)(x / 4u)" "$OUT_DIR/total_arith.c"; then
     echo "FAIL: total_arith.c should emit an unguarded division for a nonzero literal divisor" >&2
     exit 1
@@ -3943,7 +3943,7 @@ trap_case() {
     local name="$1"
     local stmts="$2"
     local expect_rc="$3"
-    local qfile="$OUT_DIR/${name}.qtt"
+    local qfile="$OUT_DIR/${name}.kn"
     cat > "$qfile" <<EOF
 (fn main (params) (ret U32)
   (body
@@ -3955,8 +3955,8 @@ $stmts
     (dbuf_free b)
     (return r)))
 EOF
-    "$QTTC" build "$qfile" -o "$OUT_DIR/${name}.c"
-    compile_c "$OUT_DIR/${name}.c" "$OUT_DIR/${name}" "-DQTT_TRAP()=exit(77)"
+    "$KERNC" build "$qfile" -o "$OUT_DIR/${name}.c"
+    compile_c "$OUT_DIR/${name}.c" "$OUT_DIR/${name}" "-DKN_TRAP()=exit(77)"
     set +e
     run_bin "$OUT_DIR/${name}"
     local rc=$?
@@ -3981,9 +3981,9 @@ trap_case dbuf_pop_empty '    (let (w x) (dbuf_pop b))
     (let (w y) (dbuf_pop b))
     (let (w z) (dbuf_pop b))' 77
 trap_case dbuf_trunc_grow '    (dbuf_trunc b 3)' 77
-# Without an override QTT_TRAP() defaults to abort().
-if ! grep -Fq "#define QTT_TRAP() abort()" "$OUT_DIR/dbuf_get_oob.c"; then
-    echo "FAIL: dbuf_get_oob.c missing default QTT_TRAP()" >&2
+# Without an override KN_TRAP() defaults to abort().
+if ! grep -Fq "#define KN_TRAP() abort()" "$OUT_DIR/dbuf_get_oob.c"; then
+    echo "FAIL: dbuf_get_oob.c missing default KN_TRAP()" >&2
     exit 1
 fi
 echo "  [41/$TOTAL] ok: runtime_safety_total_arith_and_dynbuf_traps (div/mod/shift/str_get total; get/set/pop/trunc trap)"
@@ -3991,7 +3991,7 @@ echo "  [41/$TOTAL] ok: runtime_safety_total_arith_and_dynbuf_traps (div/mod/shi
 # ---- 42. Diagnostics: every broken fn body reported, stable codes, --json, explain ----
 DG="$OUT_DIR/diag"
 rm -rf "$DG"; mkdir -p "$DG/sub"
-cat > "$DG/multi.qtt" <<'EOF'
+cat > "$DG/multi.kn" <<'EOF'
 (fn f (params (w x U32)) (ret U32)
   (body
     (let (w y) (add32 x))
@@ -4029,22 +4029,22 @@ diag_expect() {
 diag_run() {
     local out="$1"; shift
     set +e
-    "$QTTC" "$@" > "$out.stdout" 2> "$out"
+    "$KERNC" "$@" > "$out.stdout" 2> "$out"
     local rc=$?
     set -e
     echo "$rc"
 }
-rc=$(diag_run "$DG/multi.txt" check "$DG/multi.qtt")
-if [ "$rc" -ne 1 ]; then echo "FAIL: multi.qtt exit $rc, expected 1" >&2; exit 1; fi
-diag_expect "$DG/multi.txt" "multi.qtt:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1"
+rc=$(diag_run "$DG/multi.txt" check "$DG/multi.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: multi.kn exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$DG/multi.txt" "multi.kn:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1"
 diag_expect "$DG/multi.txt" "error[E0201]: unknown function or operation 'ad32'; did you mean 'add32'?"
-diag_expect "$DG/multi.txt" "multi.qtt:13:25: error[E0701]: argument '(1 2)' is not a variable, literal or call"
+diag_expect "$DG/multi.txt" "multi.kn:13:25: error[E0701]: argument '(1 2)' is not a variable, literal or call"
 diag_expect "$DG/multi.txt" "error[E0401]: type mismatch in 'b': expected U32, found U8"
 diag_expect "$DG/multi.txt" "wrong number of arguments to 'f': expected 1, found 2"
 diag_expect "$DG/multi.txt" "  hint: nested calls are flattened automatically"
 diag_expect "$DG/multi.txt" "5 errors"
-rc=$(diag_run "$DG/multi.json" check --json "$DG/multi.qtt")
-if [ "$rc" -ne 1 ]; then echo "FAIL: multi.qtt --json exit $rc, expected 1" >&2; exit 1; fi
+rc=$(diag_run "$DG/multi.json" check --json "$DG/multi.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: multi.kn --json exit $rc, expected 1" >&2; exit 1; fi
 if command -v python3 >/dev/null 2>&1; then
     python3 -I - "$DG/multi.json" <<'PYEOF'
 import json, sys
@@ -4056,66 +4056,66 @@ a = ds[0]
 assert a["range"]["start"] == {"line": 3, "col": 16} and a["range"]["end"] == {"line": 3, "col": 25}, a
 assert a["expected"] == "2" and a["found"] == "1" and a["hint"], a
 assert ds[3]["expected"] == "U32" and ds[3]["found"] == "U8", ds[3]
-assert all(x["file"].endswith("multi.qtt") and x["severity"] == "error" for x in ds)
+assert all(x["file"].endswith("multi.kn") and x["severity"] == "error" for x in ds)
 PYEOF
 else
     diag_expect "$DG/multi.json" '"error_count": 5'
 fi
 # Errors inside an imported file name that file; failed imports name the path tried.
-cat > "$DG/sub/a.qtt" <<'EOF'
+cat > "$DG/sub/a.kn" <<'EOF'
 (fn a_val (params) (ret U32)
   (body
     (let (w y) (sub32 1))
     (return y)))
 EOF
-cat > "$DG/imp_err.qtt" <<'EOF'
-(import "sub/a.qtt")
+cat > "$DG/imp_err.kn" <<'EOF'
+(import "sub/a.kn")
 (fn main (params) (ret U32) (body (let (w r) (a_val)) (return r)))
 EOF
-rc=$(diag_run "$DG/imp_err.txt" check "$DG/imp_err.qtt")
-if [ "$rc" -ne 1 ]; then echo "FAIL: imp_err.qtt exit $rc, expected 1" >&2; exit 1; fi
-diag_expect "$DG/imp_err.txt" "sub/a.qtt:3:16: error[E0301]: wrong number of arguments to 'sub32': expected 2, found 1"
-cat > "$DG/sub/b.qtt" <<'EOF'
-(import "missing.qtt")
+rc=$(diag_run "$DG/imp_err.txt" check "$DG/imp_err.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: imp_err.kn exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$DG/imp_err.txt" "sub/a.kn:3:16: error[E0301]: wrong number of arguments to 'sub32': expected 2, found 1"
+cat > "$DG/sub/b.kn" <<'EOF'
+(import "missing.kn")
 EOF
-cat > "$DG/imp_missing.qtt" <<'EOF'
-(import "sub/b.qtt")
+cat > "$DG/imp_missing.kn" <<'EOF'
+(import "sub/b.kn")
 (fn main (params) (ret U32) (body (return 0)))
 EOF
-rc=$(diag_run "$DG/imp_missing.txt" check "$DG/imp_missing.qtt")
-if [ "$rc" -ne 1 ]; then echo "FAIL: imp_missing.qtt exit $rc, expected 1" >&2; exit 1; fi
-diag_expect "$DG/imp_missing.txt" "sub/b.qtt:1:9: error[E0101]: cannot import \"missing.qtt\": no such file (looked for "
-diag_expect "$DG/imp_missing.txt" "sub/missing.qtt"
+rc=$(diag_run "$DG/imp_missing.txt" check "$DG/imp_missing.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: imp_missing.kn exit $rc, expected 1" >&2; exit 1; fi
+diag_expect "$DG/imp_missing.txt" "sub/b.kn:1:9: error[E0101]: cannot import \"missing.kn\": no such file (looked for "
+diag_expect "$DG/imp_missing.txt" "sub/missing.kn"
 # One file reached through two paths (here a symlink) is imported once.
-cat > "$DG/sub/lib.qtt" <<'EOF'
+cat > "$DG/sub/lib.kn" <<'EOF'
 (fn lib_val (params) (ret U32) (body (return 42)))
 EOF
-ln -s lib.qtt "$DG/sub/lib_alias.qtt"
-cat > "$DG/dedup.qtt" <<'EOF'
-(import "sub/lib.qtt")
-(import "sub/lib_alias.qtt")
+ln -s lib.kn "$DG/sub/lib_alias.kn"
+cat > "$DG/dedup.kn" <<'EOF'
+(import "sub/lib.kn")
+(import "sub/lib_alias.kn")
 (fn main (params) (ret U32) (body (let (w r) (lib_val)) (return r)))
 EOF
-"$QTTC" check "$DG/dedup.qtt" > /dev/null
+"$KERNC" check "$DG/dedup.kn" > /dev/null
 # --json on success, explain, and argument errors.
-"$QTTC" check --json "$DG/dedup.qtt" > "$DG/ok.json"
+"$KERNC" check --json "$DG/dedup.kn" > "$DG/ok.json"
 diag_expect "$DG/ok.json" '"ok": true'
-"$QTTC" explain E0601 > "$DG/explain.txt"
+"$KERNC" explain E0601 > "$DG/explain.txt"
 diag_expect "$DG/explain.txt" "E0601: linearity violation"
 diag_expect "$DG/explain.txt" "  fix: "
-"$QTTC" explain all > "$DG/explain_all.txt"
+"$KERNC" explain all > "$DG/explain_all.txt"
 diag_expect "$DG/explain_all.txt" "E0801: declaration or typing rule"
 rc=$(diag_run "$DG/explain_bad.txt" explain E9999)
 if [ "$rc" -ne 2 ]; then echo "FAIL: explain E9999 exit $rc, expected 2" >&2; exit 1; fi
-rc=$(diag_run "$DG/usage.txt" check "$DG/dedup.qtt" "$DG/multi.qtt")
+rc=$(diag_run "$DG/usage.txt" check "$DG/dedup.kn" "$DG/multi.kn")
 if [ "$rc" -ne 2 ]; then echo "FAIL: two input files exit $rc, expected 2" >&2; exit 1; fi
-diag_expect "$DG/usage.txt" "usage: qttc check [--json] <file.qtt>"
+diag_expect "$DG/usage.txt" "usage: kernc check [--json] <file.kn>"
 echo "  [42/$TOTAL] ok: diagnostics (5 errors in one run, codes, --json ranges/expected/found, import paths, explain)"
 
-# ---- 43. Agent tooling: qttc sig / qttc doc, and the AGENTS.md example ----
+# ---- 43. Agent tooling: kernc sig / kernc doc, and the AGENTS.md example ----
 SG="$OUT_DIR/sig"
 rm -rf "$SG"; mkdir -p "$SG"
-cat > "$SG/lib.qtt" <<'EOF'
+cat > "$SG/lib.kn" <<'EOF'
 ; Unrelated comment, separated by a blank line.
 
 ; Adds one.
@@ -4128,48 +4128,48 @@ cat > "$SG/lib.qtt" <<'EOF'
 (struct LibBox linear (data (DynBuf U8)))
 (def lib_two (params) (ret Nat) 2)
 EOF
-cat > "$SG/main.qtt" <<'EOF'
-(import "lib.qtt")
+cat > "$SG/main.kn" <<'EOF'
+(import "lib.kn")
 (fn main_fill (params (inout b (DynBuf U8)) (read src (DynBuf U8)) (1 box LibBox)) (ret Unit)
   (body
     (unpack box (data))
     (dbuf_free data)
     (does_not_typecheck)))
 EOF
-"$QTTC" sig "$SG/main.qtt" > "$SG/sig.txt"
-diag_expect "$SG/sig.txt" ";; $SG/lib.qtt"
+"$KERNC" sig "$SG/main.kn" > "$SG/sig.txt"
+diag_expect "$SG/sig.txt" ";; $SG/lib.kn"
 diag_expect "$SG/sig.txt" "(fn lib_inc (params (w x U32)) (ret U32))"
 diag_expect "$SG/sig.txt" "(struct LibBox linear (data (DynBuf U8)))"
 diag_expect "$SG/sig.txt" "(def lib_two (params) (ret Nat))"
 diag_expect "$SG/sig.txt" "(fn main_fill (params (inout b (DynBuf U8)) (read src (DynBuf U8)) (1 box LibBox)) (ret Unit))"
-if grep -Fq "body" "$SG/sig.txt"; then echo "FAIL: qttc sig printed a body" >&2; exit 1; fi
-"$QTTC" sig "$SG/main.qtt" lib_ > "$SG/sig_prefix.txt"
+if grep -Fq "body" "$SG/sig.txt"; then echo "FAIL: kernc sig printed a body" >&2; exit 1; fi
+"$KERNC" sig "$SG/main.kn" lib_ > "$SG/sig_prefix.txt"
 if [ "$(grep -c '^(' "$SG/sig_prefix.txt")" -ne 2 ]; then
-    echo "FAIL: qttc sig prefix filter:" >&2; cat "$SG/sig_prefix.txt" >&2; exit 1
+    echo "FAIL: kernc sig prefix filter:" >&2; cat "$SG/sig_prefix.txt" >&2; exit 1
 fi
-"$QTTC" doc "$SG/main.qtt" lib_inc > "$SG/doc.txt"
+"$KERNC" doc "$SG/main.kn" lib_inc > "$SG/doc.txt"
 diag_expect "$SG/doc.txt" "; Adds one."
 diag_expect "$SG/doc.txt" "; Wraps at 2^32."
-if grep -Fq "Unrelated" "$SG/doc.txt"; then echo "FAIL: qttc doc crossed a blank line" >&2; exit 1; fi
-rc=$(diag_run "$SG/none.txt" sig "$SG/main.qtt" zzz)
-if [ "$rc" -ne 1 ]; then echo "FAIL: qttc sig with no match exit $rc, expected 1" >&2; exit 1; fi
+if grep -Fq "Unrelated" "$SG/doc.txt"; then echo "FAIL: kernc doc crossed a blank line" >&2; exit 1; fi
+rc=$(diag_run "$SG/none.txt" sig "$SG/main.kn" zzz)
+if [ "$rc" -ne 1 ]; then echo "FAIL: kernc sig with no match exit $rc, expected 1" >&2; exit 1; fi
 diag_expect "$SG/none.txt" "no declaration matches 'zzz'"
-"$QTTC" sig "$ROOT/std/tls.qtt" tls_client_connect_ed25519 > "$SG/tls.txt"
+"$KERNC" sig "$ROOT/std/tls.kn" tls_client_connect_ed25519 > "$SG/tls.txt"
 diag_expect "$SG/tls.txt" "(fn tls_client_connect_ed25519 (params"
-"$QTTC" build "$ROOT/examples/agent_tour.qtt" -o "$SG/agent_tour.c"
+"$KERNC" build "$ROOT/examples/agent_tour.kn" -o "$SG/agent_tour.c"
 compile_c "$SG/agent_tour.c" "$SG/agent_tour"
 set +e
 run_bin "$SG/agent_tour"
 rc=$?
 set -e
 if [ "$rc" -ne 42 ]; then echo "FAIL: agent_tour returned $rc, expected 42" >&2; exit 1; fi
-echo "  [43/$TOTAL] ok: agent_tooling (qttc sig/doc with modes, prefix filter, doc comments; AGENTS.md example -> exit 42)"
+echo "  [43/$TOTAL] ok: agent_tooling (kernc sig/doc with modes, prefix filter, doc comments; AGENTS.md example -> exit 42)"
 
 # 44. auto_anf: nested calls are bound to temporaries left to right, in let,
 #     return, var, assign, set!, call statements and if/while/match heads.
 AG="$OUT_DIR/auto_anf_src"
 mkdir -p "$AG"
-cat > "$AG/nested.qtt" <<'QTT'
+cat > "$AG/nested.kn" <<'KN'
 (struct P (x U32) (y U32))
 (struct Box linear (b (DynBuf U8)) (n U32))
 (enum Sign (Neg) (Zero) (Pos))
@@ -4206,20 +4206,20 @@ cat > "$AG/nested.qtt" <<'QTT'
     (let (w t) (total (read bx)))
     (drop bx)
     (return (add32 acc t))))
-QTT
-build_and_run auto_anf "$AG/nested.qtt" 123 0
+KN
+build_and_run auto_anf "$AG/nested.kn" 123 0
 if ! grep -Fq "_anf" "$OUT_DIR/auto_anf.c"; then
     echo "FAIL: auto_anf.c has no hoisted temporaries" >&2
     exit 1
 fi
-cat > "$AG/bad_type.qtt" <<'QTT'
+cat > "$AG/bad_type.kn" <<'KN'
 (fn f (params (w a U32) (w b Bool)) (ret U32) (body (return a)))
 (fn main (params) (ret U32)
   (body
     (let (w k) (f 1 (add32 2 3)))
     (return k)))
-QTT
-assert_fails auto_anf_type "$(cat "$AG/bad_type.qtt")" "4:21: error[E0401]: type mismatch in '(add32 2 3)': expected Bool, found U32"
+KN
+assert_fails auto_anf_type "$(cat "$AG/bad_type.kn")" "4:21: error[E0401]: type mismatch in '(add32 2 3)': expected Bool, found U32"
 assert_fails auto_anf_unknown \
 "(fn sq (params (w a U32)) (ret U32) (body (return (mul32 a a))))
 (fn main (params) (ret U32) (body (let (w y) (add32 (sqq 1) 1)) (return y)))" \
@@ -4237,8 +4237,8 @@ echo "  [44/$TOTAL] ok: auto_anf (nested calls in let/return/var/assign/if/while
 #     variant; break inside a match inside a loop leaves the loop.
 TG="$OUT_DIR/try_src"
 mkdir -p "$TG"
-cat > "$TG/try.qtt" <<QTT
-(import "$ROOT/std/result.qtt")
+cat > "$TG/try.kn" <<KN
+(import "$ROOT/std/result.kn")
 (fn parse_digit (params (w ch U8)) (ret ResU32)
   (body
     (if (lt8 ch '0') (then (return (ErrU32 ErrSyntax))))
@@ -4273,10 +4273,10 @@ cat > "$TG/try.qtt" <<QTT
     (match (first_some 0) ((SomeU32 v) (assign acc 0)) (NoneU32 (assign acc (add32 acc 10000))))
     (match (first_some 5) ((SomeU32 v) (assign acc (add32 acc v))) (NoneU32 (assign acc 0)))
     (return acc)))
-QTT
-build_and_run try_ok "$TG/try.qtt" 97 0
-cat > "$TG/brk.qtt" <<QTT
-(import "$ROOT/std/result.qtt")
+KN
+build_and_run try_ok "$TG/try.kn" 97 0
+cat > "$TG/brk.kn" <<KN
+(import "$ROOT/std/result.kn")
 (fn pd (params (w x U32)) (ret ResU32)
   (body (if (gt32 x 5) (then (return (ErrU32 ErrOverflow)))) (return (OkU32 x))))
 (fn sum (params (w n U32)) (ret ResU32)
@@ -4301,25 +4301,25 @@ cat > "$TG/brk.qtt" <<QTT
         (Big (break))
         (Small (assign acc (add32 acc 1)))))
     (return acc)))
-QTT
-build_and_run try_brk "$TG/brk.qtt" 9 0
-if ! grep -Fq "goto qtt_brk_" "$OUT_DIR/try_brk.c"; then
+KN
+build_and_run try_brk "$TG/brk.kn" 9 0
+if ! grep -Fq "goto kn_brk_" "$OUT_DIR/try_brk.c"; then
     echo "FAIL: break inside match did not lower to goto" >&2
     exit 1
 fi
 assert_fails try_leak \
-"(import \"$ROOT/std/result.qtt\")
+"(import \"$ROOT/std/result.kn\")
 (fn pd (params (w x U32)) (ret ResU32) (body (return (OkU32 x))))
 (fn leak (params (w a U32)) (ret ResU32)
   (body (let (1 buf) (dbuf_new U8 4)) (try d (pd a)) (dbuf_free buf) (return (OkU32 d))))" \
 "Linear variable 'buf'"
 assert_fails try_ret \
-"(import \"$ROOT/std/result.qtt\")
+"(import \"$ROOT/std/result.kn\")
 (fn pd (params (w x U32)) (ret ResU32) (body (return (OkU32 x))))
 (fn f (params (w a U32)) (ret U32) (body (try d (pd a)) (return d)))" \
 "try needs the enclosing fn to return a two-variant enum"
 assert_fails try_type \
-"(import \"$ROOT/std/result.qtt\")
+"(import \"$ROOT/std/result.kn\")
 (fn f (params (w a U32)) (ret ResU32) (body (try d (add32 a 1)) (return (OkU32 d))))" \
 "try expects a two-variant enum (success first, failure second, like ResU32 or OptU32), found U32"
 echo "  [45/$TOTAL] ok: try_and_break_in_match (try propagates Err/None with cleanup; break in match leaves the loop)"
@@ -4329,7 +4329,7 @@ echo "  [45/$TOTAL] ok: try_and_break_in_match (try propagates Err/None with cle
 #     add32/nat_add and lt32/if_lt.
 TG="$OUT_DIR/regular_src"
 mkdir -p "$TG"
-cat > "$TG/places.qtt" <<QTT
+cat > "$TG/places.kn" <<KN
 (struct St linear (items (DynBuf U32)) (n U32))
 (fn main (params) (ret U32)
   (body
@@ -4344,8 +4344,8 @@ cat > "$TG/places.qtt" <<QTT
     (unpack s (it n))
     (dbuf_free it)
     (return (add32 x m))))
-QTT
-build_and_run regular_places "$TG/places.qtt" 11 0
+KN
+build_and_run regular_places "$TG/places.kn" 11 0
 assert_fails regular_add \
 "(fn main (params) (ret U32) (body (let (w x) (add 1 2)) (return 0)))" \
 "At runtime use add32 (U32) or nat_add (Nat)"
@@ -4354,60 +4354,60 @@ assert_fails regular_ltb \
 "At runtime use lt32 (U32), or if_lt to get a proof"
 echo "  [46/$TOTAL] ok: regularity (primitives take (read p)/(inout p) like user fns; add/ltb runtime hints)"
 
-# 47. fmt: `qttc fmt` makes layout canonical (indentation by open lists, one
+# 47. fmt: `kernc fmt` makes layout canonical (indentation by open lists, one
 #     space between tokens, blank-line runs collapsed), keeps strings, chars and
 #     comments, is idempotent, and the repository sources are already canonical.
 FG="$OUT_DIR/fmt_src"
 mkdir -p "$FG"
-printf '\n\n(fn  main (params)(ret U32)\n   (body   ; entry   \n(let (w s) "a  ( b")   \n\n\n      (let (w c) %s)\n  (return   (add32 1 2) )))\n\n\n' "'('" > "$FG/messy.qtt"
-printf '(fn main (params) (ret U32)\n  (body ; entry\n    (let (w s) "a  ( b")\n\n    (let (w c) %s)\n    (return (add32 1 2))))\n' "'('" > "$FG/expected.qtt"
-"$QTTC" fmt "$FG/messy.qtt" > "$FG/out.qtt"
-if ! cmp -s "$FG/out.qtt" "$FG/expected.qtt"; then
-    echo "FAIL: qttc fmt output differs from the canonical layout" >&2
-    /usr/bin/diff "$FG/expected.qtt" "$FG/out.qtt" >&2 || true
+printf '\n\n(fn  main (params)(ret U32)\n   (body   ; entry   \n(let (w s) "a  ( b")   \n\n\n      (let (w c) %s)\n  (return   (add32 1 2) )))\n\n\n' "'('" > "$FG/messy.kn"
+printf '(fn main (params) (ret U32)\n  (body ; entry\n    (let (w s) "a  ( b")\n\n    (let (w c) %s)\n    (return (add32 1 2))))\n' "'('" > "$FG/expected.kn"
+"$KERNC" fmt "$FG/messy.kn" > "$FG/out.kn"
+if ! cmp -s "$FG/out.kn" "$FG/expected.kn"; then
+    echo "FAIL: kernc fmt output differs from the canonical layout" >&2
+    /usr/bin/diff "$FG/expected.kn" "$FG/out.kn" >&2 || true
     exit 1
 fi
-"$QTTC" fmt "$FG/out.qtt" > "$FG/out2.qtt"
-if ! cmp -s "$FG/out.qtt" "$FG/out2.qtt"; then
-    echo "FAIL: qttc fmt is not idempotent" >&2
+"$KERNC" fmt "$FG/out.kn" > "$FG/out2.kn"
+if ! cmp -s "$FG/out.kn" "$FG/out2.kn"; then
+    echo "FAIL: kernc fmt is not idempotent" >&2
     exit 1
 fi
-build_and_run fmt_out "$FG/out.qtt" 3 0
+build_and_run fmt_out "$FG/out.kn" 3 0
 set +e
-chk="$("$QTTC" fmt --check "$FG/messy.qtt" "$FG/expected.qtt")"
+chk="$("$KERNC" fmt --check "$FG/messy.kn" "$FG/expected.kn")"
 chk_rc=$?
 set -e
-if [ "$chk_rc" -ne 1 ] || [ "$chk" != "$FG/messy.qtt" ]; then
-    echo "FAIL: qttc fmt --check should list only the unformatted file and exit 1 (rc=$chk_rc, out=$chk)" >&2
+if [ "$chk_rc" -ne 1 ] || [ "$chk" != "$FG/messy.kn" ]; then
+    echo "FAIL: kernc fmt --check should list only the unformatted file and exit 1 (rc=$chk_rc, out=$chk)" >&2
     exit 1
 fi
-"$QTTC" fmt -w "$FG/messy.qtt"
-if ! cmp -s "$FG/messy.qtt" "$FG/expected.qtt" || ! "$QTTC" fmt --check "$FG/messy.qtt" > /dev/null; then
-    echo "FAIL: qttc fmt -w did not rewrite the file canonically" >&2
+"$KERNC" fmt -w "$FG/messy.kn"
+if ! cmp -s "$FG/messy.kn" "$FG/expected.kn" || ! "$KERNC" fmt --check "$FG/messy.kn" > /dev/null; then
+    echo "FAIL: kernc fmt -w did not rewrite the file canonically" >&2
     exit 1
 fi
-printf '(fn main (params) (ret U32)\n  (body (return 0))\n' > "$FG/broken.qtt"
-cp "$FG/broken.qtt" "$FG/broken.orig"
+printf '(fn main (params) (ret U32)\n  (body (return 0))\n' > "$FG/broken.kn"
+cp "$FG/broken.kn" "$FG/broken.orig"
 set +e
-berr="$("$QTTC" fmt -w "$FG/broken.qtt" 2>&1)"
+berr="$("$KERNC" fmt -w "$FG/broken.kn" 2>&1)"
 b_rc=$?
 set -e
-if [ "$b_rc" -ne 1 ] || ! echo "$berr" | grep -Fq "error" || ! cmp -s "$FG/broken.qtt" "$FG/broken.orig"; then
-    echo "FAIL: qttc fmt must reject a file that does not parse and leave it untouched (rc=$b_rc)" >&2
+if [ "$b_rc" -ne 1 ] || ! echo "$berr" | grep -Fq "error" || ! cmp -s "$FG/broken.kn" "$FG/broken.orig"; then
+    echo "FAIL: kernc fmt must reject a file that does not parse and leave it untouched (rc=$b_rc)" >&2
     exit 1
 fi
-if ! "$QTTC" fmt --check "$ROOT"/selfhost/*.qtt "$ROOT"/std/*.qtt "$ROOT"/examples/*.qtt "$ROOT"/tests/unit/*.qtt; then
-    echo "FAIL: repository sources are not canonically formatted (run qttc fmt -w)" >&2
+if ! "$KERNC" fmt --check "$ROOT"/selfhost/*.kn "$ROOT"/std/*.kn "$ROOT"/examples/*.kn "$ROOT"/tests/unit/*.kn; then
+    echo "FAIL: repository sources are not canonically formatted (run kernc fmt -w)" >&2
     exit 1
 fi
 echo "  [47/$TOTAL] ok: fmt (canonical layout, strings/chars/comments kept, idempotent, --check/-w, parse errors rejected, repo is canonical)"
 
-# 48. qttc_test: `qttc test` turns top-level (fn test_x (params) (ret Bool))
+# 48. kernc_test: `kernc test` turns top-level (fn test_x (params) (ret Bool))
 #     into a runner with a generated main; failures give exit 1, traps stop the
 #     run after the test name; bad files are rejected with a diagnostic.
-TT="$OUT_DIR/qttc_test_src"
+TT="$OUT_DIR/kernc_test_src"
 mkdir -p "$TT"
-cat > "$TT/mixed.qtt" <<QTT
+cat > "$TT/mixed.kn" <<KN
 (fn double (params (w x U32)) (ret U32) (body (return (mul32 x 2))))
 (fn test_double (params) (ret Bool) (body (return (eq32 (double 21) 42))))
 (fn test_wrong (params) (ret Bool) (body (return (eq32 (double 2) 5))))
@@ -4419,8 +4419,8 @@ cat > "$TT/mixed.qtt" <<QTT
     (dbuf_free b)
     (return (eq32 n 1))))
 (fn helper_test (params) (ret Bool) (body (return false)))
-QTT
-"$QTTC" test "$TT/mixed.qtt" -o "$OUT_DIR/qt_mixed.c"
+KN
+"$KERNC" test "$TT/mixed.kn" -o "$OUT_DIR/qt_mixed.c"
 compile_c "$OUT_DIR/qt_mixed.c" "$OUT_DIR/qt_mixed"
 set +e
 qt_out="$(run_bin "$OUT_DIR/qt_mixed")"
@@ -4428,46 +4428,46 @@ qt_rc=$?
 set -e
 qt_want="$(printf 'test_double ... ok\ntest_wrong ... FAIL\ntest_buf ... ok\n2 passed, 1 failed')"
 if [ "$qt_rc" -ne 1 ] || [ "$qt_out" != "$qt_want" ]; then
-    echo "FAIL: qttc test runner (rc=$qt_rc), output:" >&2
+    echo "FAIL: kernc test runner (rc=$qt_rc), output:" >&2
     echo "$qt_out" >&2
     exit 1
 fi
-"$QTTC" test "$ROOT/tests/unit/std_str_test.qtt" -o "$OUT_DIR/qt_str.c"
+"$KERNC" test "$ROOT/tests/unit/std_str_test.kn" -o "$OUT_DIR/qt_str.c"
 compile_c "$OUT_DIR/qt_str.c" "$OUT_DIR/qt_str"
 set +e
 qs_out="$(run_bin "$OUT_DIR/qt_str")"
 qs_rc=$?
 set -e
 if [ "$qs_rc" -ne 0 ] || ! echo "$qs_out" | grep -Fxq "9 passed, 0 failed"; then
-    echo "FAIL: tests/unit/std_str_test.qtt (rc=$qs_rc):" >&2
+    echo "FAIL: tests/unit/std_str_test.kn (rc=$qs_rc):" >&2
     echo "$qs_out" >&2
     exit 1
 fi
 qt_reject() {
     local name="$1" src="$2" want="$3"
-    printf '%s\n' "$src" > "$TT/$name.qtt"
+    printf '%s\n' "$src" > "$TT/$name.kn"
     set +e
     local err
-    err="$("$QTTC" test "$TT/$name.qtt" 2>&1)"
+    err="$("$KERNC" test "$TT/$name.kn" 2>&1)"
     local rc=$?
     set -e
     if [ "$rc" -ne 1 ] || ! echo "$err" | grep -Fq "$want"; then
-        echo "FAIL: qttc test $name (rc=$rc): $err" >&2
+        echo "FAIL: kernc test $name (rc=$rc): $err" >&2
         exit 1
     fi
 }
 qt_reject has_main "(fn main (params) (ret U32) (body (return 0)))
-(fn test_a (params) (ret Bool) (body (return true)))" "qttc test generates main"
+(fn test_a (params) (ret Bool) (body (return true)))" "kernc test generates main"
 qt_reject bad_sig "(fn test_a (params (w x U32)) (ret Bool) (body (return true)))" \
     "a test fn must take no parameters and return Bool"
 qt_reject no_tests "(fn f (params) (ret U32) (body (return 0)))" "no tests found"
 qt_reject type_error "(fn test_a (params) (ret Bool) (body (return (eq32 x 1))))" "unknown variable 'x'"
-echo "  [48/$TOTAL] ok: qttc_test (test_ fns run by a generated main, exit 1 on failure, tests/unit/std_str_test.qtt, bad files rejected)"
+echo "  [48/$TOTAL] ok: kernc_test (test_ fns run by a generated main, exit 1 on failure, tests/unit/std_str_test.kn, bad files rejected)"
 
-# 49. mcp_server: tools/qttc_mcp.py answers MCP over stdio (initialize,
+# 49. mcp_server: tools/kernc_mcp.py answers MCP over stdio (initialize,
 #     tools/list, and check/sig/doc/explain/fmt/build/test calls).
 if command -v python3 > /dev/null 2>&1; then
-    if ! QTTC="$QTTC" python3 "$ROOT/tools/qttc_mcp_smoke.py" > "$OUT_DIR/mcp_smoke.txt" 2>&1; then
+    if ! KERNC="$KERNC" python3 "$ROOT/tools/kernc_mcp_smoke.py" > "$OUT_DIR/mcp_smoke.txt" 2>&1; then
         echo "FAIL: MCP server smoke test:" >&2
         cat "$OUT_DIR/mcp_smoke.txt" >&2
         exit 1

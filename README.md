@@ -1,11 +1,13 @@
-# qttc: a verified language without a runtime (QTT + MVS → C99) — Self-Hosted
+# Kernite: a verified language without a runtime (QTT + MVS → C99) — Self-Hosted
+
+*Kernite was called `qtt-lang` until December 2026. The compiler is `kernc` (formerly `qttc`) and source files use the `.kn` extension (formerly `.qtt`). The MCP server still accepts `QTTC` as an alias of `KERNC`.*
 
 Experimental, **self-hosted** prototype of the design *"Verified Language without a Runtime (MVS + QTT) for LLMs and Embedded Systems"*. No external compiler or dependencies:
 
-* **C99 seed (`bootstrap/qttc.c`)**: fixed-point C99 output of the self-hosted compiler (`stage0` is built directly with any ISO C99 compiler such as `cc`, `gcc`, `clang` or `zig cc`);
-* **Self-hosted compiler (`selfhost/`, 9 modules, 13,426 lines)** written entirely in `qtt-lang`, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
-* **Built-in standard library (`std/`, 17 modules, 17,855 lines)** written in pure `qtt-lang` with no `extern` to external libraries ([`std/README.md`](std/README.md));
-* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/qttc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/qttc.c`, **740,256 bytes**, SHA-256 `966def79403d35298c136b84add9f067f2c59ee611eda86823041e67e8414828`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
+* **C99 seed (`bootstrap/kernc.c`)**: fixed-point C99 output of the self-hosted compiler (`stage0` is built directly with any ISO C99 compiler such as `cc`, `gcc`, `clang` or `zig cc`);
+* **Self-hosted compiler (`selfhost/`, 9 modules, 13,426 lines)** written entirely in Kernite, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
+* **Built-in standard library (`std/`, 17 modules, 17,855 lines)** written in pure Kernite with no `extern` to external libraries ([`std/README.md`](std/README.md));
+* **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/kernc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **738,702 bytes**, SHA-256 `fe09a132d2a7e4814973793eeb23777f2c79cfc948f3183dd83dbc93c2815c1f`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Main features:
 
@@ -16,29 +18,29 @@ Main features:
 
 ## Standard library (`std/`)
 
-Modular, verified **v1 + v2 + v3 + v4** implementation in pure `qtt-lang` (no `extern` to third-party libraries; see the full design and roadmap in [`std/README.md`](std/README.md)):
+Modular, verified **v1 + v2 + v3 + v4** implementation in pure Kernite (no `extern` to third-party libraries; see the full design and roadmap in [`std/README.md`](std/README.md)):
 
 | Module | Lines | What it provides |
 |---|---:|---|
-| [`std/result.qtt`](std/result.qtt) | 352 | *Zero-heap / zero-stdio*: `ErrCode`, `Ord`, `SInt`, by-value `Opt*` and `Res*` |
-| [`std/str.qtt`](std/str.qtt) | 1,129 | `StrSpan`, `OptBuf`, `ResBuf`, ASCII predicates, comparison, search, slices, integer parsing with overflow detection, formatting and FNV-1a |
-| [`std/map.qtt`](std/map.qtt) | 923 | Linear `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) using open addressing with tombstone and `pool` compaction |
-| [`std/json.qtt`](std/json.qtt) | 1,458 | RFC 8259 parser (max depth 128, escapes and UTF-16→UTF-8 surrogate pairs), linear `JsonDoc` arena, builder/accessors and compact/pretty serializer |
-| [`std/io.qtt`](std/io.qtt) | 197 | Ergonomic `stdout`/`stderr`/`stdin` wrappers (`stdin_read_line` CRLF/LF) and CLI arguments |
-| [`std/fs.qtt`](std/fs.qtt) | 311 | Linear `ResFile`, read/write/append/copy/exists/remove and path utilities (`dirname`/`basename`/`ext`/`join`) |
-| [`std/crypto.qtt`](std/crypto.qtt) | 1,670 | SHA-256 (FIPS 180-4), HMAC-SHA-256 (RFC 2104), CSPRNG (`crypto_random_bytes`), hex, `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (13×10-bit in pure `U32`) + AEAD (RFC 8439) |
-| [`std/sha512.qtt`](std/sha512.qtt) | 738 | *Zero-stdio / zero-POSIX*: `U64` emulated on `U32`, FIPS 180-4 SHA-512 / SHA-384 and HMAC-SHA-512 / HMAC-SHA-384 (RFC 4231) |
-| [`std/aes.qtt`](std/aes.qtt) | 782 | *Zero-stdio / zero-POSIX*: FIPS 197 AES-128 / AES-256 block cipher and NIST SP 800-38D GHASH + constant-time AES-128/256-GCM |
-| [`std/curve25519.qtt`](std/curve25519.qtt) | 1,217 | *Zero-stdio / zero-POSIX*: $\mathbb{F}_{2^{255}-19}$ in 32 limbs, RFC 7748 X25519 and RFC 8032 Ed25519 (`EdPoint linear`, canonical check $S < \ell, y < p$) |
-| [`std/net.qtt`](std/net.qtt) | 248 | Linear `ResSocket`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_bind_*`, `udp_local_port`, `udp_send_to`, `udp_recv_from`, `udp_close`) and `net_set_timeout_ms` |
-| [`std/http.qtt`](std/http.qtt) | 1,222 | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`) and client/server helpers (`http_get_str`, `http_post_json_str`) |
-| [`std/dns.qtt`](std/dns.qtt) | 666 | RFC 1035 codec with compression pointers (jump limit against loops), linear `DnsMessage` and UDP `A` resolver (`dns_query_udp_a`) |
-| [`std/tls.qtt`](std/tls.qtt) | 2,116 | RFC 8446 TLS 1.3: HKDF key schedule, AEAD record layer (`0x1301` AES-128-GCM and `0x1303` ChaCha20-Poly1305), Ed25519 X.509 v3 DER codec and linear client/server handshake |
-| [`std/time.qtt`](std/time.qtt) | 288 | Unix/monotonic clock (`time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`), leap years, Gregorian calendar and ISO-8601 UTC formatting/parsing (`U32` 1970–2106) |
-| [`std/pager.qtt`](std/pager.qtt) | 833 | Linear store of fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, recovery from truncated tails and `checkpoint` |
-| [`std/db.qtt`](std/db.qtt) | 3,705 | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `PRIMARY KEY`, `INSERT`, `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, `UPDATE`, `DELETE`, `BEGIN`/`COMMIT`/`ROLLBACK`/`CHECKPOINT`) on top of `Pager` |
+| [`std/result.kn`](std/result.kn) | 352 | *Zero-heap / zero-stdio*: `ErrCode`, `Ord`, `SInt`, by-value `Opt*` and `Res*` |
+| [`std/str.kn`](std/str.kn) | 1,129 | `StrSpan`, `OptBuf`, `ResBuf`, ASCII predicates, comparison, search, slices, integer parsing with overflow detection, formatting and FNV-1a |
+| [`std/map.kn`](std/map.kn) | 923 | Linear `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) using open addressing with tombstone and `pool` compaction |
+| [`std/json.kn`](std/json.kn) | 1,458 | RFC 8259 parser (max depth 128, escapes and UTF-16→UTF-8 surrogate pairs), linear `JsonDoc` arena, builder/accessors and compact/pretty serializer |
+| [`std/io.kn`](std/io.kn) | 197 | Ergonomic `stdout`/`stderr`/`stdin` wrappers (`stdin_read_line` CRLF/LF) and CLI arguments |
+| [`std/fs.kn`](std/fs.kn) | 311 | Linear `ResFile`, read/write/append/copy/exists/remove and path utilities (`dirname`/`basename`/`ext`/`join`) |
+| [`std/crypto.kn`](std/crypto.kn) | 1,670 | SHA-256 (FIPS 180-4), HMAC-SHA-256 (RFC 2104), CSPRNG (`crypto_random_bytes`), hex, `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (13×10-bit in pure `U32`) + AEAD (RFC 8439) |
+| [`std/sha512.kn`](std/sha512.kn) | 738 | *Zero-stdio / zero-POSIX*: `U64` emulated on `U32`, FIPS 180-4 SHA-512 / SHA-384 and HMAC-SHA-512 / HMAC-SHA-384 (RFC 4231) |
+| [`std/aes.kn`](std/aes.kn) | 782 | *Zero-stdio / zero-POSIX*: FIPS 197 AES-128 / AES-256 block cipher and NIST SP 800-38D GHASH + constant-time AES-128/256-GCM |
+| [`std/curve25519.kn`](std/curve25519.kn) | 1,217 | *Zero-stdio / zero-POSIX*: $\mathbb{F}_{2^{255}-19}$ in 32 limbs, RFC 7748 X25519 and RFC 8032 Ed25519 (`EdPoint linear`, canonical check $S < \ell, y < p$) |
+| [`std/net.kn`](std/net.kn) | 248 | Linear `ResSocket`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_bind_*`, `udp_local_port`, `udp_send_to`, `udp_recv_from`, `udp_close`) and `net_set_timeout_ms` |
+| [`std/http.kn`](std/http.kn) | 1,222 | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`) and client/server helpers (`http_get_str`, `http_post_json_str`) |
+| [`std/dns.kn`](std/dns.kn) | 666 | RFC 1035 codec with compression pointers (jump limit against loops), linear `DnsMessage` and UDP `A` resolver (`dns_query_udp_a`) |
+| [`std/tls.kn`](std/tls.kn) | 2,116 | RFC 8446 TLS 1.3: HKDF key schedule, AEAD record layer (`0x1301` AES-128-GCM and `0x1303` ChaCha20-Poly1305), Ed25519 X.509 v3 DER codec and linear client/server handshake |
+| [`std/time.kn`](std/time.kn) | 288 | Unix/monotonic clock (`time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`), leap years, Gregorian calendar and ISO-8601 UTC formatting/parsing (`U32` 1970–2106) |
+| [`std/pager.kn`](std/pager.kn) | 833 | Linear store of fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, recovery from truncated tails and `checkpoint` |
+| [`std/db.kn`](std/db.kn) | 3,705 | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `PRIMARY KEY`, `INSERT`, `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, `UPDATE`, `DELETE`, `BEGIN`/`COMMIT`/`ROLLBACK`/`CHECKPOINT`) on top of `Pager` |
 
-Next phase in [`std/README.md`](std/README.md): **v5** (full X.509/PKI chain validation, HTTPS client/server on top of `std/tls` + `std/http`, DEFLATE/zlib compression and/or regex in pure `qtt`).
+Next phase in [`std/README.md`](std/README.md): **v5** (full X.509/PKI chain validation, HTTPS client/server on top of `std/tls` + `std/http`, DEFLATE/zlib compression and/or regex in pure Kernite).
 
 ## Usage and Bootstrap
 
@@ -46,37 +48,37 @@ Only a C99 compiler is required (`cc`, `gcc`, `clang`, `zig cc`):
 
 ```sh
 # Full bootstrap from the C99 seed:
-#   bootstrap/qttc.c -> build/stage0 -> stage1 -> stage2
-#   Checks stage1.c == stage2.c == bootstrap/qttc.c and runs tests/run_tests.sh
+#   bootstrap/kernc.c -> build/stage0 -> stage1 -> stage2
+#   Checks stage1.c == stage2.c == bootstrap/kernc.c and runs tests/run_tests.sh
 ./bootstrap.sh
 
 # Direct use of the generated compiler (build/stage2)
-./build/stage2 check examples/proofs.qtt
-./build/stage2 check --json examples/proofs.qtt   # machine-readable diagnostics
+./build/stage2 check examples/proofs.kn
+./build/stage2 check --json examples/proofs.kn   # machine-readable diagnostics
 ./build/stage2 explain E0601                      # what an error code means and how to fix it
-./build/stage2 sig std/str.qtt                    # declarations with parameter modes, bodies omitted
-./build/stage2 doc std/map.qtt strmap_            # same, filtered by name prefix, with doc comments
-./build/stage2 build examples/set_pixel.qtt -o set_pixel.c
+./build/stage2 sig std/str.kn                    # declarations with parameter modes, bodies omitted
+./build/stage2 doc std/map.kn strmap_            # same, filtered by name prefix, with doc comments
+./build/stage2 build examples/set_pixel.kn -o set_pixel.c
 cc -std=c99 -Wall -Werror -pedantic set_pixel.c -o set_pixel && ./set_pixel; echo $?   # 7
 
-# Run only the test suite manually against a qttc binary
+# Run only the test suite manually against a kernc binary
 ./tests/run_tests.sh ./build/stage2
 ```
 
-### Updating the seed (`bootstrap/qttc.c`) after changing `selfhost/*.qtt`
+### Updating the seed (`bootstrap/kernc.c`) after changing `selfhost/*.kn`
 
-When you edit the compiler in `selfhost/*.qtt`, `stage1.c` will reflect the changes relative to the previous seed. To stabilize the new fixed point and update `bootstrap/qttc.c` (see also [`bootstrap/README.md`](bootstrap/README.md)):
+When you edit the compiler in `selfhost/*.kn`, `stage1.c` will reflect the changes relative to the previous seed. To stabilize the new fixed point and update `bootstrap/kernc.c` (see also [`bootstrap/README.md`](bootstrap/README.md)):
 
 ```sh
 mkdir -p build/regen
-cc -std=c99 -Wall -Werror -pedantic -O2 bootstrap/qttc.c -o build/regen/stage0
-./build/regen/stage0 build selfhost/qttc.qtt -o build/regen/new1.c
+cc -std=c99 -Wall -Werror -pedantic -O2 bootstrap/kernc.c -o build/regen/stage0
+./build/regen/stage0 build selfhost/kernc.kn -o build/regen/new1.c
 cc -std=c99 -Wall -Werror -pedantic -O2 build/regen/new1.c -o build/regen/new1
-./build/regen/new1 build selfhost/qttc.qtt -o build/regen/new2.c
+./build/regen/new1 build selfhost/kernc.kn -o build/regen/new2.c
 cc -std=c99 -Wall -Werror -pedantic -O2 build/regen/new2.c -o build/regen/new2
-./build/regen/new2 build selfhost/qttc.qtt -o build/regen/new3.c
+./build/regen/new2 build selfhost/kernc.kn -o build/regen/new3.c
 cmp build/regen/new2.c build/regen/new3.c   # must be bit-for-bit identical
-cp build/regen/new2.c bootstrap/qttc.c
+cp build/regen/new2.c bootstrap/kernc.c
 rm -rf build/regen
 ./bootstrap.sh
 ```
@@ -85,20 +87,20 @@ rm -rf build/regen
 
 | File / Suite | What it shows | Result |
 |---|---|---|
-| `examples/proofs.qtt` | `plus_zero`, `plus_succ`, `add_comm`, `add_assoc` by induction; `append : Vec n a → Vec m a → Vec (add n m) a`; total `head` on `Vec (S n) a`; `append_nil` with `subst` along `plus_zero`; equalities by computation (`refl`). Generates no C. | `ok` (0 symbols in C) |
-| `examples/vec_append.qtt` | Runtime arrays with the length in the type (`Array (add n m) U32`), `Fin` indices with `fin_weaken`/`fin_shift`, no heap. | exit `27` |
-| `examples/uart_driver.qtt` | UART driver as a `struct linear`: `setf` consumes the handle and is compiled *in place*, `inout` → `Uart* restrict`, `consume` closes the resource. | exit `8` |
-| `examples/set_pixel.qtt` | Example 1 from the PDF: `n` and `h_ok : Lt idx n` (multiplicity `0`) disappear; C identical to the PDF. | exit `7` |
-| `tests/fail/*.qtt` | 25 negative programs (linearity, variable and field aliasing, `DynBuf`/`File` leaks, use-after-free, non-exhaustive `match`, indices without proof, non-termination, etc.). | 25/25 rejected by `stage2` |
-| `tests/unit/*.qtt` | Native unit tests run with `qttc test` (`std_str_test.qtt`: 9 tests on `std/str.qtt` and `std/result.qtt`). | 9/9 ok |
-| `tests/run_tests.sh` | Full shell suite (**49/49 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) + `agent_tooling` (`qttc sig`/`doc`, the AGENTS.md example) + `auto_anf` (nested calls flattened, error positions inside them) + `try_and_break_in_match` (`try` propagation with cleanup; `break` inside a `match` inside a loop) + `regularity` (primitives take `(read p)`/`(inout p)`; `add`/`ltb` runtime hints) + `fmt` (canonical layout, idempotence, `--check`/`-w`, the repository is canonical) + `qttc_test` (generated runner, exit codes, `tests/unit/`, rejected files) + `mcp_server` (MCP stdio smoke test of every tool; skipped without `python3`) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`49/49`) and `leaks --atExit` (`0 leaks`). | 49/49 OK |
+| `examples/proofs.kn` | `plus_zero`, `plus_succ`, `add_comm`, `add_assoc` by induction; `append : Vec n a → Vec m a → Vec (add n m) a`; total `head` on `Vec (S n) a`; `append_nil` with `subst` along `plus_zero`; equalities by computation (`refl`). Generates no C. | `ok` (0 symbols in C) |
+| `examples/vec_append.kn` | Runtime arrays with the length in the type (`Array (add n m) U32`), `Fin` indices with `fin_weaken`/`fin_shift`, no heap. | exit `27` |
+| `examples/uart_driver.kn` | UART driver as a `struct linear`: `setf` consumes the handle and is compiled *in place*, `inout` → `Uart* restrict`, `consume` closes the resource. | exit `8` |
+| `examples/set_pixel.kn` | Example 1 from the PDF: `n` and `h_ok : Lt idx n` (multiplicity `0`) disappear; C identical to the PDF. | exit `7` |
+| `tests/fail/*.kn` | 25 negative programs (linearity, variable and field aliasing, `DynBuf`/`File` leaks, use-after-free, non-exhaustive `match`, indices without proof, non-termination, etc.). | 25/25 rejected by `stage2` |
+| `tests/unit/*.kn` | Native unit tests run with `kernc test` (`std_str_test.kn`: 9 tests on `std/str.kn` and `std/result.kn`). | 9/9 ok |
+| `tests/run_tests.sh` | Full shell suite (**49/49 test groups**): 19 base groups + 21 `std/` groups + `runtime_safety` (total arithmetic, `str_get`, and trapping `DynBuf` access) + `diagnostics` (several errors per run, codes, `--json`, import paths, `explain`) + `agent_tooling` (`kernc sig`/`doc`, the AGENTS.md example) + `auto_anf` (nested calls flattened, error positions inside them) + `try_and_break_in_match` (`try` propagation with cleanup; `break` inside a `match` inside a loop) + `regularity` (primitives take `(read p)`/`(inout p)`; `add`/`ltb` runtime hints) + `fmt` (canonical layout, idempotence, `--check`/`-w`, the repository is canonical) + `kernc_test` (generated runner, exit codes, `tests/unit/`, rejected files) + `mcp_server` (MCP stdio smoke test of every tool; skipped without `python3`) (zero-runtime `std_result`, `std_str`, `std_map`, `std_json`, `std_io`, `std_fs`, `std_crypto`, `std_all` combining all **17 modules** in a diamond, **28/28** linearity negatives including `Socket`/`Http*`/`Pager`/`Db`/`DbResult`/`DnsMessage`/`Tls*`, `std_crypto_v2`, `std_net_tcp`, `std_http`, `std_time`, `std_pager_wal`, `std_db_sql`, `std_sha512`, `std_aes_gcm`, `std_curve25519`, `std_net_udp_dns`, `std_tls_vectors` and `std_tls_handshake`). Verified with `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`49/49`) and `leaks --atExit` (`0 leaks`). | 49/49 OK |
 
 ## The language
 
 Top-level forms:
 
 ```lisp
-(import "module.qtt")                                   ; module inclusion (normalized and deduplicated)
+(import "module.kn")                                   ; module inclusion (normalized and deduplicated)
 (def name (params (q x T) ...) (ret T) expr)            ; logical/total, σ=0: always erased
 (theorem name (params ...) (ret T) expr)                ; synonym for def
 (struct Name [linear] (field T) ...)                    ; value struct (or linear if it holds linear resources)
@@ -116,7 +118,7 @@ Parameters carry `q ∈ {0, 1, w, inout, read}`. The `inout` and `read` modes ar
 * Bindings and MVS mutation: `(let (q x [T]) e)` (`q` is `0`, `1`, `w` or `~`), `(unpack x (v1 v2 ...))` (destructures and consumes a linear struct), `(local buf (Array N T) init)`, `(var x T init)`, `(assign x v)`, `(set! place f v)`, `(consume x)`, `(arr_set xs i v [proof])`.
 * Places and borrows: variables `x` or field paths `(field place f)` in `(read p)`, `(inout p)`, `(get p f)`, `(set! p f v)` and `dbuf_*`/`io_*`/`net_*` operations. Primitives accept a bare place or the same `(read p)`/`(inout p)` wrapper that user fns require, so the user-fn style works everywhere. Two distinct fields of the same struct (`(field st a)` and `(field st b)`) are disjoint under the Law of Exclusivity.
 * Error propagation: `(try x e [cleanup...])`. `e` must be a two-variant enum, success first and failure second (`ResU32`, `OptU32`, `ResDb`, ...). On success, `x` is bound to the payload and the rest of the block runs. On failure, the cleanup statements run and the fn returns the second variant of its own return type with the failure payload. It is lowered to a `match` whose success arm holds the rest of the block, so linearity is checked as usual: linear values alive at the `try` must be freed in the cleanup.
-* Control flow: `(if c (then ...) [(else ...)])` (the `else` is optional), `(if_lt (h i n) (then ...) (else ...))`, `(match x ((V a b) ...) (_ ...))` (exhaustive over `enum`, linear if the enum is linear), `(for (i n) ...)` (`i : Fin n`), `(while cond ...)`, `(break)`, `(continue)`, `(return [x])` (allowed anywhere, with linear consumption checked). A `match` compiles to a C `switch`, so a `break` inside a `match` arm inside a loop is emitted as `goto qtt_brk_N` to the end of the loop (before this fix it only left the `switch`).
+* Control flow: `(if c (then ...) [(else ...)])` (the `else` is optional), `(if_lt (h i n) (then ...) (else ...))`, `(match x ((V a b) ...) (_ ...))` (exhaustive over `enum`, linear if the enum is linear), `(for (i n) ...)` (`i : Fin n`), `(while cond ...)`, `(break)`, `(continue)`, `(return [x])` (allowed anywhere, with linear consumption checked). A `match` compiles to a C `switch`, so a `break` inside a `match` arm inside a loop is emitted as `goto kn_brk_N` to the end of the loop (before this fix it only left the `switch`).
 * Operators: `add32 sub32 mul32 div32 mod32 and32 or32 xor32 shl32 shr32 lt32 le32 gt32 ge32 eq32 ne32`, `eq8 ne8 lt8 le8 gt8 ge8`, `notb andb orb`, `nat_add`, `fin_weaken`, `fin_shift`, `fin_to_u32`, `fin_to_nat`, `nat_to_u32`, `u32_to_nat`, `u8_to_u32`, `u32_to_u8`.
 * Strings (`Str`): `"..."` literals with escapes and `'c'` (byte literal); `str_len`, `str_get`, `str_eq` (no heap or runtime).
 * Linear dynamic buffers (`(DynBuf T)`): `dbuf_new`, `dbuf_free` (mandatory linear consumption), `dbuf_len`, `dbuf_get`, `dbuf_set`, `dbuf_push`, `dbuf_pop`, `dbuf_clear`, `dbuf_trunc`. `#include <stdlib.h>` is only emitted if the program uses `DynBuf`, `File` or `Socket`.
@@ -126,37 +128,37 @@ Parameters carry `q ∈ {0, 1, w, inout, read}`. The `inout` and `read` modes ar
 **Runtime safety (no UB outside proofs).** Every primitive that could hit undefined behaviour in C is either total or traps:
 * `div32 x 0 = 0`, `mod32 x 0 = x`, and `shl32`/`shr32` by 32 or more give `0`. The guard is a single inline ternary and is elided when the right operand is a literal that is already in range (for example `(div32 x 4)` stays `x / 4u`).
 * `str_get s i` returns `0` when `i >= str_len s` (zero runtime: no `<stdlib.h>`).
-* `dbuf_get`, `dbuf_set` and `dbuf_trunc` past the length, and `dbuf_pop` on an empty buffer, call `QTT_TRAP()`. So does an allocation failure or size overflow in `dbuf_new`/`dbuf_push`. `QTT_TRAP()` defaults to `abort()`; define it before the include (for example `-DQTT_TRAP()=my_panic()`) to route traps to a firmware handler. The handler must not return.
+* `dbuf_get`, `dbuf_set` and `dbuf_trunc` past the length, and `dbuf_pop` on an empty buffer, call `KN_TRAP()`. So does an allocation failure or size overflow in `dbuf_new`/`dbuf_push`. `KN_TRAP()` defaults to `abort()`; define it before the include (for example `-DKN_TRAP()=my_panic()`) to route traps to a firmware handler. The handler must not return.
 * `Array` indexing still needs a static `Lt`/`Fin` proof and has no runtime check.
 
-**Diagnostics.** `qttc check`/`build` report every broken fn body in one run (up to 20), not only the first error. Parse errors, imports and top-level declarations still stop at the first error, to avoid cascades. Each diagnostic has a stable code, a range and a hint:
+**Diagnostics.** `kernc check`/`build` report every broken fn body in one run (up to 20), not only the first error. Parse errors, imports and top-level declarations still stop at the first error, to avoid cascades. Each diagnostic has a stable code, a range and a hint:
 
 ```text
-multi.qtt:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1
+multi.kn:3:16: error[E0301]: wrong number of arguments to 'add32': expected 2, found 1
   in fn 'f'
-  hint: `qttc sig <file> <name>` prints the expected parameters
-multi.qtt:8:16: error[E0201]: unknown function or operation 'ad32'; did you mean 'add32'?
+  hint: `kernc sig <file> <name>` prints the expected parameters
+multi.kn:8:16: error[E0201]: unknown function or operation 'ad32'; did you mean 'add32'?
   in fn 'g'
-  hint: check the spelling; `qttc sig <file>` lists every fn with its parameter modes
+  hint: check the spelling; `kernc sig <file>` lists every fn with its parameter modes
 2 errors
 ```
 
 * The position names the file the error is in. An error inside an imported module points into that module, not into the main file.
 * A failed `(import ...)` lists the paths it tried.
 * `--json` prints one object: `{"version": 1, "ok": false, "file": ..., "error_count": N, "diagnostics": [...]}`. Each diagnostic carries `code`, `severity`, `file`, `range.start`/`range.end` (`line`, `col`), `title`, `message`, `expected`, `found` (for arity and type mismatches, else `null`) and `hint`. On failure it goes to stderr with exit code 1. `check --json` on success prints `{"ok": true, ...}` to stdout.
-* `qttc explain <CODE>` prints the title and the usual fix for one code; `qttc explain all` lists them all.
+* `kernc explain <CODE>` prints the title and the usual fix for one code; `kernc explain all` lists them all.
 
 The codes are E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate definition, E0301 argument count, E0401 type mismatch, E0402 cannot infer, E0501 proof, E0502 termination, E0503 match coverage, E0601 linearity, E0602 borrow conflict, E0603 erased value at runtime, E0701 compound argument that is not a call (not flattened), E0702 control flow and E0801 other declaration or typing rules.
 
-One file reached through two different paths (for example a symlink, or `std/x.qtt` from two directories) is imported once. Deduplication is by content as well as by normalized path.
+One file reached through two different paths (for example a symlink, or `std/x.kn` from two directories) is imported once. Deduplication is by content as well as by normalized path.
 
 **Agent tooling.** [`AGENTS.md`](AGENTS.md) is a compact guide for AI agents: the rules behind most compile errors, the primitive table with modes and return types, and the workflow. [`llms.txt`](llms.txt) indexes the docs.
 
-* `qttc sig <file> [prefix]` lists every `fn`, `def`, `theorem`, `struct`, `enum` and `extern` of a file and of everything it imports. Bodies are omitted and the output is grouped by file. It reads only the source, so it also works on files that do not type-check.
-* `qttc doc` adds the `;` comment block directly above each declaration.
-* `qttc test <file> [-o runner.c]` emits a test runner: every top-level `(fn test_x (params) (ret Bool) ...)` of the file runs in source order, printing `test_x ... ok` or `... FAIL` and then `N passed, M failed`; the program exits 1 if a test failed, and a trap stops it right after the name of the test that caused it. The file must not define `main`; imported modules' tests are not run. `qttc` itself never calls a C compiler, so the runner is compiled like any `build` output (`cc -std=c99 t.c -o t && ./t`). Example: [`tests/unit/std_str_test.qtt`](tests/unit/std_str_test.qtt).
-* `qttc fmt [--check | -w] <file>...` makes the layout canonical. Line breaks are kept; each line is indented two spaces per list still open at its start, tokens are separated by one space (none after `(` or before `)`), trailing whitespace goes and blank-line runs collapse to one. Strings, chars and comments are copied byte for byte. A file that does not parse is rejected, and the result is re-parsed and compared with the original forms before anything is printed or written. `--check` lists the files that would change and exits 1; `-w` rewrites them. All of `selfhost/`, `std/` and `examples/` is in this format (the test suite checks it), and formatting `selfhost/` left the generated seed byte-identical.
-* **MCP server**: [`tools/qttc_mcp.py`](tools/qttc_mcp.py) (Python standard library only) speaks the Model Context Protocol over stdio and exposes `qttc_check` (JSON diagnostics), `qttc_sig`, `qttc_doc`, `qttc_explain`, `qttc_fmt`, `qttc_build` and `qttc_test` (builds the runner, compiles it with `cc` and returns the results). Each tool takes a `path` or the `source` text. Register it with `{"command": "python3", "args": ["<repo>/tools/qttc_mcp.py"]}`; `QTTC` selects the compiler (default `build/stage2`). `tools/qttc_mcp_smoke.py` exercises it as a client. There is no LSP server yet.
+* `kernc sig <file> [prefix]` lists every `fn`, `def`, `theorem`, `struct`, `enum` and `extern` of a file and of everything it imports. Bodies are omitted and the output is grouped by file. It reads only the source, so it also works on files that do not type-check.
+* `kernc doc` adds the `;` comment block directly above each declaration.
+* `kernc test <file> [-o runner.c]` emits a test runner: every top-level `(fn test_x (params) (ret Bool) ...)` of the file runs in source order, printing `test_x ... ok` or `... FAIL` and then `N passed, M failed`; the program exits 1 if a test failed, and a trap stops it right after the name of the test that caused it. The file must not define `main`; imported modules' tests are not run. `kernc` itself never calls a C compiler, so the runner is compiled like any `build` output (`cc -std=c99 t.c -o t && ./t`). Example: [`tests/unit/std_str_test.kn`](tests/unit/std_str_test.kn).
+* `kernc fmt [--check | -w] <file>...` makes the layout canonical. Line breaks are kept; each line is indented two spaces per list still open at its start, tokens are separated by one space (none after `(` or before `)`), trailing whitespace goes and blank-line runs collapse to one. Strings, chars and comments are copied byte for byte. A file that does not parse is rejected, and the result is re-parsed and compared with the original forms before anything is printed or written. `--check` lists the files that would change and exits 1; `-w` rewrites them. All of `selfhost/`, `std/` and `examples/` is in this format (the test suite checks it), and formatting `selfhost/` left the generated seed byte-identical.
+* **MCP server**: [`tools/kernc_mcp.py`](tools/kernc_mcp.py) (Python standard library only) speaks the Model Context Protocol over stdio and exposes `kernc_check` (JSON diagnostics), `kernc_sig`, `kernc_doc`, `kernc_explain`, `kernc_fmt`, `kernc_build` and `kernc_test` (builds the runner, compiles it with `cc` and returns the results). Each tool takes a `path` or the `source` text. Register it with `{"command": "python3", "args": ["<repo>/tools/kernc_mcp.py"]}`; `KERNC` selects the compiler (default `build/stage2`). `tools/kernc_mcp_smoke.py` exercises it as a client. There is no LSP server yet.
 
 ## Self-Hosted Compiler (`selfhost/`)
 
@@ -164,22 +166,22 @@ The self-hosted compiler follows a *data-oriented* design without GC or RC: ever
 
 | Module | Lines | Responsibility |
 |---|---:|---|
-| `selfhost/types.qtt` | 507 | Data structures, arenas and linear `Comp` (`comp_new`, `comp_free`) |
-| `selfhost/util.qtt` | 967 | String pool (`Span`), buffers, formatting, C99 escaping, diagnostics (codes, hints, text/JSON rendering), path normalization and reading |
-| `selfhost/sexp.qtt` | 783 | S-expression lexer/parser (strings/chars) and `(import ...)` expansion with deduplication |
-| `selfhost/core.qtt` | 1,142 | QTT kernel: NbE (`eval`, `app`, `nat_case`, `vec_case`), `quote`, `conv`, `show` |
-| `selfhost/elab.qtt` | 1,937 | Dependent type checker, match with index refinement, `cong`/`sym`/`trans`/`subst`, structural termination |
-| `selfhost/rt_base.qtt` | 1,327 | Runtime types, `(field ...)` places, MVS exclusivity, calls and signature registration (pass 1) |
-| `selfhost/rt.qtt` | 5,153 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
-| `selfhost/fmt.qtt` | 254 | Canonical formatter (`qttc fmt`) with a re-parse safety check |
-| `selfhost/qttc.qtt` | 1,356 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`/`--json`, `sig`, `doc`, `explain`, `fmt`, `test`) |
+| `selfhost/types.kn` | 507 | Data structures, arenas and linear `Comp` (`comp_new`, `comp_free`) |
+| `selfhost/util.kn` | 967 | String pool (`Span`), buffers, formatting, C99 escaping, diagnostics (codes, hints, text/JSON rendering), path normalization and reading |
+| `selfhost/sexp.kn` | 783 | S-expression lexer/parser (strings/chars) and `(import ...)` expansion with deduplication |
+| `selfhost/core.kn` | 1,142 | QTT kernel: NbE (`eval`, `app`, `nat_case`, `vec_case`), `quote`, `conv`, `show` |
+| `selfhost/elab.kn` | 1,937 | Dependent type checker, match with index refinement, `cong`/`sym`/`trans`/`subst`, structural termination |
+| `selfhost/rt_base.kn` | 1,327 | Runtime types, `(field ...)` places, MVS exclusivity, calls and signature registration (pass 1) |
+| `selfhost/rt.kn` | 5,153 | QTT+MVS expression/statement checker, exhaustive `match`, in-place mutation and C99 generation (pass 2) |
+| `selfhost/fmt.kn` | 254 | Canonical formatter (`kernc fmt`) with a re-parse safety check |
+| `selfhost/kernc.kn` | 1,356 | Embedded prelude, top-level declarations, C99 assembler and CLI (`check`/`build`/`-o`/`--json`, `sig`, `doc`, `explain`, `fmt`, `test`) |
 | **Total** | **13,426** | Complete self-hosted compiler |
 
 ## Verified portability
 
 The emitted C99 uses only fixed-width types (`uint8_t`, `uint32_t`, `bool`), unsigned literals (`u`), UB-free arithmetic and explicit conversions independent of `char` signedness and pointer/long size (`ILP32`/`LP64`). It compiles cleanly with `-std=c99 -Wall -Werror -pedantic` (and also with `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
 
-* **Run in v4 (fixed point `bootstrap/qttc.c` + full suite)**:
+* **Run in v4 (fixed point `bootstrap/kernc.c` + full suite)**:
   * macOS `arm64` (Apple Clang, native, `49/49`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `49/49` and `leaks --atExit` with `0 leaks`).
 * **Run in earlier phases**:
   * macOS `x86_64` (Apple Clang via Rosetta 2, base suite `19/19`), Linux `aarch64` (GNU GCC 12.2.0 / glibc in a Docker container, `./bootstrap.sh` `19/19`), Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU), Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU), and cross-compilation (`riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, `powerpc-linux-musleabihf`).
@@ -188,5 +190,5 @@ The emitted C99 uses only fixed-width types (`uint8_t`, `uint32_t`, `bool`), uns
 
 * **Not consistent as a logic.** It uses `Type : Type` (no universe hierarchy) and ad hoc proof irrelevance in `cong`/`sym`/`trans`.
 * **Fixed logical inductives.** In `def`/`theorem` only `Nat`, `Vec`, `Eq`, `Bool`, `Unit` exist (`enum`s are runtime sum types). There are no implicit arguments or unification.
-* **No runtime generics and few integer types.** `enum`s and `struct`s are monomorphic, so `std/result.qtt` repeats `OptU32`/`OptU8`/`ResU32`/... once per payload type (`try` works on any two-variant enum, which removes most of the code around them). Runtime integers are `U8`, `U32` and `Bool`; `std/sha512.qtt` emulates `U64`. The planned design is monomorphized type parameters on `enum`/`struct` (`(enum (Opt T) (Some T) (None))`, one C type per instance) and `U16`/`U64`/`I32` with the same per-width primitive families (`add64`, `lt64`, ...) and explicit conversions. Both need 64-bit literals in the lexer; neither is started.
-* **First-order runtime and pending PKI.** There are no closures in `fn`; `Nat` is represented as `uint32_t` without modeling overflow; `std/tls.qtt` authenticates via Ed25519 pinning / a single-key DER v3 certificate (full X.509/PKI chain validation and full HTTPS remain pending for v5 in `std/README.md`).
+* **No runtime generics and few integer types.** `enum`s and `struct`s are monomorphic, so `std/result.kn` repeats `OptU32`/`OptU8`/`ResU32`/... once per payload type (`try` works on any two-variant enum, which removes most of the code around them). Runtime integers are `U8`, `U32` and `Bool`; `std/sha512.kn` emulates `U64`. The planned design is monomorphized type parameters on `enum`/`struct` (`(enum (Opt T) (Some T) (None))`, one C type per instance) and `U16`/`U64`/`I32` with the same per-width primitive families (`add64`, `lt64`, ...) and explicit conversions. Both need 64-bit literals in the lexer; neither is started.
+* **First-order runtime and pending PKI.** There are no closures in `fn`; `Nat` is represented as `uint32_t` without modeling overflow; `std/tls.kn` authenticates via Ed25519 pinning / a single-key DER v3 certificate (full X.509/PKI chain validation and full HTTPS remain pending for v5 in `std/README.md`).

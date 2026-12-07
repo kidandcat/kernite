@@ -1,10 +1,10 @@
-; std/db.qtt - Integrated transactional KV + relational SQL storage engine in pure qtt-lang
+; std/db.kn - Integrated transactional KV + relational SQL storage engine in pure Kernite
 ; over std/pager (4096B slotted pages + CRC32 WAL). Zero extern, zero GC/RC.
 
-(import "result.qtt")
-(import "str.qtt")
-(import "map.qtt")
-(import "pager.qtt")
+(import "result.kn")
+(import "str.kn")
+(import "map.kn")
+(import "pager.kn")
 
 ; ---- Public Types ----------------------------------------------------------
 

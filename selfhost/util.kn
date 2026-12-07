@@ -1,5 +1,5 @@
 ; String pool, byte buffer, formatting, C identifier/escaping, error & file utilities.
-(import "types.qtt")
+(import "types.kn")
 
 (fn buf_push_str (params (inout b (DynBuf U8)) (w s Str)) (ret Unit)
   (body
@@ -254,7 +254,7 @@
     (let (w k41) (buf_eq_str (read b) "size_t")) (if k41 (then (return true)) (else))
     (let (w k42) (buf_eq_str (read b) "FILE")) (if k42 (then (return true)) (else))
     (let (w k43) (buf_eq_str (read b) "NULL")) (if k43 (then (return true)) (else))
-    (let (w k44) (buf_eq_str (read b) "QttStr")) (if k44 (then (return true)) (else))
+    (let (w k44) (buf_eq_str (read b) "KnStr")) (if k44 (then (return true)) (else))
     (return false)))
 
 (fn c_ident_span (params (inout c Comp) (w sid U32)) (ret U32)
@@ -465,7 +465,7 @@
     (return false)))
 
 ; Stable error codes. The table below is the single source of truth; it is
-; also printed by `qttc explain` and summarized in AGENTS.md.
+; also printed by `kernc explain` and summarized in AGENTS.md.
 ;  1 E0001 syntax            2 E0002 malformed form     3 E0101 import
 ;  4 E0201 unknown name      5 E0202 duplicate name     6 E0301 argument count
 ;  7 E0401 type mismatch     8 E0402 cannot infer       9 E0501 proof
@@ -594,9 +594,9 @@
     (let (w k01) (eq32 k 1)) (if k01 (then (return "close every '(' and string; escapes are \\n \\t \\r \\0 \\\\ \\\" \\'")) (else))
     (let (w k02) (eq32 k 2)) (if k02 (then (return "rewrite the form exactly as shown in the message")) (else))
     (let (w k03) (eq32 k 3)) (if k03 (then (return "import paths are relative to the importing file, then to the current directory")) (else))
-    (let (w k04) (eq32 k 4)) (if k04 (then (return "check the spelling; `qttc sig <file>` lists every fn with its parameter modes")) (else))
+    (let (w k04) (eq32 k 4)) (if k04 (then (return "check the spelling; `kernc sig <file>` lists every fn with its parameter modes")) (else))
     (let (w k05) (eq32 k 5)) (if k05 (then (return "names are global across imported files; rename one definition")) (else))
-    (let (w k06) (eq32 k 6)) (if k06 (then (return "`qttc sig <file> <name>` prints the expected parameters")) (else))
+    (let (w k06) (eq32 k 6)) (if k06 (then (return "`kernc sig <file> <name>` prints the expected parameters")) (else))
     (let (w k07) (eq32 k 7)) (if k07 (then (return "convert explicitly (u8_to_u32, u32_to_u8, nat_to_u32, fin_to_u32) or pass a value of the expected type")) (else))
     (let (w k08) (eq32 k 8)) (if k08 (then (return "annotate the expression with (the T e)")) (else))
     (let (w k09) (eq32 k 9)) (if k09 (then (return "get an index proof with (if_lt (h i n) (then ...) (else ...)) or index with a (Fin n)")) (else))

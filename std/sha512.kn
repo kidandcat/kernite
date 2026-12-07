@@ -1,8 +1,8 @@
-; std/sha512.qtt - Emulated U64 arithmetic, FIPS 180-4 SHA-512 / SHA-384 & HMAC.
+; std/sha512.kn - Emulated U64 arithmetic, FIPS 180-4 SHA-512 / SHA-384 & HMAC.
 ; Zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, strict C99 without UB.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 ; ---- Emulated 64-bit unsigned arithmetic ----------------------------------
 

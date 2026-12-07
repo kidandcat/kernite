@@ -1,5 +1,5 @@
 ; A tour of the everyday fn-level language, used by AGENTS.md.
-; `qttc build examples/agent_tour.qtt` -> exit code 42 when run.
+; `kernc build examples/agent_tour.kn` -> exit code 42 when run.
 
 ; Value struct (copied freely) and a sum type.
 (struct Point (x U32) (y U32))

@@ -1,4 +1,4 @@
-; Data structures and linear arena state for the self-hosted qttc compiler.
+; Data structures and linear arena state for the self-hosted kernc compiler.
 
 ; ---- Basic string span into Comp.pool -------------------------------------
 (struct Span (off U32) (len U32))

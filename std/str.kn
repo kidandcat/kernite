@@ -1,7 +1,7 @@
-; std/str.qtt - Byte/string predicates, comparison, slicing, search, integer parsing,
+; std/str.kn - Byte/string predicates, comparison, slicing, search, integer parsing,
 ; formatting and FNV-1a hashing on Str, (DynBuf U8) and StrSpan.
 
-(import "result.qtt")
+(import "result.kn")
 
 (struct StrSpan
   (off U32)

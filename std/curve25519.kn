@@ -1,9 +1,9 @@
-; std/curve25519.qtt - RFC 7748 X25519 & RFC 8032 Ed25519 in pure qtt-lang.
+; std/curve25519.kn - RFC 7748 X25519 & RFC 8032 Ed25519 in pure Kernite.
 ; Zero extern, zero <stdio.h>, zero POSIX, zero GC/RC, constant-time scalar/field ops.
 
-(import "result.qtt")
-(import "str.qtt")
-(import "sha512.qtt")
+(import "result.kn")
+(import "str.kn")
+(import "sha512.kn")
 
 ; ---- Low-level hex & 32-limb radix-2^8 field F_(2^255-19) --------------------
 

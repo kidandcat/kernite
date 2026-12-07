@@ -1,6 +1,6 @@
-; Native unit tests for std/str.qtt and std/result.qtt.
-; Run: qttc test tests/unit/std_str_test.qtt -o t.c && cc -std=c99 t.c -o t && ./t
-(import "../../std/str.qtt")
+; Native unit tests for std/str.kn and std/result.kn.
+; Run: kernc test tests/unit/std_str_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/str.kn")
 
 (fn test_parse_u32 (params) (ret Bool)
   (body
@@ -32,7 +32,7 @@
 
 (fn test_prefix_suffix (params) (ret Bool)
   (body
-    (return (andb (str_starts_with "qttc fmt" "qttc") (str_ends_with "std/str.qtt" ".qtt")))))
+    (return (andb (str_starts_with "kernc fmt" "kernc") (str_ends_with "std/str.kn" ".kn")))))
 
 (fn test_cmp (params) (ret Bool)
   (body

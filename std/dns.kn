@@ -1,10 +1,10 @@
-; std/dns.qtt - RFC 1035 DNS wire codec (with pointer compression) and UDP resolver.
-; Pure qtt-lang: zero extern, linear DnsMessage handles, loop-safe name decoding.
+; std/dns.kn - RFC 1035 DNS wire codec (with pointer compression) and UDP resolver.
+; Pure Kernite: zero extern, linear DnsMessage handles, loop-safe name decoding.
 
-(import "result.qtt")
-(import "str.qtt")
-(import "crypto.qtt")
-(import "net.qtt")
+(import "result.kn")
+(import "str.kn")
+(import "crypto.kn")
+(import "net.kn")
 
 (struct DnsHeader
   (id U32)

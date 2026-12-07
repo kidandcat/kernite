@@ -1,4 +1,4 @@
-; std/result.qtt - Standard error codes, ordering, signed magnitude integers, Option and Result types.
+; std/result.kn - Standard error codes, ordering, signed magnitude integers, Option and Result types.
 ; Zero heap allocation, zero stdio, pure value semantics.
 
 (enum ErrCode

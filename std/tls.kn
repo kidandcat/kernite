@@ -1,14 +1,14 @@
-; std/tls.qtt - RFC 8446 TLS 1.3 Key Schedule, Record Layer & Client/Server Handshake.
-; Pure qtt-lang: uses std/crypto (SHA-256/HKDF/HMAC/ChaCha20-Poly1305/CSPRNG),
+; std/tls.kn - RFC 8446 TLS 1.3 Key Schedule, Record Layer & Client/Server Handshake.
+; Pure Kernite: uses std/crypto (SHA-256/HKDF/HMAC/ChaCha20-Poly1305/CSPRNG),
 ; std/aes (AES-128-GCM), std/curve25519 (X25519 + Ed25519), and std/net (TCP Socket).
 ; Zero extern to third-party libraries, zero GC/RC, linear connection handles.
 
-(import "result.qtt")
-(import "str.qtt")
-(import "crypto.qtt")
-(import "aes.qtt")
-(import "curve25519.qtt")
-(import "net.qtt")
+(import "result.kn")
+(import "str.kn")
+(import "crypto.kn")
+(import "aes.kn")
+(import "curve25519.kn")
+(import "net.kn")
 
 ; ---- Constants & Linear Connection Types -----------------------------------
 
@@ -1387,7 +1387,7 @@
 
     ; 2. Certificate
     (let (1 cert_der) (dbuf_new U8 384))
-    (let (w r_cert_der) (tls13_build_ed25519_cert_der (read server_ed_seed32) "qtt.local" (inout cert_der)))
+    (let (w r_cert_der) (tls13_build_ed25519_cert_der (read server_ed_seed32) "kernite.local" (inout cert_der)))
     (let (w cdl) (dbuf_len cert_der))
     (let (w list_len) (add32 5 cdl))
     (let (1 cert_body) (dbuf_new U8 400))

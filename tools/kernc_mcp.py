@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""MCP server for qttc (Model Context Protocol, stdio transport).
+"""MCP server for kernc (Model Context Protocol, stdio transport).
 
-Exposes the compiler to AI agents as tools: qttc_check, qttc_sig, qttc_doc,
-qttc_explain, qttc_fmt, qttc_build and qttc_test. Standard library only; it
-runs the qttc binary and returns its output.
+Exposes the compiler to AI agents as tools: kernc_check, kernc_sig, kernc_doc,
+kernc_explain, kernc_fmt, kernc_build and kernc_test. Standard library only; it
+runs the kernc binary and returns its output.
 
 Configuration (environment):
-  QTTC  path to the compiler (default: build/stage2 next to this repository)
-  CC    C compiler used by qttc_test (default: cc)
+  KERNC  path to the compiler (default: build/stage2 next to this repository;
+         QTTC is still accepted as a deprecated alias)
+  CC     C compiler used by kernc_test (default: cc)
 
 Register it with an MCP client, for example:
-  {"command": "python3", "args": ["/path/to/qtt-lang/tools/qttc_mcp.py"]}
+  {"command": "python3", "args": ["/path/to/kernite/tools/kernc_mcp.py"]}
 
-Every tool that takes a program accepts either `path` (a .qtt file) or
+Every tool that takes a program accepts either `path` (a .kn file) or
 `source` (the text of one). A `source` is written to a temporary file in
 `base_dir` (default: the server's working directory) so that relative
 imports resolve, and removed afterwards.
@@ -25,56 +26,56 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-QTTC = os.environ.get("QTTC", os.path.join(ROOT, "build", "stage2"))
+KERNC = os.environ.get("KERNC") or os.environ.get("QTTC") or os.path.join(ROOT, "build", "stage2")
 CC = os.environ.get("CC", "cc")
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 TIMEOUT = 60
 
 PROGRAM = {
-    "path": {"type": "string", "description": "Path of a .qtt file."},
-    "source": {"type": "string", "description": "Text of a .qtt program (used when path is not given)."},
+    "path": {"type": "string", "description": "Path of a .kn file."},
+    "source": {"type": "string", "description": "Text of a .kn program (used when path is not given)."},
     "base_dir": {"type": "string", "description": "Directory that relative imports of `source` resolve against."},
 }
 PREFIX = {"prefix": {"type": "string", "description": "Only declarations whose name starts with this prefix."}}
 
 TOOLS = [
     {
-        "name": "qttc_check",
-        "description": "Type, linearity and borrow check a qtt-lang program. Returns JSON: "
+        "name": "kernc_check",
+        "description": "Type, linearity and borrow check a Kernite program. Returns JSON: "
                        "{ok, error_count, diagnostics: [{code, file, range, message, expected, found, hint}]}.",
         "inputSchema": {"type": "object", "properties": dict(PROGRAM)},
     },
     {
-        "name": "qttc_sig",
+        "name": "kernc_sig",
         "description": "List every fn/def/theorem/struct/enum/extern of a file and its imports with parameter "
                        "modes, bodies omitted. Works on files that do not type-check.",
         "inputSchema": {"type": "object", "properties": dict(PROGRAM, **PREFIX)},
     },
     {
-        "name": "qttc_doc",
-        "description": "Like qttc_sig, plus the ; comment block above each declaration.",
+        "name": "kernc_doc",
+        "description": "Like kernc_sig, plus the ; comment block above each declaration.",
         "inputSchema": {"type": "object", "properties": dict(PROGRAM, **PREFIX)},
     },
     {
-        "name": "qttc_explain",
+        "name": "kernc_explain",
         "description": "Explain an error code (E0001..E0801): title and the usual fix. Use \"all\" to list every code.",
         "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
     },
     {
-        "name": "qttc_fmt",
-        "description": "Return the program in canonical layout (qttc fmt). With write=true and a path, "
+        "name": "kernc_fmt",
+        "description": "Return the program in canonical layout (kernc fmt). With write=true and a path, "
                        "rewrite the file in place instead.",
         "inputSchema": {"type": "object", "properties": dict(PROGRAM, write={"type": "boolean"})},
     },
     {
-        "name": "qttc_build",
+        "name": "kernc_build",
         "description": "Compile a program to C99. Returns the C source, or the diagnostics as JSON on failure.",
         "inputSchema": {"type": "object", "properties": dict(PROGRAM)},
     },
     {
-        "name": "qttc_test",
+        "name": "kernc_test",
         "description": "Run the top-level (fn test_x (params) (ret Bool)) functions of a file (it must not define "
-                       "main): builds the runner with qttc test, compiles it with the C compiler and returns "
+                       "main): builds the runner with kernc test, compiles it with the C compiler and returns "
                        "the per-test ok/FAIL lines and the summary.",
         "inputSchema": {"type": "object", "properties": dict(PROGRAM)},
     },
@@ -89,14 +90,14 @@ def run(args, cwd=None):
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT, cwd=cwd)
     except FileNotFoundError:
-        raise ToolError("cannot run %s (set QTTC to the compiler path; build it with ./bootstrap.sh)" % args[0])
+        raise ToolError("cannot run %s (set KERNC to the compiler path; build it with ./bootstrap.sh)" % args[0])
     except subprocess.TimeoutExpired:
         raise ToolError("%s timed out after %d s" % (os.path.basename(args[0]), TIMEOUT))
     return p.returncode, p.stdout, p.stderr
 
 
 class Program:
-    """A .qtt file given by path, or a temporary file holding `source`."""
+    """A .kn file given by path, or a temporary file holding `source`."""
 
     def __init__(self, args):
         self.temp = None
@@ -106,7 +107,7 @@ class Program:
                 raise ToolError("no such file: %s" % self.path)
         elif "source" in args:
             base = args.get("base_dir") or os.getcwd()
-            fd, self.temp = tempfile.mkstemp(prefix=".qttc_mcp_", suffix=".qtt", dir=base)
+            fd, self.temp = tempfile.mkstemp(prefix=".kernc_mcp_", suffix=".kn", dir=base)
             with os.fdopen(fd, "w") as f:
                 f.write(args["source"])
             self.path = self.temp
@@ -128,13 +129,13 @@ def output(rc, out, err):
 
 def tool_check(args):
     with Program(args) as prog:
-        rc, out, err = run([QTTC, "check", "--json", prog.path])
+        rc, out, err = run([KERNC, "check", "--json", prog.path])
     return (out or err).strip(), rc != 0
 
 
 def tool_list(cmd, args):
     with Program(args) as prog:
-        argv = [QTTC, cmd, prog.path]
+        argv = [KERNC, cmd, prog.path]
         if args.get("prefix"):
             argv.append(args["prefix"])
         rc, out, err = run(argv)
@@ -142,7 +143,7 @@ def tool_list(cmd, args):
 
 
 def tool_explain(args):
-    rc, out, err = run([QTTC, "explain", str(args.get("code", ""))])
+    rc, out, err = run([KERNC, "explain", str(args.get("code", ""))])
     return output(rc, out, err), rc != 0
 
 
@@ -150,24 +151,24 @@ def tool_fmt(args):
     if args.get("write"):
         if not args.get("path"):
             raise ToolError("write=true needs a path")
-        rc, out, err = run([QTTC, "fmt", "-w", args["path"]])
+        rc, out, err = run([KERNC, "fmt", "-w", args["path"]])
         return (output(rc, out, err) if rc else "formatted %s" % args["path"]), rc != 0
     with Program(args) as prog:
-        rc, out, err = run([QTTC, "fmt", prog.path])
+        rc, out, err = run([KERNC, "fmt", prog.path])
     return (out if rc == 0 else output(rc, out, err)), rc != 0
 
 
 def tool_build(args):
     with Program(args) as prog:
-        rc, out, err = run([QTTC, "build", "--json", prog.path])
+        rc, out, err = run([KERNC, "build", "--json", prog.path])
     return (out if rc == 0 else output(rc, out, err)), rc != 0
 
 
 def tool_test(args):
-    with Program(args) as prog, tempfile.TemporaryDirectory(prefix="qttc_mcp_") as tmp:
+    with Program(args) as prog, tempfile.TemporaryDirectory(prefix="kernc_mcp_") as tmp:
         c_file = os.path.join(tmp, "runner.c")
         exe = os.path.join(tmp, "runner")
-        rc, out, err = run([QTTC, "test", prog.path, "-o", c_file])
+        rc, out, err = run([KERNC, "test", prog.path, "-o", c_file])
         if rc != 0:
             return output(rc, out, err), True
         rc, out, err = run([CC, "-std=c99", "-O1", c_file, "-o", exe])
@@ -181,13 +182,13 @@ def tool_test(args):
 
 
 HANDLERS = {
-    "qttc_check": tool_check,
-    "qttc_sig": lambda a: tool_list("sig", a),
-    "qttc_doc": lambda a: tool_list("doc", a),
-    "qttc_explain": tool_explain,
-    "qttc_fmt": tool_fmt,
-    "qttc_build": tool_build,
-    "qttc_test": tool_test,
+    "kernc_check": tool_check,
+    "kernc_sig": lambda a: tool_list("sig", a),
+    "kernc_doc": lambda a: tool_list("doc", a),
+    "kernc_explain": tool_explain,
+    "kernc_fmt": tool_fmt,
+    "kernc_build": tool_build,
+    "kernc_test": tool_test,
 }
 
 
@@ -200,9 +201,9 @@ def handle(msg):
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "qttc", "version": "0.1.0"},
-            "instructions": "qtt-lang compiler tools. Read AGENTS.md in the repository for the language rules; "
-                            "use qttc_check after every edit and qttc_explain for error codes.",
+            "serverInfo": {"name": "kernc", "version": "0.1.0"},
+            "instructions": "Kernite compiler tools. Read AGENTS.md in the repository for the language rules; "
+                            "use kernc_check after every edit and kernc_explain for error codes.",
         }
     if method == "ping":
         return {}

@@ -1,8 +1,8 @@
-; std/crypto.qtt - Pure qtt-lang cryptographic primitives (SHA-256 FIPS 180-4 & HMAC-SHA-256 RFC 2104).
+; std/crypto.kn - Pure Kernite cryptographic primitives (SHA-256 FIPS 180-4 & HMAC-SHA-256 RFC 2104).
 ; Zero extern, zero GC/RC, constant-time digest comparison, strict C99 without UB.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 (struct Sha256Digest
   (h0 U32)

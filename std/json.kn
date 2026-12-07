@@ -1,8 +1,8 @@
-; std/json.qtt - RFC 8259 JSON parser, arena-based DOM builder/accessor and serializer.
-; Pure qtt-lang, zero GC/RC, linear JsonDoc arena with deterministic cleanup.
+; std/json.kn - RFC 8259 JSON parser, arena-based DOM builder/accessor and serializer.
+; Pure Kernite, zero GC/RC, linear JsonDoc arena with deterministic cleanup.
 
-(import "result.qtt")
-(import "str.qtt")
+(import "result.kn")
+(import "str.kn")
 
 (enum JsonKind
   (JkNull)

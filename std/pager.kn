@@ -1,9 +1,9 @@
-; std/pager.qtt - Fixed-page (4096B) linear store with IEEE 802.3 CRC32 Write-Ahead Log (WAL),
-; transactional begin/commit/rollback, crash recovery, and checkpointing in pure qtt-lang.
+; std/pager.kn - Fixed-page (4096B) linear store with IEEE 802.3 CRC32 Write-Ahead Log (WAL),
+; transactional begin/commit/rollback, crash recovery, and checkpointing in pure Kernite.
 
-(import "result.qtt")
-(import "str.qtt")
-(import "map.qtt")
+(import "result.kn")
+(import "str.kn")
+(import "map.kn")
 
 (fn pager_page_size (params) (ret U32)
   (body (return 4096)))
@@ -95,7 +95,7 @@
 (fn pager_build_page0 (params (w page_count U32) (w m0 U32) (w m1 U32) (w m2 U32) (w cseq U32) (inout out (DynBuf U8))) (ret Unit)
   (body
     (dbuf_clear out)
-    (buf_push_str (inout out) "QTTDB001")
+    (buf_push_str (inout out) "KERNDB01")
     (pager_push_le32 (inout out) 1)
     (pager_push_le32 (inout out) 4096)
     (pager_push_le32 (inout out) page_count)
@@ -114,7 +114,7 @@
     (let (w badlen) (lt32 n 40))
     (if badlen (then (return false)) (else))
     (let (w sp) (StrSpan 0 8))
-    (let (w mg_ok) (span_eq_str (read p0) sp "QTTDB001"))
+    (let (w mg_ok) (span_eq_str (read p0) sp "KERNDB01"))
     (let (w mg_bad) (notb mg_ok))
     (if mg_bad (then (return false)) (else))
     (let (w ver) (pager_read_le32 (read p0) 8))
@@ -134,7 +134,7 @@
 (fn pager_build_wal_header (params (w chk_seq U32) (w salt U32) (inout out (DynBuf U8))) (ret Unit)
   (body
     (dbuf_clear out)
-    (buf_push_str (inout out) "QTTWAL01")
+    (buf_push_str (inout out) "KERNWAL1")
     (pager_push_le32 (inout out) 1)
     (pager_push_le32 (inout out) 4096)
     (pager_push_le32 (inout out) chk_seq)
@@ -149,7 +149,7 @@
     (let (w badlen) (lt32 n 32))
     (if badlen (then (return false)) (else))
     (let (w sp) (StrSpan 0 8))
-    (let (w mg_ok) (span_eq_str (read wh) sp "QTTWAL01"))
+    (let (w mg_ok) (span_eq_str (read wh) sp "KERNWAL1"))
     (let (w mg_bad) (notb mg_ok))
     (if mg_bad (then (return false)) (else))
     (let (w ver) (pager_read_le32 (read wh) 8))

@@ -1,5 +1,5 @@
-; Canonical source formatter behind `qttc fmt`.
-(import "sexp.qtt")
+; Canonical source formatter behind `kernc fmt`.
+(import "sexp.kn")
 
 ; Layout rules. Line breaks are the author's choice and are kept; everything
 ; else is canonical:

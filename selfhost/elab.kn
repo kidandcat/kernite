@@ -1,4 +1,4 @@
-(import "core.qtt")
+(import "core.kn")
 
 (struct RefineRes (ctx Ctx) (goal U32))
 
@@ -286,7 +286,7 @@
     (dbuf_push (field c dbuf_helpers) key_sp)
     (return true)))
 
-; Allocation failure and size overflow trap through QTT_TRAP() (default: abort()).
+; Allocation failure and size overflow trap through KN_TRAP() (default: abort()).
 (fn record_dbuf_new (params (inout c Comp) (w elem_ct_sp U32)) (ret U32)
   (body
     (let (w name_sp) (record_dbuf (inout c) elem_ct_sp))
@@ -304,9 +304,9 @@
         (span_push_to (read c) (inout tmp) elem_ct_sp)
         (buf_push_str (inout tmp) ");\n        if (bytes / sizeof(")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) ") != (size_t)cap) QTT_TRAP();\n        b.data = (")
+        (buf_push_str (inout tmp) ") != (size_t)cap) KN_TRAP();\n        b.data = (")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) "*)malloc(bytes);\n        if (!b.data) QTT_TRAP();\n    }\n    return b;\n}\n\n")
+        (buf_push_str (inout tmp) "*)malloc(bytes);\n        if (!b.data) KN_TRAP();\n    }\n    return b;\n}\n\n")
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp))
       (else))
@@ -327,13 +327,13 @@
         (span_push_to (read c) (inout tmp) elem_ct_sp)
         (buf_push_str (inout tmp) " v) {\n    if (b->len == b->cap) {\n        uint32_t nc;\n        size_t bytes;\n        ")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) "* nd;\n        if (b->cap > 2147483647u) QTT_TRAP();\n        nc = b->cap ? b->cap * 2u : 8u;\n        bytes = (size_t)nc * sizeof(")
+        (buf_push_str (inout tmp) "* nd;\n        if (b->cap > 2147483647u) KN_TRAP();\n        nc = b->cap ? b->cap * 2u : 8u;\n        bytes = (size_t)nc * sizeof(")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
         (buf_push_str (inout tmp) ");\n        if (bytes / sizeof(")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) ") != (size_t)nc) QTT_TRAP();\n        nd = (")
+        (buf_push_str (inout tmp) ") != (size_t)nc) KN_TRAP();\n        nd = (")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) "*)realloc(b->data, bytes);\n        if (!nd) QTT_TRAP();\n        b->data = nd;\n        b->cap = nc;\n    }\n    b->data[b->len++] = v;\n}\n\n")
+        (buf_push_str (inout tmp) "*)realloc(b->data, bytes);\n        if (!nd) KN_TRAP();\n        b->data = nd;\n        b->cap = nc;\n    }\n    b->data[b->len++] = v;\n}\n\n")
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp))
       (else))
@@ -351,7 +351,7 @@
 
 ; Bounds-checked accessors. kind: 0 = get, 1 = set, 2 = pop, 3 = trunc.
 ; An out-of-range index, a pop on an empty buffer, or a trunc past the length
-; traps through QTT_TRAP() instead of touching memory outside the buffer.
+; traps through KN_TRAP() instead of touching memory outside the buffer.
 (fn record_dbuf_checked (params (inout c Comp) (w elem_ct_sp U32) (w kind U32)) (ret U32)
   (body
     (let (w name_sp) (record_dbuf (inout c) elem_ct_sp))
@@ -372,7 +372,7 @@
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "_get(const ")
         (span_push_to (read c) (inout tmp) name_sp)
-        (buf_push_str (inout tmp) "* b, uint32_t i) {\n    if (i >= b->len) QTT_TRAP();\n    return b->data[i];\n}\n\n"))
+        (buf_push_str (inout tmp) "* b, uint32_t i) {\n    if (i >= b->len) KN_TRAP();\n    return b->data[i];\n}\n\n"))
       (else))
     (if k_set
       (then
@@ -382,7 +382,7 @@
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "* b, uint32_t i, ")
         (span_push_to (read c) (inout tmp) elem_ct_sp)
-        (buf_push_str (inout tmp) " v) {\n    if (i >= b->len) QTT_TRAP();\n    b->data[i] = v;\n}\n\n"))
+        (buf_push_str (inout tmp) " v) {\n    if (i >= b->len) KN_TRAP();\n    b->data[i] = v;\n}\n\n"))
       (else))
     (if k_pop
       (then
@@ -391,7 +391,7 @@
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "_pop(")
         (span_push_to (read c) (inout tmp) name_sp)
-        (buf_push_str (inout tmp) "* b) {\n    if (b->len == 0u) QTT_TRAP();\n    b->len--;\n    return b->data[b->len];\n}\n\n"))
+        (buf_push_str (inout tmp) "* b) {\n    if (b->len == 0u) KN_TRAP();\n    b->len--;\n    return b->data[b->len];\n}\n\n"))
       (else))
     (if k_trunc
       (then
@@ -399,7 +399,7 @@
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "_trunc(")
         (span_push_to (read c) (inout tmp) name_sp)
-        (buf_push_str (inout tmp) "* b, uint32_t n) {\n    if (n > b->len) QTT_TRAP();\n    b->len = n;\n}\n\n"))
+        (buf_push_str (inout tmp) "* b, uint32_t n) {\n    if (n > b->len) KN_TRAP();\n    b->len = n;\n}\n\n"))
       (else))
     (buf_push_buf (inout (field c helpers_c)) (read tmp))
     (dbuf_free tmp)
