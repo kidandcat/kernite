@@ -47,10 +47,6 @@
   (cells (DynBuf DbCellMeta))
   (text_pool (DynBuf U8)))
 
-(enum ResDbResult linear
-  (OkDbResult DbResult)
-  (ErrDbResult ErrCode))
-
 (struct Db linear
   (pager Pager)
   (in_explicit_tx Bool)
@@ -60,10 +56,6 @@
   (next_table_id U32)
   (catalog_root U32)
   (kv_root U32))
-
-(enum ResDb linear
-  (OkDb Db)
-  (ErrDb ErrCode))
 
 ; ---- Internal Scan, Lexer & Expr Types -------------------------------------
 
@@ -75,10 +67,6 @@
   (locs (DynBuf DbRowLoc))
   (cells (DynBuf DbCellMeta))
   (tpool (DynBuf U8)))
-
-(enum ResDbScan linear
-  (OkDbScan DbScan)
-  (ErrDbScan ErrCode))
 
 (enum SqlTokKind
   (TokIdent)
@@ -258,11 +246,11 @@
     (dbuf_free cs)
     (dbuf_free tp)))
 
-(fn res_db_result_free (params (1 r ResDbResult)) (ret Unit)
+(fn res_db_result_free (params (1 r (Res DbResult))) (ret Unit)
   (body
     (match r
-      ((OkDbResult dr) (db_result_free dr))
-      ((ErrDbResult _)))))
+      ((Ok dr) (db_result_free dr))
+      ((Err _)))))
 
 (fn db_result_rows_affected (params (read r DbResult)) (ret U32)
   (body (let (w v) (get r rows_affected)) (return v)))
@@ -284,25 +272,24 @@
     (buf_push_span (inout out) (read (field r col_pool)) sp)
     (return true)))
 
-(fn db_result_cell_idx (params (read r DbResult) (w row U32) (w col U32)) (ret OptU32)
+(fn db_result_cell_idx (params (read r DbResult) (w row U32) (w col U32)) (ret (Opt U32))
   (body
     (let (w nr) (get r row_count))
     (let (w nc) (get r col_count))
     (let (w rb) (ge32 row nr))
     (let (w cb) (ge32 col nc))
     (let (w oob) (orb rb cb))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w base) (mul32 row nc))
     (let (w idx) (add32 base col))
-    (let (w res) (SomeU32 idx))
-    (return res)))
+    (return (Some idx))))
 
 (fn db_result_cell_type (params (read r DbResult) (w row U32) (w col U32)) (ret DbColType)
   (body
     (let (w oi) (db_result_cell_idx (read r) row col))
     (match oi
-      (NoneU32 (return DbNull))
-      ((SomeU32 idx)
+      (None (return DbNull))
+      ((Some idx)
         (let (w c) (dbuf_get (field r cells) idx))
         (let (w t) (get c col_type))
         (return t)))))
@@ -313,59 +300,56 @@
     (let (w b) (db_col_type_eq t DbNull))
     (return b)))
 
-(fn db_result_cell_sint (params (read r DbResult) (w row U32) (w col U32)) (ret OptSInt)
+(fn db_result_cell_sint (params (read r DbResult) (w row U32) (w col U32)) (ret (Opt SInt))
   (body
     (let (w oi) (db_result_cell_idx (read r) row col))
     (match oi
-      (NoneU32 (return NoneSInt))
-      ((SomeU32 idx)
+      (None (return None))
+      ((Some idx)
         (let (w c) (dbuf_get (field r cells) idx))
         (let (w t) (get c col_type))
         (let (w is_i) (db_col_type_eq t DbInt))
         (let (w ni) (notb is_i))
-        (if ni (then (return NoneSInt)) (else))
+        (if ni (then (return None)) (else))
         (let (w ng) (get c neg))
         (let (w uv) (get c uval))
         (let (w s0) (sint_pos uv))
         (var s SInt s0)
         (if ng (then (let (w ns) (sint_neg uv)) (assign s ns)) (else))
-        (let (w res) (SomeSInt s))
-        (return res)))))
+        (return (Some s))))))
 
-(fn db_result_cell_u32 (params (read r DbResult) (w row U32) (w col U32)) (ret OptU32)
+(fn db_result_cell_u32 (params (read r DbResult) (w row U32) (w col U32)) (ret (Opt U32))
   (body
     (let (w os) (db_result_cell_sint (read r) row col))
     (match os
-      (NoneSInt (return NoneU32))
-      ((SomeSInt s)
+      (None (return None))
+      ((Some s)
         (let (w ng) (sint_is_neg s))
-        (if ng (then (return NoneU32)) (else))
+        (if ng (then (return None)) (else))
         (let (w m) (sint_mag s))
-        (let (w res) (SomeU32 m))
-        (return res)))))
+        (return (Some m))))))
 
-(fn db_result_cell_bool (params (read r DbResult) (w row U32) (w col U32)) (ret OptBool)
+(fn db_result_cell_bool (params (read r DbResult) (w row U32) (w col U32)) (ret (Opt Bool))
   (body
     (let (w oi) (db_result_cell_idx (read r) row col))
     (match oi
-      (NoneU32 (return NoneBool))
-      ((SomeU32 idx)
+      (None (return None))
+      ((Some idx)
         (let (w c) (dbuf_get (field r cells) idx))
         (let (w t) (get c col_type))
         (let (w is_b) (db_col_type_eq t DbBool))
         (let (w nb) (notb is_b))
-        (if nb (then (return NoneBool)) (else))
+        (if nb (then (return None)) (else))
         (let (w uv) (get c uval))
         (let (w bv) (ne32 uv 0))
-        (let (w res) (SomeBool bv))
-        (return res)))))
+        (return (Some bv))))))
 
 (fn db_result_cell_text_push (params (read r DbResult) (w row U32) (w col U32) (inout out (DynBuf U8))) (ret Bool)
   (body
     (let (w oi) (db_result_cell_idx (read r) row col))
     (match oi
-      (NoneU32 (return false))
-      ((SomeU32 idx)
+      (None (return false))
+      ((Some idx)
         (let (w c) (dbuf_get (field r cells) idx))
         (let (w t) (get c col_type))
         (let (w is_t) (db_col_type_eq t DbText))
@@ -454,8 +438,8 @@
         (var np U32 0)
         (var ap_err ErrCode ErrNone)
         (match apr
-          ((ErrU32 e) (assign ap_err e))
-          ((OkU32 p) (assign np p)))
+          ((Err e) (assign ap_err e))
+          ((Ok p) (assign np p)))
         (let (w aok) (err_code_eq ap_err ErrNone))
         (let (w abad) (notb aok))
         (if abad (then (dbuf_free pbuf) (let (w r) (ErrUnit ap_err)) (return r)) (else))
@@ -489,8 +473,8 @@
     (var np2 U32 0)
     (var ap_err2 ErrCode ErrNone)
     (match apr2
-      ((ErrU32 e) (assign ap_err2 e))
-      ((OkU32 p) (assign np2 p)))
+      ((Err e) (assign ap_err2 e))
+      ((Ok p) (assign np2 p)))
     (let (w aok2) (err_code_eq ap_err2 ErrNone))
     (let (w abad2) (notb aok2))
     (if abad2 (then (dbuf_free pbuf) (let (w r) (ErrUnit ap_err2)) (return r)) (else))
@@ -679,8 +663,8 @@
         (let (w apr) (pager_alloc_page (inout (field db pager))))
         (var ap_err ErrCode ErrNone)
         (match apr
-          ((ErrU32 e) (assign ap_err e))
-          ((OkU32 p) (assign cr p)))
+          ((Err e) (assign ap_err e))
+          ((Ok p) (assign cr p)))
         (let (w aok) (err_code_eq ap_err ErrNone))
         (let (w abad) (notb aok))
         (if abad (then (let (w r) (ErrUnit ap_err)) (return r)) (else))
@@ -716,8 +700,8 @@
             (then
               (let (w apr2) (pager_alloc_page (inout (field db pager))))
               (match apr2
-                ((ErrU32 e) (assign err e))
-                ((OkU32 p) (assign next_pid p))))
+                ((Err e) (assign err e))
+                ((Ok p) (assign next_pid p))))
             (else
               (let (w rnx) (pager_read_page (inout (field db pager)) next_pid (inout old_pg)))
               (let (w rnx_ok) (res_unit_is_ok rnx))
@@ -762,12 +746,12 @@
 
 ; ---- Db Lifecycle & Transactions -------------------------------------------
 
-(fn db_open_buf (params (read path (DynBuf U8))) (ret ResDb)
+(fn db_open_buf (params (read path (DynBuf U8))) (ret (Res Db))
   (body
     (let (1 pr) (pager_open_buf (read path)))
     (match pr
-      ((ErrPager e) (let (1 r) (ErrDb e)) (return r))
-      ((OkPager p)
+      ((Err e) (return (Err e)))
+      ((Ok p)
         (let (1 tables) (dbuf_new DbTableMeta 8))
         (let (1 cols) (dbuf_new DbColDef 16))
         (let (1 npool) (dbuf_new U8 128))
@@ -775,14 +759,13 @@
         (let (w rr) (db_reload_catalog (inout db)))
         (let (w rok) (res_unit_is_ok rr))
         (if rok
-          (then (let (1 r) (OkDb db)) (return r))
+          (then (return (Ok db)))
           (else
             (let (w e) (res_unit_err rr))
             (db_close db)
-            (let (1 r) (ErrDb e))
-            (return r)))))))
+            (return (Err e))))))))
 
-(fn db_open_str (params (w path Str)) (ret ResDb)
+(fn db_open_str (params (w path Str)) (ret (Res Db))
   (body
     (let (1 b) (buf_from_str path))
     (let (1 r) (db_open_buf (read b)))
@@ -797,11 +780,11 @@
     (dbuf_free npool)
     (pager_close p)))
 
-(fn res_db_free (params (1 r ResDb)) (ret Unit)
+(fn res_db_free (params (1 r (Res Db))) (ret Unit)
   (body
     (match r
-      ((OkDb db) (db_close db))
-      ((ErrDb _)))))
+      ((Ok db) (db_close db))
+      ((Err _)))))
 
 (fn db_begin (params (inout db Db)) (ret ResUnit)
   (body
@@ -840,15 +823,15 @@
     (let (w r) (pager_checkpoint (inout (field db pager))))
     (return r)))
 
-(fn db_ensure_tx (params (inout db Db)) (ret ResBool)
+(fn db_ensure_tx (params (inout db Db)) (ret (Res Bool))
   (body
     (let (w in_ex) (get db in_explicit_tx))
-    (if in_ex (then (let (w r) (OkBool false)) (return r)) (else))
+    (if in_ex (then (return (Ok false))) (else))
     (let (w br) (pager_begin_tx (inout (field db pager))))
     (let (w bok) (res_unit_is_ok br))
     (if bok
-      (then (let (w r) (OkBool true)) (return r))
-      (else (let (w e) (res_unit_err br)) (let (w r) (ErrBool e)) (return r)))))
+      (then (return (Ok true)))
+      (else (let (w e) (res_unit_err br)) (return (Err e))))))
 
 (fn db_finish_auto_tx (params (inout db Db) (w started Bool) (w ok Bool)) (ret ResUnit)
   (body
@@ -882,8 +865,8 @@
     (var started Bool false)
     (var tx_err ErrCode ErrNone)
     (match txr
-      ((ErrBool e) (assign tx_err e))
-      ((OkBool st) (assign started st)))
+      ((Err e) (assign tx_err e))
+      ((Ok st) (assign started st)))
     (let (w tok) (err_code_eq tx_err ErrNone))
     (let (w tbad) (notb tok))
     (if tbad (then (let (w r) (ErrUnit tx_err)) (return r)) (else))
@@ -997,7 +980,7 @@
     (dbuf_free kb)
     (return r)))
 
-(fn db_kv_get_buf (params (inout db Db) (read key (DynBuf U8)) (inout val_out (DynBuf U8))) (ret ResBool)
+(fn db_kv_get_buf (params (inout db Db) (read key (DynBuf U8)) (inout val_out (DynBuf U8))) (ret (Res Bool))
   (body
     (let (w pid0) (get db kv_root))
     (var pid U32 pid0)
@@ -1049,27 +1032,27 @@
     (dbuf_free pg)
     (let (w eok) (err_code_eq err ErrNone))
     (if eok
-      (then (let (w r) (OkBool found)) (return r))
-      (else (let (w r) (ErrBool err)) (return r)))))
+      (then (return (Ok found)))
+      (else (return (Err err))))))
 
-(fn db_kv_get_str (params (inout db Db) (w key Str) (inout val_out (DynBuf U8))) (ret ResBool)
+(fn db_kv_get_str (params (inout db Db) (w key Str) (inout val_out (DynBuf U8))) (ret (Res Bool))
   (body
     (let (1 kb) (buf_from_str key))
     (let (w r) (db_kv_get_buf (inout db) (read kb) (inout val_out)))
     (dbuf_free kb)
     (return r)))
 
-(fn db_kv_delete_buf (params (inout db Db) (read key (DynBuf U8))) (ret ResBool)
+(fn db_kv_delete_buf (params (inout db Db) (read key (DynBuf U8))) (ret (Res Bool))
   (body
     (let (w txr) (db_ensure_tx (inout db)))
     (var started Bool false)
     (var tx_err ErrCode ErrNone)
     (match txr
-      ((ErrBool e) (assign tx_err e))
-      ((OkBool st) (assign started st)))
+      ((Err e) (assign tx_err e))
+      ((Ok st) (assign started st)))
     (let (w tok) (err_code_eq tx_err ErrNone))
     (let (w tbad) (notb tok))
-    (if tbad (then (let (w r) (ErrBool tx_err)) (return r)) (else))
+    (if tbad (then (return (Err tx_err))) (else))
     (let (w pid0) (get db kv_root))
     (var pid U32 pid0)
     (let (1 pg) (dbuf_new U8 4096))
@@ -1127,21 +1110,20 @@
         (let (w cr) (db_finish_auto_tx (inout db) started true))
         (let (w cok) (res_unit_is_ok cr))
         (if cok
-          (then (let (w r) (OkBool deleted)) (return r))
-          (else (let (w ce) (res_unit_err cr)) (let (w r) (ErrBool ce)) (return r))))
+          (then (return (Ok deleted)))
+          (else (let (w ce) (res_unit_err cr)) (return (Err ce)))))
       (else
         (let (w _) (db_finish_auto_tx (inout db) started false))
-        (let (w r) (ErrBool err))
-        (return r)))))
+        (return (Err err))))))
 
-(fn db_kv_delete_str (params (inout db Db) (w key Str)) (ret ResBool)
+(fn db_kv_delete_str (params (inout db Db) (w key Str)) (ret (Res Bool))
   (body
     (let (1 kb) (buf_from_str key))
     (let (w r) (db_kv_delete_buf (inout db) (read kb)))
     (dbuf_free kb)
     (return r)))
 
-(fn db_kv_count (params (inout db Db)) (ret ResU32)
+(fn db_kv_count (params (inout db Db)) (ret (Res U32))
   (body
     (let (w pid0) (get db kv_root))
     (var pid U32 pid0)
@@ -1176,12 +1158,12 @@
     (dbuf_free pg)
     (let (w eok) (err_code_eq err ErrNone))
     (if eok
-      (then (let (w r) (OkU32 cnt)) (return r))
-      (else (let (w r) (ErrU32 err)) (return r)))))
+      (then (return (Ok cnt)))
+      (else (return (Err err))))))
 
 ; ---- Schema Lookup & Row Encoding / Scanning -------------------------------
 
-(fn db_find_table_ci (params (read db Db) (read src (DynBuf U8)) (w sp StrSpan)) (ret OptU32)
+(fn db_find_table_ci (params (read db Db) (read src (DynBuf U8)) (w sp StrSpan)) (ret (Opt U32))
   (body
     (let (w nt) (dbuf_len (field db tables)))
     (var i U32 0)
@@ -1193,12 +1175,12 @@
       (let (w nlen) (get tm name_len))
       (let (w nsp) (StrSpan noff nlen))
       (let (w eq) (db_span_eq_ci (read (field db name_pool)) nsp (read src) sp))
-      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if eq (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
-(fn db_find_col_ci (params (read db Db) (w tidx U32) (read src (DynBuf U8)) (w sp StrSpan)) (ret OptU32)
+(fn db_find_col_ci (params (read db Db) (w tidx U32) (read src (DynBuf U8)) (w sp StrSpan)) (ret (Opt U32))
   (body
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w cs) (get tm col_start))
@@ -1213,12 +1195,12 @@
       (let (w nlen) (get cd name_len))
       (let (w nsp) (StrSpan noff nlen))
       (let (w eq) (db_span_eq_ci (read (field db name_pool)) nsp (read src) sp))
-      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if eq (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
-(fn db_table_pk_col (params (read db Db) (w tidx U32)) (ret OptU32)
+(fn db_table_pk_col (params (read db Db) (w tidx U32)) (ret (Opt U32))
   (body
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w cs) (get tm col_start))
@@ -1230,10 +1212,10 @@
       (let (w cidx) (add32 cs i))
       (let (w cd) (dbuf_get (field db cols) cidx))
       (let (w pk) (get cd is_pk))
-      (if pk (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if pk (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
 (fn db_encode_row (params (w rowid U32) (w col_count U32) (read cells (DynBuf DbCellMeta)) (w cell_start U32) (read tpool (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -1345,13 +1327,13 @@
     (dbuf_free cells)
     (dbuf_free tpool)))
 
-(fn res_db_scan_free (params (1 r ResDbScan)) (ret Unit)
+(fn res_db_scan_free (params (1 r (Res DbScan))) (ret Unit)
   (body
     (match r
-      ((OkDbScan s) (db_scan_free s))
-      ((ErrDbScan _)))))
+      ((Ok s) (db_scan_free s))
+      ((Err _)))))
 
-(fn db_scan_all_rows (params (inout db Db) (w tidx U32)) (ret ResDbScan)
+(fn db_scan_all_rows (params (inout db Db) (w tidx U32)) (ret (Res DbScan))
   (body
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w pid0) (get tm first_page))
@@ -1409,14 +1391,12 @@
     (if e_ok
       (then
         (let (1 sc) (DbScan locs cells tpool))
-        (let (1 res) (OkDbScan sc))
-        (return res))
+        (return (Ok sc)))
       (else
         (dbuf_free tpool)
         (dbuf_free cells)
         (dbuf_free locs)
-        (let (1 res) (ErrDbScan err))
-        (return res)))))
+        (return (Err err))))))
 
 (fn db_cell_eq_exact (params (w a DbCellMeta) (read tpa (DynBuf U8)) (w b DbCellMeta) (read tpb (DynBuf U8))) (ret Bool)
   (body
@@ -1456,15 +1436,15 @@
         (let (w r) (span_eq (read tpa) spa (read tpb) spb))
         (return r)))))
 
-(fn db_cell_cmp_sql (params (w a DbCellMeta) (read tpa (DynBuf U8)) (w b DbCellMeta) (read tpb (DynBuf U8))) (ret OptSInt)
+(fn db_cell_cmp_sql (params (w a DbCellMeta) (read tpa (DynBuf U8)) (w b DbCellMeta) (read tpb (DynBuf U8))) (ret (Opt SInt))
   (body
     (let (w ta) (get a col_type))
     (let (w tb) (get b col_type))
     (let (w teq) (db_col_type_eq ta tb))
     (let (w nt) (notb teq))
-    (if nt (then (return NoneSInt)) (else))
+    (if nt (then (return None)) (else))
     (match ta
-      (DbNull (return NoneSInt))
+      (DbNull (return None))
       (DbInt
         (let (w ua) (get a uval))
         (let (w ub) (get b uval))
@@ -1478,9 +1458,9 @@
         (if nb (then (let (w x) (sint_neg ub)) (assign sb x)) (else))
         (let (w o) (sint_cmp sa sb))
         (match o
-          (OrdLt (let (w s) (sint_neg 1)) (let (w r) (SomeSInt s)) (return r))
-          (OrdEq (let (w s) (sint_zero)) (let (w r) (SomeSInt s)) (return r))
-          (OrdGt (let (w s) (sint_pos 1)) (let (w r) (SomeSInt s)) (return r))))
+          (OrdLt (let (w s) (sint_neg 1)) (return (Some s)))
+          (OrdEq (let (w s) (sint_zero)) (return (Some s)))
+          (OrdGt (let (w s) (sint_pos 1)) (return (Some s)))))
       (DbBool
         (let (w uva) (get a uval))
         (let (w uvb) (get b uval))
@@ -1489,12 +1469,12 @@
         (if ba
           (then
             (if bb
-              (then (let (w s) (sint_zero)) (let (w r) (SomeSInt s)) (return r))
-              (else (let (w s) (sint_pos 1)) (let (w r) (SomeSInt s)) (return r))))
+              (then (let (w s) (sint_zero)) (return (Some s)))
+              (else (let (w s) (sint_pos 1)) (return (Some s)))))
           (else
             (if bb
-              (then (let (w s) (sint_neg 1)) (let (w r) (SomeSInt s)) (return r))
-              (else (let (w s) (sint_zero)) (let (w r) (SomeSInt s)) (return r))))))
+              (then (let (w s) (sint_neg 1)) (return (Some s)))
+              (else (let (w s) (sint_zero)) (return (Some s)))))))
       (DbText
         (let (w ao) (get a text_off))
         (let (w al) (get a text_len))
@@ -1504,9 +1484,9 @@
         (let (w spb) (StrSpan bo bl))
         (let (w o) (span_cmp (read tpa) spa (read tpb) spb))
         (match o
-          (OrdLt (let (w s) (sint_neg 1)) (let (w r) (SomeSInt s)) (return r))
-          (OrdEq (let (w s) (sint_zero)) (let (w r) (SomeSInt s)) (return r))
-          (OrdGt (let (w s) (sint_pos 1)) (let (w r) (SomeSInt s)) (return r)))))))
+          (OrdLt (let (w s) (sint_neg 1)) (return (Some s)))
+          (OrdEq (let (w s) (sint_zero)) (return (Some s)))
+          (OrdGt (let (w s) (sint_pos 1)) (return (Some s))))))))
 
 (fn db_mark_locs_deleted (params (inout db Db) (read locs (DynBuf DbRowLoc)) (read del_idxs (DynBuf U32))) (ret ResUnit)
   (body
@@ -1923,16 +1903,16 @@
 
 ; ---- WHERE Parser & Evaluator ----------------------------------------------
 
-(fn sql_parse_cmp_op (params (read sql (DynBuf U8)) (w tk SqlTok)) (ret OptU32)
+(fn sql_parse_cmp_op (params (read sql (DynBuf U8)) (w tk SqlTok)) (ret (Opt U32))
   (body
-    (let (w e0) (sql_tok_is_sym (read sql) tk "=")) (if e0 (then (let (w r) (SomeU32 0)) (return r)) (else))
-    (let (w e1) (sql_tok_is_sym (read sql) tk "!=")) (if e1 (then (let (w r) (SomeU32 1)) (return r)) (else))
-    (let (w e2) (sql_tok_is_sym (read sql) tk "<>")) (if e2 (then (let (w r) (SomeU32 1)) (return r)) (else))
-    (let (w e3) (sql_tok_is_sym (read sql) tk "<")) (if e3 (then (let (w r) (SomeU32 2)) (return r)) (else))
-    (let (w e4) (sql_tok_is_sym (read sql) tk "<=")) (if e4 (then (let (w r) (SomeU32 3)) (return r)) (else))
-    (let (w e5) (sql_tok_is_sym (read sql) tk ">")) (if e5 (then (let (w r) (SomeU32 4)) (return r)) (else))
-    (let (w e6) (sql_tok_is_sym (read sql) tk ">=")) (if e6 (then (let (w r) (SomeU32 5)) (return r)) (else))
-    (return NoneU32)))
+    (let (w e0) (sql_tok_is_sym (read sql) tk "=")) (if e0 (then (return (Some 0))) (else))
+    (let (w e1) (sql_tok_is_sym (read sql) tk "!=")) (if e1 (then (return (Some 1))) (else))
+    (let (w e2) (sql_tok_is_sym (read sql) tk "<>")) (if e2 (then (return (Some 1))) (else))
+    (let (w e3) (sql_tok_is_sym (read sql) tk "<")) (if e3 (then (return (Some 2))) (else))
+    (let (w e4) (sql_tok_is_sym (read sql) tk "<=")) (if e4 (then (return (Some 3))) (else))
+    (let (w e5) (sql_tok_is_sym (read sql) tk ">")) (if e5 (then (return (Some 4))) (else))
+    (let (w e6) (sql_tok_is_sym (read sql) tk ">=")) (if e6 (then (return (Some 5))) (else))
+    (return None)))
 
 (fn sql_cmp_op_from_u32 (params (w code U32)) (ret SqlCmpOp)
   (body
@@ -1943,19 +1923,19 @@
     (let (w is4) (eq32 code 4)) (if is4 (then (return CmpGt)) (else))
     (return CmpGe)))
 
-(fn sql_parse_expr_or (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResU32)
+(fn sql_parse_expr_or (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res U32))
   (body
     (let (w d0) (get ctx depth))
     (let (w d_ov) (ge32 d0 64))
-    (if d_ov (then (let (w r) (ErrU32 ErrOverflow)) (return r)) (else))
+    (if d_ov (then (return (Err ErrOverflow))) (else))
     (let (w d1) (add32 d0 1))
     (set! ctx depth d1)
     (let (w lr) (sql_parse_expr_and (read db) tidx (read sql) (inout ctx)))
     (var cur_id U32 0)
     (var err ErrCode ErrNone)
     (match lr
-      ((ErrU32 e) (assign err e))
-      ((OkU32 id) (assign cur_id id)))
+      ((Err e) (assign err e))
+      ((Ok id) (assign cur_id id)))
     (let (w lok) (err_code_eq err ErrNone))
     (if lok
       (then
@@ -1966,8 +1946,8 @@
           (let (w rr) (sql_parse_expr_and (read db) tidx (read sql) (inout ctx)))
           (var rid U32 0)
           (match rr
-            ((ErrU32 e) (assign err e))
-            ((OkU32 id) (assign rid id)))
+            ((Err e) (assign err e))
+            ((Ok id) (assign rid id)))
           (let (w rok) (err_code_eq err ErrNone))
           (let (w rbad) (notb rok))
           (if rbad (then (break)) (else))
@@ -1980,20 +1960,20 @@
     (set! ctx depth d0)
     (let (w ok) (err_code_eq err ErrNone))
     (if ok
-      (then (let (w r) (OkU32 cur_id)) (return r))
-      (else (let (w r) (ErrU32 err)) (return r)))))
+      (then (return (Ok cur_id)))
+      (else (return (Err err))))))
 
-(fn sql_parse_expr_and (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResU32)
+(fn sql_parse_expr_and (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res U32))
   (body
     (let (w lr) (sql_parse_expr_not (read db) tidx (read sql) (inout ctx)))
     (var cur_id U32 0)
     (var err ErrCode ErrNone)
     (match lr
-      ((ErrU32 e) (assign err e))
-      ((OkU32 id) (assign cur_id id)))
+      ((Err e) (assign err e))
+      ((Ok id) (assign cur_id id)))
     (let (w lok) (err_code_eq err ErrNone))
     (let (w lbad) (notb lok))
-    (if lbad (then (let (w r) (ErrU32 err)) (return r)) (else))
+    (if lbad (then (return (Err err))) (else))
     (while true
       (let (w has_and) (sql_expect_kw (read sql) (inout ctx) "AND"))
       (let (w stop) (notb has_and))
@@ -2001,45 +1981,43 @@
       (let (w rr) (sql_parse_expr_not (read db) tidx (read sql) (inout ctx)))
       (var rid U32 0)
       (match rr
-        ((ErrU32 e) (assign err e))
-        ((OkU32 id) (assign rid id)))
+        ((Err e) (assign err e))
+        ((Ok id) (assign rid id)))
       (let (w rok) (err_code_eq err ErrNone))
       (let (w rbad) (notb rok))
-      (if rbad (then (let (w r) (ErrU32 err)) (return r)) (else))
+      (if rbad (then (return (Err err))) (else))
       (let (w dummy_c) (DbCellMeta DbNull false 0 0 0))
       (let (w node) (SqlExprNode ExAnd CmpEq false cur_id rid 0 false 0 dummy_c))
       (let (w nid) (dbuf_len (field ctx exprs)))
       (dbuf_push (field ctx exprs) node)
       (assign cur_id nid))
-    (let (w r) (OkU32 cur_id))
-    (return r)))
+    (return (Ok cur_id))))
 
-(fn sql_parse_expr_not (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResU32)
+(fn sql_parse_expr_not (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res U32))
   (body
     (let (w is_not) (sql_expect_kw (read sql) (inout ctx) "NOT"))
     (if is_not
       (then
         (let (w d0) (get ctx depth))
         (let (w d_ov) (ge32 d0 64))
-        (if d_ov (then (let (w r) (ErrU32 ErrOverflow)) (return r)) (else))
+        (if d_ov (then (return (Err ErrOverflow))) (else))
         (let (w d1) (add32 d0 1))
         (set! ctx depth d1)
         (let (w ir) (sql_parse_expr_not (read db) tidx (read sql) (inout ctx)))
         (set! ctx depth d0)
         (match ir
-          ((ErrU32 e) (let (w r) (ErrU32 e)) (return r))
-          ((OkU32 inner_id)
+          ((Err e) (return (Err e)))
+          ((Ok inner_id)
             (let (w dummy_c) (DbCellMeta DbNull false 0 0 0))
             (let (w node) (SqlExprNode ExNot CmpEq false inner_id 0 0 false 0 dummy_c))
             (let (w nid) (dbuf_len (field ctx exprs)))
             (dbuf_push (field ctx exprs) node)
-            (let (w r) (OkU32 nid))
-            (return r))))
+            (return (Ok nid)))))
       (else
         (let (w r) (sql_parse_expr_primary (read db) tidx (read sql) (inout ctx)))
         (return r)))))
 
-(fn sql_parse_expr_primary (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResU32)
+(fn sql_parse_expr_primary (params (read db Db) (w tidx U32) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res U32))
   (body
     (let (w dummy_c) (DbCellMeta DbNull false 0 0 0))
     (let (w lp) (sql_expect_sym (read sql) (inout ctx) "("))
@@ -2047,12 +2025,12 @@
       (then
         (let (w er) (sql_parse_expr_or (read db) tidx (read sql) (inout ctx)))
         (match er
-          ((ErrU32 e) (let (w r) (ErrU32 e)) (return r))
-          ((OkU32 eid)
+          ((Err e) (return (Err e)))
+          ((Ok eid)
             (let (w rp) (sql_expect_sym (read sql) (inout ctx) ")"))
             (if rp
-              (then (let (w r) (OkU32 eid)) (return r))
-              (else (let (w r) (ErrU32 ErrSyntax)) (return r))))))
+              (then (return (Ok eid)))
+              (else (return (Err ErrSyntax)))))))
       (else))
     (let (w is_t) (sql_expect_kw (read sql) (inout ctx) "TRUE"))
     (if is_t
@@ -2060,8 +2038,7 @@
         (let (w node) (SqlExprNode ExBool CmpEq true 0 0 0 false 0 dummy_c))
         (let (w nid) (dbuf_len (field ctx exprs)))
         (dbuf_push (field ctx exprs) node)
-        (let (w r) (OkU32 nid))
-        (return r))
+        (return (Ok nid)))
       (else))
     (let (w is_f) (sql_expect_kw (read sql) (inout ctx) "FALSE"))
     (if is_f
@@ -2069,15 +2046,14 @@
         (let (w node) (SqlExprNode ExBool CmpEq false 0 0 0 false 0 dummy_c))
         (let (w nid) (dbuf_len (field ctx exprs)))
         (dbuf_push (field ctx exprs) node)
-        (let (w r) (OkU32 nid))
-        (return r))
+        (return (Ok nid)))
       (else))
     (let (w tk) (sql_cur (read ctx)))
     (let (w k) (get tk kind))
     (var is_id Bool false)
     (match k (TokIdent (assign is_id true)) (_))
     (let (w not_id) (notb is_id))
-    (if not_id (then (let (w r) (ErrU32 ErrSyntax)) (return r)) (else))
+    (if not_id (then (return (Err ErrSyntax))) (else))
     (let (w cn_o) (get tk off))
     (let (w cn_l) (get tk len))
     (let (w cname_sp) (StrSpan cn_o cn_l))
@@ -2085,10 +2061,10 @@
     (var lcol U32 0)
     (var col_ok Bool false)
     (match copt
-      (NoneU32)
-      ((SomeU32 ci) (assign lcol ci) (assign col_ok true)))
+      (None)
+      ((Some ci) (assign lcol ci) (assign col_ok true)))
     (let (w col_bad) (notb col_ok))
-    (if col_bad (then (let (w r) (ErrU32 ErrNotFound)) (return r)) (else))
+    (if col_bad (then (return (Err ErrNotFound))) (else))
     (sql_adv (inout ctx))
     ; IS [NOT] NULL?
     (let (w is_kw) (sql_expect_kw (read sql) (inout ctx) "IS"))
@@ -2097,14 +2073,13 @@
         (let (w has_not) (sql_expect_kw (read sql) (inout ctx) "NOT"))
         (let (w has_null) (sql_expect_kw (read sql) (inout ctx) "NULL"))
         (let (w no_null) (notb has_null))
-        (if no_null (then (let (w r) (ErrU32 ErrSyntax)) (return r)) (else))
+        (if no_null (then (return (Err ErrSyntax))) (else))
         (var ek SqlExprKind ExIsNull)
         (if has_not (then (assign ek ExIsNotNull)) (else))
         (let (w node) (SqlExprNode ek CmpEq false 0 0 lcol false 0 dummy_c))
         (let (w nid) (dbuf_len (field ctx exprs)))
         (dbuf_push (field ctx exprs) node)
-        (let (w r) (OkU32 nid))
-        (return r))
+        (return (Ok nid)))
       (else))
     ; Comparison operator
     (let (w otk) (sql_cur (read ctx)))
@@ -2112,10 +2087,10 @@
     (var op_u U32 0)
     (var op_ok Bool false)
     (match op_opt
-      (NoneU32)
-      ((SomeU32 v) (assign op_u v) (assign op_ok true)))
+      (None)
+      ((Some v) (assign op_u v) (assign op_ok true)))
     (let (w op_bad) (notb op_ok))
-    (if op_bad (then (let (w r) (ErrU32 ErrSyntax)) (return r)) (else))
+    (if op_bad (then (return (Err ErrSyntax))) (else))
     (sql_adv (inout ctx))
     (let (w op) (sql_cmp_op_from_u32 op_u))
     ; Check RHS: another column identifier or literal?
@@ -2139,22 +2114,21 @@
         (var rcol U32 0)
         (var rc_ok Bool false)
         (match rc_opt
-          (NoneU32)
-          ((SomeU32 ci) (assign rcol ci) (assign rc_ok true)))
+          (None)
+          ((Some ci) (assign rcol ci) (assign rc_ok true)))
         (let (w rc_bad) (notb rc_ok))
-        (if rc_bad (then (let (w r) (ErrU32 ErrNotFound)) (return r)) (else))
+        (if rc_bad (then (return (Err ErrNotFound))) (else))
         (sql_adv (inout ctx))
         (let (w node) (SqlExprNode ExCmp op false 0 0 lcol true rcol dummy_c))
         (let (w nid) (dbuf_len (field ctx exprs)))
         (dbuf_push (field ctx exprs) node)
-        (let (w r) (OkU32 nid))
-        (return r))
+        (return (Ok nid)))
       (else
         (let (w vr) (sql_parse_value (read sql) (inout ctx)))
         (let (w ve) (get vr err))
         (let (w vok) (err_code_eq ve ErrNone))
         (let (w vbad) (notb vok))
-        (if vbad (then (let (w r) (ErrU32 ve)) (return r)) (else))
+        (if vbad (then (return (Err ve))) (else))
         (let (w vc) (get vr cell))
         (let (w vty) (get vc col_type))
         (let (w tm) (dbuf_get (field db tables) tidx))
@@ -2167,12 +2141,11 @@
         (let (w teq_rl) (db_col_type_eq vty lty))
         (let (w tdiff) (notb teq_rl))
         (let (w tmismatch) (andb not_rnull tdiff))
-        (if tmismatch (then (let (w r) (ErrU32 ErrType)) (return r)) (else))
+        (if tmismatch (then (return (Err ErrType))) (else))
         (let (w node) (SqlExprNode ExCmp op false 0 0 lcol false 0 vc))
         (let (w nid) (dbuf_len (field ctx exprs)))
         (dbuf_push (field ctx exprs) node)
-        (let (w r) (OkU32 nid))
-        (return r)))))
+        (return (Ok nid))))))
 
 (fn sql_eval_where (params
     (read exprs (DynBuf SqlExprNode))
@@ -2227,7 +2200,7 @@
         (let (w cidx) (add32 row_cell_start lcol))
         (let (w lc) (dbuf_get cells cidx))
         (let (w ric) (get nd rhs_is_col))
-        (var cmp_opt OptSInt NoneSInt)
+        (var cmp_opt (Opt SInt) None)
         (if ric
           (then
             (let (w rcol) (get nd rhs_col))
@@ -2243,8 +2216,8 @@
         (var s SInt sz0)
         (var valid Bool false)
         (match cmp_opt
-          (NoneSInt)
-          ((SomeSInt v) (assign s v) (assign valid true)))
+          (None)
+          ((Some v) (assign s v) (assign valid true)))
         (let (w inv) (notb valid))
         (if inv (then (return false)) (else))
         (let (w is_lt) (sint_is_neg s))
@@ -2263,11 +2236,11 @@
 
 ; ---- SQL Statement Executors -----------------------------------------------
 
-(fn sql_exec_create_table (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_create_table (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (let (w ok_tbl) (sql_expect_kw (read sql) (inout ctx) "TABLE"))
     (let (w no_tbl) (notb ok_tbl))
-    (if no_tbl (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_tbl (then (return (Err ErrSyntax))) (else))
     (var if_not_exists Bool false)
     (let (w has_if) (sql_expect_kw (read sql) (inout ctx) "IF"))
     (if has_if
@@ -2276,7 +2249,7 @@
         (let (w ok_ex) (sql_expect_kw (read sql) (inout ctx) "EXISTS"))
         (let (w ok_ine) (andb ok_not ok_ex))
         (let (w bad_ine) (notb ok_ine))
-        (if bad_ine (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if bad_ine (then (return (Err ErrSyntax))) (else))
         (assign if_not_exists true))
       (else))
     (let (w ttk) (sql_cur (read ctx)))
@@ -2284,14 +2257,14 @@
     (var is_tid Bool false)
     (match tk_k (TokIdent (assign is_tid true)) (_))
     (let (w bad_tid) (notb is_tid))
-    (if bad_tid (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if bad_tid (then (return (Err ErrSyntax))) (else))
     (let (w tt_o) (get ttk off))
     (let (w tt_l) (get ttk len))
     (let (w tname_sp) (StrSpan tt_o tt_l))
     (sql_adv (inout ctx))
     (let (w lp) (sql_expect_sym (read sql) (inout ctx) "("))
     (let (w no_lp) (notb lp))
-    (if no_lp (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_lp (then (return (Err ErrSyntax))) (else))
 
     (let (1 cnames_off) (dbuf_new U32 8))
     (let (1 cnames_len) (dbuf_new U32 8))
@@ -2389,7 +2362,7 @@
     (if e_bad
       (then
         (dbuf_free c_pks) (dbuf_free c_types) (dbuf_free c_pool) (dbuf_free cnames_len) (dbuf_free cnames_off)
-        (let (1 r) (ErrDbResult parse_err)) (return r))
+        (return (Err parse_err)))
       (else))
     (let (w rp) (sql_expect_sym (read sql) (inout ctx) ")"))
     (let (w ncols) (dbuf_len cnames_off))
@@ -2401,7 +2374,7 @@
     (if syn_bad
       (then
         (dbuf_free c_pks) (dbuf_free c_types) (dbuf_free c_pool) (dbuf_free cnames_len) (dbuf_free cnames_off)
-        (let (1 r) (ErrDbResult ErrSyntax)) (return r))
+        (return (Err ErrSyntax)))
       (else))
 
     ; Check if table already exists
@@ -2411,20 +2384,20 @@
       (then
         (dbuf_free c_pks) (dbuf_free c_types) (dbuf_free c_pool) (dbuf_free cnames_len) (dbuf_free cnames_off)
         (if if_not_exists
-          (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
-          (else (let (1 r) (ErrDbResult ErrInvalid)) (return r))))
+          (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
+          (else (return (Err ErrInvalid)))))
       (else))
 
     (let (w txr) (db_ensure_tx (inout db)))
     (var started Bool false)
     (var tx_err ErrCode ErrNone)
-    (match txr ((ErrBool e) (assign tx_err e)) ((OkBool st) (assign started st)))
+    (match txr ((Err e) (assign tx_err e)) ((Ok st) (assign started st)))
     (let (w tok) (err_code_eq tx_err ErrNone))
     (let (w tbad) (notb tok))
     (if tbad
       (then
         (dbuf_free c_pks) (dbuf_free c_types) (dbuf_free c_pool) (dbuf_free cnames_len) (dbuf_free cnames_off)
-        (let (1 r) (ErrDbResult tx_err)) (return r))
+        (return (Err tx_err)))
       (else))
 
     (let (w tid) (get db next_table_id))
@@ -2459,25 +2432,24 @@
     (let (w f_ok) (res_unit_is_ok fr))
     (let (w all_ok) (andb s_ok f_ok))
     (if all_ok
-      (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
+      (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
       (else
         (var e ErrCode ErrIo)
         (if s_ok (then (let (w fe) (res_unit_err fr)) (assign e fe)) (else (let (w se) (res_unit_err sr)) (assign e se)))
-        (let (1 r) (ErrDbResult e))
-        (return r)))))
+        (return (Err e))))))
 
-(fn sql_exec_drop_table (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_drop_table (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (let (w ok_tbl) (sql_expect_kw (read sql) (inout ctx) "TABLE"))
     (let (w no_tbl) (notb ok_tbl))
-    (if no_tbl (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_tbl (then (return (Err ErrSyntax))) (else))
     (var if_exists Bool false)
     (let (w has_if) (sql_expect_kw (read sql) (inout ctx) "IF"))
     (if has_if
       (then
         (let (w ok_ex) (sql_expect_kw (read sql) (inout ctx) "EXISTS"))
         (let (w bad_ie) (notb ok_ex))
-        (if bad_ie (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if bad_ie (then (return (Err ErrSyntax))) (else))
         (assign if_exists true))
       (else))
     (let (w ttk) (sql_cur (read ctx)))
@@ -2485,32 +2457,32 @@
     (var is_tid Bool false)
     (match tk_k (TokIdent (assign is_tid true)) (_))
     (let (w bad_tid) (notb is_tid))
-    (if bad_tid (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if bad_tid (then (return (Err ErrSyntax))) (else))
     (let (w tt_o) (get ttk off))
     (let (w tt_l) (get ttk len))
     (let (w tname_sp) (StrSpan tt_o tt_l))
     (sql_adv (inout ctx))
     (let (w eof_ok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
     (let (w eof_bad) (notb eof_ok))
-    (if eof_bad (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if eof_bad (then (return (Err ErrSyntax))) (else))
     (let (w ex_opt) (db_find_table_ci (read db) (read sql) tname_sp))
     (var tidx U32 0)
     (var found Bool false)
-    (match ex_opt (NoneU32) ((SomeU32 ti) (assign tidx ti) (assign found true)))
+    (match ex_opt (None) ((Some ti) (assign tidx ti) (assign found true)))
     (let (w nfound) (notb found))
     (if nfound
       (then
         (if if_exists
-          (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
-          (else (let (1 r) (ErrDbResult ErrNotFound)) (return r))))
+          (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
+          (else (return (Err ErrNotFound)))))
       (else))
     (let (w txr) (db_ensure_tx (inout db)))
     (var started Bool false)
     (var tx_err ErrCode ErrNone)
-    (match txr ((ErrBool e) (assign tx_err e)) ((OkBool st) (assign started st)))
+    (match txr ((Err e) (assign tx_err e)) ((Ok st) (assign started st)))
     (let (w tok) (err_code_eq tx_err ErrNone))
     (let (w tbad) (notb tok))
-    (if tbad (then (let (1 r) (ErrDbResult tx_err)) (return r)) (else))
+    (if tbad (then (return (Err tx_err))) (else))
     (let (w nt) (dbuf_len (field db tables)))
     (var i U32 tidx)
     (while true
@@ -2528,24 +2500,23 @@
     (let (w f_ok) (res_unit_is_ok fr))
     (let (w all_ok) (andb s_ok f_ok))
     (if all_ok
-      (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
+      (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
       (else
         (var e ErrCode ErrIo)
         (if s_ok (then (let (w fe) (res_unit_err fr)) (assign e fe)) (else (let (w se) (res_unit_err sr)) (assign e se)))
-        (let (1 r) (ErrDbResult e))
-        (return r)))))
+        (return (Err e))))))
 
-(fn sql_exec_insert (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_insert (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (let (w ok_in) (sql_expect_kw (read sql) (inout ctx) "INTO"))
     (let (w no_in) (notb ok_in))
-    (if no_in (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_in (then (return (Err ErrSyntax))) (else))
     (let (w ttk) (sql_cur (read ctx)))
     (let (w tk_k) (get ttk kind))
     (var is_tid Bool false)
     (match tk_k (TokIdent (assign is_tid true)) (_))
     (let (w bad_tid) (notb is_tid))
-    (if bad_tid (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if bad_tid (then (return (Err ErrSyntax))) (else))
     (let (w tt_o) (get ttk off))
     (let (w tt_l) (get ttk len))
     (let (w tname_sp) (StrSpan tt_o tt_l))
@@ -2553,9 +2524,9 @@
     (let (w topt) (db_find_table_ci (read db) (read sql) tname_sp))
     (var tidx U32 0)
     (var tfound Bool false)
-    (match topt (NoneU32) ((SomeU32 ti) (assign tidx ti) (assign tfound true)))
+    (match topt (None) ((Some ti) (assign tidx ti) (assign tfound true)))
     (let (w ntf) (notb tfound))
-    (if ntf (then (let (1 r) (ErrDbResult ErrNotFound)) (return r)) (else))
+    (if ntf (then (return (Err ErrNotFound))) (else))
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w t_cc) (get tm col_count))
     (let (w t_cs) (get tm col_start))
@@ -2580,7 +2551,7 @@
           (let (w copt) (db_find_col_ci (read db) tidx (read sql) csp))
           (var ci U32 0)
           (var cok Bool false)
-          (match copt (NoneU32) ((SomeU32 v) (assign ci v) (assign cok true)))
+          (match copt (None) ((Some v) (assign ci v) (assign cok true)))
           (let (w cbad) (notb cok))
           (if cbad (then (assign map_err ErrNotFound) (break)) (else))
           ; Check duplicate target column in INSERT list
@@ -2618,11 +2589,11 @@
 
     (let (w mok) (err_code_eq map_err ErrNone))
     (let (w mbad) (notb mok))
-    (if mbad (then (dbuf_free col_map) (let (1 r) (ErrDbResult map_err)) (return r)) (else))
+    (if mbad (then (dbuf_free col_map) (return (Err map_err))) (else))
     (let (w n_map) (dbuf_len col_map))
     (let (w ok_val) (sql_expect_kw (read sql) (inout ctx) "VALUES"))
     (let (w no_val) (notb ok_val))
-    (if no_val (then (dbuf_free col_map) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_val (then (dbuf_free col_map) (return (Err ErrSyntax))) (else))
 
     (let (1 batch_cells) (dbuf_new DbCellMeta 16))
     (var nrows U32 0)
@@ -2686,16 +2657,16 @@
     (dbuf_free col_map)
     (let (w ve_ok) (err_code_eq val_err ErrNone))
     (let (w ve_bad) (notb ve_ok))
-    (if ve_bad (then (dbuf_free batch_cells) (let (1 r) (ErrDbResult val_err)) (return r)) (else))
+    (if ve_bad (then (dbuf_free batch_cells) (return (Err val_err))) (else))
     (let (w eof_ok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
     (let (w eof_bad) (notb eof_ok))
-    (if eof_bad (then (dbuf_free batch_cells) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if eof_bad (then (dbuf_free batch_cells) (return (Err ErrSyntax))) (else))
 
     ; Enforce PRIMARY KEY non-null and uniqueness across existing rows & batch
     (let (w pk_opt) (db_table_pk_col (read db) tidx))
     (var has_pk Bool false)
     (var pk_col U32 0)
-    (match pk_opt (NoneU32) ((SomeU32 c) (assign has_pk true) (assign pk_col c)))
+    (match pk_opt (None) ((Some c) (assign has_pk true) (assign pk_col c)))
     (if has_pk
       (then
         (var bi U32 0)
@@ -2727,12 +2698,12 @@
           (assign bi bi2))
         (let (w pok1) (err_code_eq pk_err ErrNone))
         (let (w pbad1) (notb pok1))
-        (if pbad1 (then (dbuf_free batch_cells) (let (1 r) (ErrDbResult pk_err)) (return r)) (else))
+        (if pbad1 (then (dbuf_free batch_cells) (return (Err pk_err))) (else))
 
         (let (1 sr) (db_scan_all_rows (inout db) tidx))
         (match sr
-          ((ErrDbScan se) (dbuf_free batch_cells) (let (1 r) (ErrDbResult se)) (return r))
-          ((OkDbScan scan)
+          ((Err se) (dbuf_free batch_cells) (return (Err se)))
+          ((Ok scan)
             (let (w ex_rows) (dbuf_len (field scan locs)))
             (assign bi 0)
             (while true
@@ -2760,17 +2731,17 @@
             (db_scan_free scan)))
         (let (w pok2) (err_code_eq pk_err ErrNone))
         (let (w pbad2) (notb pok2))
-        (if pbad2 (then (dbuf_free batch_cells) (let (1 r) (ErrDbResult pk_err)) (return r)) (else)))
+        (if pbad2 (then (dbuf_free batch_cells) (return (Err pk_err))) (else)))
       (else))
 
     ; Perform transactionally
     (let (w txr) (db_ensure_tx (inout db)))
     (var started Bool false)
     (var tx_err ErrCode ErrNone)
-    (match txr ((ErrBool e) (assign tx_err e)) ((OkBool st) (assign started st)))
+    (match txr ((Err e) (assign tx_err e)) ((Ok st) (assign started st)))
     (let (w tok) (err_code_eq tx_err ErrNone))
     (let (w tbad) (notb tok))
-    (if tbad (then (dbuf_free batch_cells) (let (1 r) (ErrDbResult tx_err)) (return r)) (else))
+    (if tbad (then (dbuf_free batch_cells) (return (Err tx_err))) (else))
 
     (let (w fp0) (get tm first_page))
     (let (w lp0) (get tm last_page))
@@ -2810,8 +2781,7 @@
     (if wbad
       (then
         (let (w _) (db_finish_auto_tx (inout db) started false))
-        (let (1 r) (ErrDbResult wr_err))
-        (return r))
+        (return (Err wr_err)))
       (else))
 
     ; Update in-memory DbTableMeta + persist catalog metadata
@@ -2829,14 +2799,13 @@
     (let (w fok) (res_unit_is_ok fr))
     (let (w all_ok) (andb save_ok fok))
     (if all_ok
-      (then (let (1 dr) (db_result_new_affected nrows)) (let (1 r) (OkDbResult dr)) (return r))
+      (then (let (1 dr) (db_result_new_affected nrows)) (return (Ok dr)))
       (else
         (var e ErrCode save_err)
         (if save_ok (then (let (w fe) (res_unit_err fr)) (assign e fe)) (else))
-        (let (1 r) (ErrDbResult e))
-        (return r)))))
+        (return (Err e))))))
 
-(fn sql_exec_select (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_select (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (var is_count Bool false)
     (var is_star Bool false)
@@ -2856,7 +2825,7 @@
             (let (w ls) (andb lp st))
             (let (w all) (andb ls rp))
             (let (w bad) (notb all))
-            (if bad (then (dbuf_free proj_spans) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+            (if bad (then (dbuf_free proj_spans) (return (Err ErrSyntax))) (else))
             (assign is_count true))
           (else
             (var p_err ErrCode ErrNone)
@@ -2876,17 +2845,17 @@
               (if cm (then) (else (break))))
             (let (w pok) (err_code_eq p_err ErrNone))
             (let (w pbad) (notb pok))
-            (if pbad (then (dbuf_free proj_spans) (let (1 r) (ErrDbResult p_err)) (return r)) (else))))))
+            (if pbad (then (dbuf_free proj_spans) (return (Err p_err))) (else))))))
 
     (let (w has_from) (sql_expect_kw (read sql) (inout ctx) "FROM"))
     (let (w no_from) (notb has_from))
-    (if no_from (then (dbuf_free proj_spans) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_from (then (dbuf_free proj_spans) (return (Err ErrSyntax))) (else))
     (let (w ttk) (sql_cur (read ctx)))
     (let (w tk_k) (get ttk kind))
     (var is_tid Bool false)
     (match tk_k (TokIdent (assign is_tid true)) (_))
     (let (w bad_t) (notb is_tid))
-    (if bad_t (then (dbuf_free proj_spans) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if bad_t (then (dbuf_free proj_spans) (return (Err ErrSyntax))) (else))
     (let (w tt_o) (get ttk off))
     (let (w tt_l) (get ttk len))
     (let (w tname_sp) (StrSpan tt_o tt_l))
@@ -2894,9 +2863,9 @@
     (let (w topt) (db_find_table_ci (read db) (read sql) tname_sp))
     (var tidx U32 0)
     (var tfound Bool false)
-    (match topt (NoneU32) ((SomeU32 ti) (assign tidx ti) (assign tfound true)))
+    (match topt (None) ((Some ti) (assign tidx ti) (assign tfound true)))
     (let (w ntf) (notb tfound))
-    (if ntf (then (dbuf_free proj_spans) (let (1 r) (ErrDbResult ErrNotFound)) (return r)) (else))
+    (if ntf (then (dbuf_free proj_spans) (return (Err ErrNotFound))) (else))
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w t_cc) (get tm col_count))
     (let (w t_cs) (get tm col_start))
@@ -2926,14 +2895,14 @@
               (let (w co) (db_find_col_ci (read db) tidx (read sql) sp))
               (var ci U32 0)
               (var found Bool false)
-              (match co (NoneU32) ((SomeU32 v) (assign ci v) (assign found true)))
+              (match co (None) ((Some v) (assign ci v) (assign found true)))
               (let (w nfc) (notb found))
               (if nfc (then (assign nf true) (break)) (else))
               (dbuf_push proj_cols ci)
               (let (w pi2) (add32 pi 1))
               (assign pi pi2))
             (if nf
-              (then (dbuf_free proj_cols) (dbuf_free proj_spans) (let (1 r) (ErrDbResult ErrNotFound)) (return r))
+              (then (dbuf_free proj_cols) (dbuf_free proj_spans) (return (Err ErrNotFound)))
               (else)))
           (else))))
     (dbuf_free proj_spans)
@@ -2946,10 +2915,10 @@
       (then
         (let (w wr) (sql_parse_expr_or (read db) tidx (read sql) (inout ctx)))
         (var w_err ErrCode ErrNone)
-        (match wr ((ErrU32 e) (assign w_err e)) ((OkU32 eid) (assign where_eid eid) (assign has_where true)))
+        (match wr ((Err e) (assign w_err e)) ((Ok eid) (assign where_eid eid) (assign has_where true)))
         (let (w wok) (err_code_eq w_err ErrNone))
         (let (w wbad) (notb wok))
-        (if wbad (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult w_err)) (return r)) (else)))
+        (if wbad (then (dbuf_free proj_cols) (return (Err w_err))) (else)))
       (else))
 
     ; Optional ORDER BY col [ASC|DESC]
@@ -2961,21 +2930,21 @@
       (then
         (let (w bkw) (sql_expect_kw (read sql) (inout ctx) "BY"))
         (let (w nbkw) (notb bkw))
-        (if nbkw (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if nbkw (then (dbuf_free proj_cols) (return (Err ErrSyntax))) (else))
         (let (w otk) (sql_cur (read ctx)))
         (let (w okk) (get otk kind))
         (var is_id Bool false)
         (match okk (TokIdent (assign is_id true)) (_))
         (let (w nid) (notb is_id))
-        (if nid (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if nid (then (dbuf_free proj_cols) (return (Err ErrSyntax))) (else))
         (let (w ot_o) (get otk off))
         (let (w ot_l) (get otk len))
         (let (w osp) (StrSpan ot_o ot_l))
         (let (w oco) (db_find_col_ci (read db) tidx (read sql) osp))
         (var found_o Bool false)
-        (match oco (NoneU32) ((SomeU32 ci) (assign order_col ci) (assign found_o true)))
+        (match oco (None) ((Some ci) (assign order_col ci) (assign found_o true)))
         (let (w nfo) (notb found_o))
-        (if nfo (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult ErrNotFound)) (return r)) (else))
+        (if nfo (then (dbuf_free proj_cols) (return (Err ErrNotFound))) (else))
         (sql_adv (inout ctx))
         (assign has_order true)
         (let (w is_desc) (sql_expect_kw (read sql) (inout ctx) "DESC"))
@@ -2995,7 +2964,7 @@
         (var is_i Bool false)
         (match lkk (TokInt (assign is_i true) (let (w v) (get ltk uval)) (assign limit_val v)) (_))
         (let (w ni) (notb is_i))
-        (if ni (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if ni (then (dbuf_free proj_cols) (return (Err ErrSyntax))) (else))
         (sql_adv (inout ctx))
         (assign has_limit true))
       (else))
@@ -3010,19 +2979,19 @@
         (var is_i Bool false)
         (match fkk (TokInt (assign is_i true) (let (w v) (get ftk uval)) (assign offset_val v)) (_))
         (let (w ni) (notb is_i))
-        (if ni (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if ni (then (dbuf_free proj_cols) (return (Err ErrSyntax))) (else))
         (sql_adv (inout ctx)))
       (else))
 
     (let (w eof_ok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
     (let (w eof_bad) (notb eof_ok))
-    (if eof_bad (then (dbuf_free proj_cols) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if eof_bad (then (dbuf_free proj_cols) (return (Err ErrSyntax))) (else))
 
     ; Scan rows
     (let (1 sr) (db_scan_all_rows (inout db) tidx))
     (match sr
-      ((ErrDbScan se) (dbuf_free proj_cols) (let (1 r) (ErrDbResult se)) (return r))
-      ((OkDbScan scan)
+      ((Err se) (dbuf_free proj_cols) (return (Err se)))
+      ((Ok scan)
         (let (w total_rows) (dbuf_len (field scan locs)))
         (let (1 matched) (dbuf_new U32 16))
         (var ri U32 0)
@@ -3055,8 +3024,7 @@
             (dbuf_push (field res col_name_lens) 5)
             (let (w cell) (DbCellMeta DbInt false cnt 0 0))
             (dbuf_push (field res cells) cell)
-            (let (1 r) (OkDbResult res))
-            (return r))
+            (return (Ok res)))
           (else))
 
         (let (w nmatch) (dbuf_len matched))
@@ -3102,7 +3070,7 @@
                           (let (w co) (db_cell_cmp_sql ccell (read (field scan tpool)) kcell (read (field scan tpool))))
                           (let (w cs0) (sint_zero))
                           (var cmp_s SInt cs0)
-                          (match co (NoneSInt) ((SomeSInt v) (assign cmp_s v)))
+                          (match co (None) ((Some v) (assign cmp_s v)))
                           (if order_desc
                             (then (let (w ng) (sint_is_neg cmp_s)) (assign c_gt_k ng))
                             (else
@@ -3191,17 +3159,16 @@
         (dbuf_free matched)
         (db_scan_free scan)
         (dbuf_free proj_cols)
-        (let (1 r) (OkDbResult res))
-        (return r)))))
+        (return (Ok res))))))
 
-(fn sql_exec_update (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_update (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (let (w ttk) (sql_cur (read ctx)))
     (let (w tk_k) (get ttk kind))
     (var is_tid Bool false)
     (match tk_k (TokIdent (assign is_tid true)) (_))
     (let (w bad_t) (notb is_tid))
-    (if bad_t (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if bad_t (then (return (Err ErrSyntax))) (else))
     (let (w tt_o) (get ttk off))
     (let (w tt_l) (get ttk len))
     (let (w tname_sp) (StrSpan tt_o tt_l))
@@ -3209,9 +3176,9 @@
     (let (w topt) (db_find_table_ci (read db) (read sql) tname_sp))
     (var tidx U32 0)
     (var tfound Bool false)
-    (match topt (NoneU32) ((SomeU32 ti) (assign tidx ti) (assign tfound true)))
+    (match topt (None) ((Some ti) (assign tidx ti) (assign tfound true)))
     (let (w ntf) (notb tfound))
-    (if ntf (then (let (1 r) (ErrDbResult ErrNotFound)) (return r)) (else))
+    (if ntf (then (return (Err ErrNotFound))) (else))
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w tid) (get tm table_id))
     (let (w t_cc) (get tm col_count))
@@ -3219,7 +3186,7 @@
 
     (let (w ok_set) (sql_expect_kw (read sql) (inout ctx) "SET"))
     (let (w no_set) (notb ok_set))
-    (if no_set (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_set (then (return (Err ErrSyntax))) (else))
 
     (let (1 set_cols) (dbuf_new U32 8))
     (let (1 set_vals) (dbuf_new DbCellMeta 8))
@@ -3237,7 +3204,7 @@
       (let (w copt) (db_find_col_ci (read db) tidx (read sql) csp))
       (var ci U32 0)
       (var cok Bool false)
-      (match copt (NoneU32) ((SomeU32 v) (assign ci v) (assign cok true)))
+      (match copt (None) ((Some v) (assign ci v) (assign cok true)))
       (let (w cbad) (notb cok))
       (if cbad (then (assign serr ErrNotFound) (break)) (else))
       (sql_adv (inout ctx))
@@ -3267,7 +3234,7 @@
 
     (let (w sok) (err_code_eq serr ErrNone))
     (let (w sbad) (notb sok))
-    (if sbad (then (dbuf_free set_vals) (dbuf_free set_cols) (let (1 r) (ErrDbResult serr)) (return r)) (else))
+    (if sbad (then (dbuf_free set_vals) (dbuf_free set_cols) (return (Err serr))) (else))
 
     (var has_where Bool false)
     (var where_eid U32 0)
@@ -3276,20 +3243,20 @@
       (then
         (let (w wr) (sql_parse_expr_or (read db) tidx (read sql) (inout ctx)))
         (var w_err ErrCode ErrNone)
-        (match wr ((ErrU32 e) (assign w_err e)) ((OkU32 eid) (assign where_eid eid) (assign has_where true)))
+        (match wr ((Err e) (assign w_err e)) ((Ok eid) (assign where_eid eid) (assign has_where true)))
         (let (w wok) (err_code_eq w_err ErrNone))
         (let (w wbad) (notb wok))
-        (if wbad (then (dbuf_free set_vals) (dbuf_free set_cols) (let (1 r) (ErrDbResult w_err)) (return r)) (else)))
+        (if wbad (then (dbuf_free set_vals) (dbuf_free set_cols) (return (Err w_err))) (else)))
       (else))
 
     (let (w eof_ok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
     (let (w eof_bad) (notb eof_ok))
-    (if eof_bad (then (dbuf_free set_vals) (dbuf_free set_cols) (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if eof_bad (then (dbuf_free set_vals) (dbuf_free set_cols) (return (Err ErrSyntax))) (else))
 
     (let (1 sr) (db_scan_all_rows (inout db) tidx))
     (match sr
-      ((ErrDbScan se) (dbuf_free set_vals) (dbuf_free set_cols) (let (1 r) (ErrDbResult se)) (return r))
-      ((OkDbScan scan)
+      ((Err se) (dbuf_free set_vals) (dbuf_free set_cols) (return (Err se)))
+      ((Ok scan)
         (let (w total_rows) (dbuf_len (field scan locs)))
         (let (1 del_idxs) (dbuf_new U32 16))
         (let (1 new_cells) (dbuf_new DbCellMeta 64))
@@ -3362,15 +3329,14 @@
             (dbuf_free del_idxs)
             (db_scan_free scan)
             (let (1 dr) (db_result_new_affected 0))
-            (let (1 r) (OkDbResult dr))
-            (return r))
+            (return (Ok dr)))
           (else))
 
         ; Enforce PK uniqueness on updated rows against unmatched rows & within updated rows
         (let (w pk_opt) (db_table_pk_col (read db) tidx))
         (var has_pk Bool false)
         (var pk_col U32 0)
-        (match pk_opt (NoneU32) ((SomeU32 c) (assign has_pk true) (assign pk_col c)))
+        (match pk_opt (None) ((Some c) (assign has_pk true) (assign pk_col c)))
         (if has_pk
           (then
             (var pk_err ErrCode ErrNone)
@@ -3425,8 +3391,7 @@
               (then
                 (dbuf_free is_matched) (dbuf_free new_tpool) (dbuf_free new_cells) (dbuf_free del_idxs)
                 (db_scan_free scan)
-                (let (1 r) (ErrDbResult pk_err))
-                (return r))
+                (return (Err pk_err)))
               (else)))
           (else))
         (dbuf_free is_matched)
@@ -3434,14 +3399,13 @@
         (let (w txr) (db_ensure_tx (inout db)))
         (var started Bool false)
         (var tx_err ErrCode ErrNone)
-        (match txr ((ErrBool e) (assign tx_err e)) ((OkBool st) (assign started st)))
+        (match txr ((Err e) (assign tx_err e)) ((Ok st) (assign started st)))
         (let (w tok) (err_code_eq tx_err ErrNone))
         (let (w tbad) (notb tok))
         (if tbad
           (then
             (dbuf_free new_tpool) (dbuf_free new_cells) (dbuf_free del_idxs) (db_scan_free scan)
-            (let (1 r) (ErrDbResult tx_err))
-            (return r))
+            (return (Err tx_err)))
           (else))
 
         (let (w dr) (db_mark_locs_deleted (inout db) (read (field scan locs)) (read del_idxs)))
@@ -3454,8 +3418,7 @@
             (let (w de) (res_unit_err dr))
             (dbuf_free new_tpool) (dbuf_free new_cells)
             (let (w _) (db_finish_auto_tx (inout db) started false))
-            (let (1 r) (ErrDbResult de))
-            (return r))
+            (return (Err de)))
           (else))
 
         (let (w fp0) (get tm first_page))
@@ -3492,8 +3455,7 @@
         (if wbad
           (then
             (let (w _) (db_finish_auto_tx (inout db) started false))
-            (let (1 r) (ErrDbResult wr_err))
-            (return r))
+            (return (Err wr_err)))
           (else))
 
         (let (w tm_no) (get tm name_off))
@@ -3510,24 +3472,23 @@
         (let (w fok) (res_unit_is_ok fr))
         (let (w all_ok) (andb save_ok fok))
         (if all_ok
-          (then (let (1 rres) (db_result_new_affected nupd)) (let (1 r) (OkDbResult rres)) (return r))
+          (then (let (1 rres) (db_result_new_affected nupd)) (return (Ok rres)))
           (else
             (var e ErrCode save_err)
             (if save_ok (then (let (w fe) (res_unit_err fr)) (assign e fe)) (else))
-            (let (1 r) (ErrDbResult e))
-            (return r)))))))
+            (return (Err e))))))))
 
-(fn sql_exec_delete (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_delete (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (let (w ok_fr) (sql_expect_kw (read sql) (inout ctx) "FROM"))
     (let (w no_fr) (notb ok_fr))
-    (if no_fr (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if no_fr (then (return (Err ErrSyntax))) (else))
     (let (w ttk) (sql_cur (read ctx)))
     (let (w tk_k) (get ttk kind))
     (var is_tid Bool false)
     (match tk_k (TokIdent (assign is_tid true)) (_))
     (let (w bad_t) (notb is_tid))
-    (if bad_t (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if bad_t (then (return (Err ErrSyntax))) (else))
     (let (w tt_o) (get ttk off))
     (let (w tt_l) (get ttk len))
     (let (w tname_sp) (StrSpan tt_o tt_l))
@@ -3535,9 +3496,9 @@
     (let (w topt) (db_find_table_ci (read db) (read sql) tname_sp))
     (var tidx U32 0)
     (var tfound Bool false)
-    (match topt (NoneU32) ((SomeU32 ti) (assign tidx ti) (assign tfound true)))
+    (match topt (None) ((Some ti) (assign tidx ti) (assign tfound true)))
     (let (w ntf) (notb tfound))
-    (if ntf (then (let (1 r) (ErrDbResult ErrNotFound)) (return r)) (else))
+    (if ntf (then (return (Err ErrNotFound))) (else))
     (let (w tm) (dbuf_get (field db tables) tidx))
     (let (w t_cc) (get tm col_count))
 
@@ -3548,20 +3509,20 @@
       (then
         (let (w wr) (sql_parse_expr_or (read db) tidx (read sql) (inout ctx)))
         (var w_err ErrCode ErrNone)
-        (match wr ((ErrU32 e) (assign w_err e)) ((OkU32 eid) (assign where_eid eid) (assign has_where true)))
+        (match wr ((Err e) (assign w_err e)) ((Ok eid) (assign where_eid eid) (assign has_where true)))
         (let (w wok) (err_code_eq w_err ErrNone))
         (let (w wbad) (notb wok))
-        (if wbad (then (let (1 r) (ErrDbResult w_err)) (return r)) (else)))
+        (if wbad (then (return (Err w_err))) (else)))
       (else))
 
     (let (w eof_ok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
     (let (w eof_bad) (notb eof_ok))
-    (if eof_bad (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+    (if eof_bad (then (return (Err ErrSyntax))) (else))
 
     (let (1 sr) (db_scan_all_rows (inout db) tidx))
     (match sr
-      ((ErrDbScan se) (let (1 r) (ErrDbResult se)) (return r))
-      ((OkDbScan scan)
+      ((Err se) (return (Err se)))
+      ((Ok scan)
         (let (w total_rows) (dbuf_len (field scan locs)))
         (let (1 del_idxs) (dbuf_new U32 16))
         (var ri U32 0)
@@ -3583,16 +3544,16 @@
         (if zdel
           (then
             (dbuf_free del_idxs) (db_scan_free scan)
-            (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
+            (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
           (else))
         (let (w txr) (db_ensure_tx (inout db)))
         (var started Bool false)
         (var tx_err ErrCode ErrNone)
-        (match txr ((ErrBool e) (assign tx_err e)) ((OkBool st) (assign started st)))
+        (match txr ((Err e) (assign tx_err e)) ((Ok st) (assign started st)))
         (let (w tok) (err_code_eq tx_err ErrNone))
         (let (w tbad) (notb tok))
         (if tbad
-          (then (dbuf_free del_idxs) (db_scan_free scan) (let (1 r) (ErrDbResult tx_err)) (return r))
+          (then (dbuf_free del_idxs) (db_scan_free scan) (return (Err tx_err)))
           (else))
         (let (w mr) (db_mark_locs_deleted (inout db) (read (field scan locs)) (read del_idxs)))
         (dbuf_free del_idxs)
@@ -3602,16 +3563,15 @@
         (let (w fok) (res_unit_is_ok fr))
         (let (w all_ok) (andb mok fok))
         (if all_ok
-          (then (let (1 dr) (db_result_new_affected ndel)) (let (1 r) (OkDbResult dr)) (return r))
+          (then (let (1 dr) (db_result_new_affected ndel)) (return (Ok dr)))
           (else
             (var e ErrCode ErrIo)
             (if mok (then (let (w fe) (res_unit_err fr)) (assign e fe)) (else (let (w me) (res_unit_err mr)) (assign e me)))
-            (let (1 r) (ErrDbResult e))
-            (return r)))))))
+            (return (Err e))))))))
 
 ; ---- Top-Level Dispatch & Public db_exec -----------------------------------
 
-(fn sql_exec_dispatch (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret ResDbResult)
+(fn sql_exec_dispatch (params (inout db Db) (read sql (DynBuf U8)) (inout ctx SqlCtx)) (ret (Res DbResult))
   (body
     (let (w tk0) (sql_cur (read ctx)))
     (let (w is_beg) (sql_expect_kw (read sql) (inout ctx) "BEGIN"))
@@ -3620,48 +3580,48 @@
         (let (w _) (sql_expect_kw (read sql) (inout ctx) "TRANSACTION"))
         (let (w eok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
         (let (w ebad) (notb eok))
-        (if ebad (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if ebad (then (return (Err ErrSyntax))) (else))
         (let (w br) (db_begin (inout db)))
         (let (w brok) (res_unit_is_ok br))
         (if brok
-          (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
-          (else (let (w be) (res_unit_err br)) (let (1 r) (ErrDbResult be)) (return r))))
+          (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
+          (else (let (w be) (res_unit_err br)) (return (Err be)))))
       (else))
     (let (w is_cmt) (sql_expect_kw (read sql) (inout ctx) "COMMIT"))
     (if is_cmt
       (then
         (let (w eok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
         (let (w ebad) (notb eok))
-        (if ebad (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if ebad (then (return (Err ErrSyntax))) (else))
         (let (w cr) (db_commit (inout db)))
         (let (w crok) (res_unit_is_ok cr))
         (if crok
-          (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
-          (else (let (w ce) (res_unit_err cr)) (let (1 r) (ErrDbResult ce)) (return r))))
+          (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
+          (else (let (w ce) (res_unit_err cr)) (return (Err ce)))))
       (else))
     (let (w is_rb) (sql_expect_kw (read sql) (inout ctx) "ROLLBACK"))
     (if is_rb
       (then
         (let (w eok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
         (let (w ebad) (notb eok))
-        (if ebad (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if ebad (then (return (Err ErrSyntax))) (else))
         (let (w rr) (db_rollback (inout db)))
         (let (w rrok) (res_unit_is_ok rr))
         (if rrok
-          (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
-          (else (let (w re) (res_unit_err rr)) (let (1 r) (ErrDbResult re)) (return r))))
+          (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
+          (else (let (w re) (res_unit_err rr)) (return (Err re)))))
       (else))
     (let (w is_chk) (sql_expect_kw (read sql) (inout ctx) "CHECKPOINT"))
     (if is_chk
       (then
         (let (w eok) (sql_expect_eof_opt_semi (read sql) (inout ctx)))
         (let (w ebad) (notb eok))
-        (if ebad (then (let (1 r) (ErrDbResult ErrSyntax)) (return r)) (else))
+        (if ebad (then (return (Err ErrSyntax))) (else))
         (let (w kr) (db_checkpoint (inout db)))
         (let (w krok) (res_unit_is_ok kr))
         (if krok
-          (then (let (1 dr) (db_result_new_affected 0)) (let (1 r) (OkDbResult dr)) (return r))
-          (else (let (w ke) (res_unit_err kr)) (let (1 r) (ErrDbResult ke)) (return r))))
+          (then (let (1 dr) (db_result_new_affected 0)) (return (Ok dr)))
+          (else (let (w ke) (res_unit_err kr)) (return (Err ke)))))
       (else))
     (let (w is_cr) (sql_expect_kw (read sql) (inout ctx) "CREATE"))
     (if is_cr (then (let (1 r) (sql_exec_create_table (inout db) (read sql) (inout ctx))) (return r)) (else))
@@ -3675,10 +3635,9 @@
     (if is_upd (then (let (1 r) (sql_exec_update (inout db) (read sql) (inout ctx))) (return r)) (else))
     (let (w is_del) (sql_expect_kw (read sql) (inout ctx) "DELETE"))
     (if is_del (then (let (1 r) (sql_exec_delete (inout db) (read sql) (inout ctx))) (return r)) (else))
-    (let (1 r) (ErrDbResult ErrSyntax))
-    (return r)))
+    (return (Err ErrSyntax))))
 
-(fn db_exec_buf (params (inout db Db) (read sql (DynBuf U8))) (ret ResDbResult)
+(fn db_exec_buf (params (inout db Db) (read sql (DynBuf U8))) (ret (Res DbResult))
   (body
     (let (1 ctx) (sql_ctx_new))
     (let (w tr) (sql_tokenize (read sql) (inout (field ctx toks)) (inout (field ctx str_pool))))
@@ -3688,8 +3647,7 @@
       (then
         (let (w e) (res_unit_err tr))
         (sql_ctx_free ctx)
-        (let (1 r) (ErrDbResult e))
-        (return r))
+        (return (Err e)))
       (else))
     (let (w nt) (dbuf_len (field ctx toks)))
     (set! ctx ntok nt)
@@ -3697,7 +3655,7 @@
     (sql_ctx_free ctx)
     (return res)))
 
-(fn db_exec (params (inout db Db) (w sql Str)) (ret ResDbResult)
+(fn db_exec (params (inout db Db) (w sql Str)) (ret (Res DbResult))
   (body
     (let (1 sb) (buf_from_str sql))
     (let (1 r) (db_exec_buf (inout db) (read sb)))

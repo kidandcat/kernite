@@ -1,0 +1,111 @@
+; Generic structs and enums (monomorphized): inference from arguments, from
+; the expected type (annotations, returns, fn arguments, match), nesting,
+; DynBuf elements, linear instances and try.
+; Run with: kernc test tests/unit/generics_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+
+(enum (Opt T) (Some T) (None))
+(enum (Res T E) (Ok T) (Err E))
+(struct (Pair A B) (fst A) (snd B))
+(struct (Wrap T) (inner (Opt T)) (count U32))
+(enum MyErr (Bad) (Worse))
+
+(fn opt_or (params (w o (Opt U32)) (w d U32)) (ret U32)
+  (body
+    (match o
+      ((Some v) (return v))
+      (None (return d)))))
+
+(fn half (params (w x U32)) (ret (Res U32 MyErr))
+  (body
+    (if (eq32 (mod32 x 2) 1) (then (return (Err Bad))))
+    (return (Ok (div32 x 2)))))
+
+(fn quarter (params (w x U32)) (ret (Res U32 MyErr))
+  (body
+    (try h (half x))
+    (try q (half h))
+    (return (Ok q))))
+
+(fn res_or (params (w r (Res U32 MyErr)) (w d U32)) (ret U32)
+  (body
+    (match r
+      ((Ok v) (return v))
+      ((Err _) (return d)))))
+
+(fn test_infer_from_args (params) (ret Bool)
+  (body
+    (let (w a) (Some 5))
+    (let (w b (Opt U32)) None)
+    (return (andb (eq32 (opt_or a 0) 5) (eq32 (opt_or b 7) 7)))))
+
+(fn test_expected_type_in_args (params) (ret Bool)
+  (body
+    (let (w x) (opt_or (Some 4) 0))
+    (let (w y) (opt_or None 9))
+    (return (andb (eq32 x 4) (eq32 y 9)))))
+
+(fn test_return_and_try (params) (ret Bool)
+  (body
+    (let (w a) (res_or (half 10) 0))
+    (let (w b) (res_or (half 3) 99))
+    (let (w q) (res_or (quarter 12) 0))
+    (let (w e) (res_or (quarter 6) 77))
+    (return (andb (andb (eq32 a 5) (eq32 b 99)) (andb (eq32 q 3) (eq32 e 77))))))
+
+(fn test_struct_and_nesting (params) (ret Bool)
+  (body
+    (let (w x8 U8) 200)
+    (let (w p) (Pair 3 x8))
+    (let (w s) (Some p))
+    (match s
+      ((Some pp)
+        (let (w f) (get pp fst))
+        (let (w g) (get pp snd))
+        (return (andb (eq32 f 3) (eq8 g 200))))
+      (None (return false)))))
+
+(fn test_field_of_generic_type (params) (ret Bool)
+  (body
+    (let (w s8 (Opt U8)) (Some 'k'))
+    (let (w wr (Wrap U8)) (Wrap s8 1))
+    (let (w inner) (get wr inner))
+    (match inner
+      ((Some ch) (return (andb (eq8 ch 'k') (eq32 (get wr count) 1))))
+      (None (return false)))))
+
+(fn test_dynbuf_of_instances (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new (Opt U32) 4))
+    (dbuf_push b (Some 1))
+    (dbuf_push b None)
+    (dbuf_push b (Some 3))
+    (var sum U32 0)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len b))
+      (assign sum (add32 sum (opt_or (dbuf_get b i) 100)))
+      (assign i (add32 i 1)))
+    (dbuf_free b)
+    (return (eq32 sum 104))))
+
+(fn test_linear_instance (params) (ret Bool)
+  (body
+    (let (1 buf) (dbuf_new U8 4))
+    (dbuf_push buf 'z')
+    (let (1 o) (Some buf))
+    (match o
+      ((Some bb)
+        (let (w n) (dbuf_len bb))
+        (dbuf_free bb)
+        (return (eq32 n 1)))
+      (None (return false)))))
+
+(fn test_var_and_same_instance (params) (ret Bool)
+  (body
+    (var acc (Opt U32) None)
+    (assign acc (Some 8))
+    (let (w r2 (Res U32 MyErr)) (Err Worse))
+    (let (w v) (match_or acc))
+    (return (andb (eq32 v 8) (eq32 (res_or r2 1) 1)))))
+
+(fn match_or (params (w o (Opt U32))) (ret U32)
+  (body (return (opt_or o 0))))

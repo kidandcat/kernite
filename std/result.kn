@@ -22,38 +22,17 @@
   (neg Bool)
   (mag U32))
 
-(enum OptU32
-  (SomeU32 U32)
-  (NoneU32))
+; Generic option and result, monomorphized per use: (Opt U32), (Res File)...
+; An instance holding a linear payload is linear itself, e.g. (Res File).
+(enum (Opt T)
+  (Some T)
+  (None))
 
-(enum OptU8
-  (SomeU8 U8)
-  (NoneU8))
+(enum (Res T)
+  (Ok T)
+  (Err ErrCode))
 
-(enum OptBool
-  (SomeBool Bool)
-  (NoneBool))
-
-(enum OptSInt
-  (SomeSInt SInt)
-  (NoneSInt))
-
-(enum ResU32
-  (OkU32 U32)
-  (ErrU32 ErrCode))
-
-(enum ResU8
-  (OkU8 U8)
-  (ErrU8 ErrCode))
-
-(enum ResBool
-  (OkBool Bool)
-  (ErrBool ErrCode))
-
-(enum ResSInt
-  (OkSInt SInt)
-  (ErrSInt ErrCode))
-
+; Unit is not a field type, so a fallible fn without a result returns ResUnit.
 (enum ResUnit
   (OkUnit)
   (ErrUnit ErrCode))
@@ -217,127 +196,127 @@
 
 ; ---- Opt* ------------------------------------------------------------------
 
-(fn opt_u32_is_some (params (w o OptU32)) (ret Bool)
+(fn opt_u32_is_some (params (w o (Opt U32))) (ret Bool)
   (body
     (match o
-      ((SomeU32 _) (return true))
-      (NoneU32 (return false)))))
+      ((Some _) (return true))
+      (None (return false)))))
 
-(fn opt_u32_unwrap_or (params (w o OptU32) (w def_val U32)) (ret U32)
+(fn opt_u32_unwrap_or (params (w o (Opt U32)) (w def_val U32)) (ret U32)
   (body
     (match o
-      ((SomeU32 v) (return v))
-      (NoneU32 (return def_val)))))
+      ((Some v) (return v))
+      (None (return def_val)))))
 
-(fn opt_u8_is_some (params (w o OptU8)) (ret Bool)
+(fn opt_u8_is_some (params (w o (Opt U8))) (ret Bool)
   (body
     (match o
-      ((SomeU8 _) (return true))
-      (NoneU8 (return false)))))
+      ((Some _) (return true))
+      (None (return false)))))
 
-(fn opt_u8_unwrap_or (params (w o OptU8) (w def_val U8)) (ret U8)
+(fn opt_u8_unwrap_or (params (w o (Opt U8)) (w def_val U8)) (ret U8)
   (body
     (match o
-      ((SomeU8 v) (return v))
-      (NoneU8 (return def_val)))))
+      ((Some v) (return v))
+      (None (return def_val)))))
 
-(fn opt_bool_is_some (params (w o OptBool)) (ret Bool)
+(fn opt_bool_is_some (params (w o (Opt Bool))) (ret Bool)
   (body
     (match o
-      ((SomeBool _) (return true))
-      (NoneBool (return false)))))
+      ((Some _) (return true))
+      (None (return false)))))
 
-(fn opt_bool_unwrap_or (params (w o OptBool) (w def_val Bool)) (ret Bool)
+(fn opt_bool_unwrap_or (params (w o (Opt Bool)) (w def_val Bool)) (ret Bool)
   (body
     (match o
-      ((SomeBool v) (return v))
-      (NoneBool (return def_val)))))
+      ((Some v) (return v))
+      (None (return def_val)))))
 
-(fn opt_sint_is_some (params (w o OptSInt)) (ret Bool)
+(fn opt_sint_is_some (params (w o (Opt SInt))) (ret Bool)
   (body
     (match o
-      ((SomeSInt _) (return true))
-      (NoneSInt (return false)))))
+      ((Some _) (return true))
+      (None (return false)))))
 
-(fn opt_sint_unwrap_or (params (w o OptSInt) (w def_val SInt)) (ret SInt)
+(fn opt_sint_unwrap_or (params (w o (Opt SInt)) (w def_val SInt)) (ret SInt)
   (body
     (match o
-      ((SomeSInt v) (return v))
-      (NoneSInt (return def_val)))))
+      ((Some v) (return v))
+      (None (return def_val)))))
 
 ; ---- Res* ------------------------------------------------------------------
 
-(fn res_u32_is_ok (params (w r ResU32)) (ret Bool)
+(fn res_u32_is_ok (params (w r (Res U32))) (ret Bool)
   (body
     (match r
-      ((OkU32 _) (return true))
-      ((ErrU32 _) (return false)))))
+      ((Ok _) (return true))
+      ((Err _) (return false)))))
 
-(fn res_u32_unwrap_or (params (w r ResU32) (w def_val U32)) (ret U32)
+(fn res_u32_unwrap_or (params (w r (Res U32)) (w def_val U32)) (ret U32)
   (body
     (match r
-      ((OkU32 v) (return v))
-      ((ErrU32 _) (return def_val)))))
+      ((Ok v) (return v))
+      ((Err _) (return def_val)))))
 
-(fn res_u32_err (params (w r ResU32)) (ret ErrCode)
+(fn res_u32_err (params (w r (Res U32))) (ret ErrCode)
   (body
     (match r
-      ((OkU32 _) (return ErrNone))
-      ((ErrU32 e) (return e)))))
+      ((Ok _) (return ErrNone))
+      ((Err e) (return e)))))
 
-(fn res_u8_is_ok (params (w r ResU8)) (ret Bool)
+(fn res_u8_is_ok (params (w r (Res U8))) (ret Bool)
   (body
     (match r
-      ((OkU8 _) (return true))
-      ((ErrU8 _) (return false)))))
+      ((Ok _) (return true))
+      ((Err _) (return false)))))
 
-(fn res_u8_unwrap_or (params (w r ResU8) (w def_val U8)) (ret U8)
+(fn res_u8_unwrap_or (params (w r (Res U8)) (w def_val U8)) (ret U8)
   (body
     (match r
-      ((OkU8 v) (return v))
-      ((ErrU8 _) (return def_val)))))
+      ((Ok v) (return v))
+      ((Err _) (return def_val)))))
 
-(fn res_u8_err (params (w r ResU8)) (ret ErrCode)
+(fn res_u8_err (params (w r (Res U8))) (ret ErrCode)
   (body
     (match r
-      ((OkU8 _) (return ErrNone))
-      ((ErrU8 e) (return e)))))
+      ((Ok _) (return ErrNone))
+      ((Err e) (return e)))))
 
-(fn res_bool_is_ok (params (w r ResBool)) (ret Bool)
+(fn res_bool_is_ok (params (w r (Res Bool))) (ret Bool)
   (body
     (match r
-      ((OkBool _) (return true))
-      ((ErrBool _) (return false)))))
+      ((Ok _) (return true))
+      ((Err _) (return false)))))
 
-(fn res_bool_unwrap_or (params (w r ResBool) (w def_val Bool)) (ret Bool)
+(fn res_bool_unwrap_or (params (w r (Res Bool)) (w def_val Bool)) (ret Bool)
   (body
     (match r
-      ((OkBool v) (return v))
-      ((ErrBool _) (return def_val)))))
+      ((Ok v) (return v))
+      ((Err _) (return def_val)))))
 
-(fn res_bool_err (params (w r ResBool)) (ret ErrCode)
+(fn res_bool_err (params (w r (Res Bool))) (ret ErrCode)
   (body
     (match r
-      ((OkBool _) (return ErrNone))
-      ((ErrBool e) (return e)))))
+      ((Ok _) (return ErrNone))
+      ((Err e) (return e)))))
 
-(fn res_sint_is_ok (params (w r ResSInt)) (ret Bool)
+(fn res_sint_is_ok (params (w r (Res SInt))) (ret Bool)
   (body
     (match r
-      ((OkSInt _) (return true))
-      ((ErrSInt _) (return false)))))
+      ((Ok _) (return true))
+      ((Err _) (return false)))))
 
-(fn res_sint_unwrap_or (params (w r ResSInt) (w def_val SInt)) (ret SInt)
+(fn res_sint_unwrap_or (params (w r (Res SInt)) (w def_val SInt)) (ret SInt)
   (body
     (match r
-      ((OkSInt v) (return v))
-      ((ErrSInt _) (return def_val)))))
+      ((Ok v) (return v))
+      ((Err _) (return def_val)))))
 
-(fn res_sint_err (params (w r ResSInt)) (ret ErrCode)
+(fn res_sint_err (params (w r (Res SInt))) (ret ErrCode)
   (body
     (match r
-      ((OkSInt _) (return ErrNone))
-      ((ErrSInt e) (return e)))))
+      ((Ok _) (return ErrNone))
+      ((Err e) (return e)))))
 
 (fn res_unit_is_ok (params (w r ResUnit)) (ret Bool)
   (body

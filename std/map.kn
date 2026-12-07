@@ -146,11 +146,11 @@
       (assign k k2))
     (dbuf_free entries)))
 
-(fn intmap_get (params (read m IntMap) (w key U32)) (ret OptU32)
+(fn intmap_get (params (read m IntMap) (w key U32)) (ret (Opt U32))
   (body
     (let (w cap) (dbuf_len (field m slots)))
     (let (w empty_tbl) (eq32 cap 0))
-    (if empty_tbl (then (return NoneU32)) (else))
+    (if empty_tbl (then (return None)) (else))
     (let (w mask) (sub32 cap 1))
     (let (w h) (hash_u32 key))
     (let (w idx0) (and32 h mask))
@@ -162,7 +162,7 @@
       (let (w sl) (dbuf_get (field m slots) idx))
       (let (w st) (get sl state))
       (let (w is_emp) (eq8 st 0))
-      (if is_emp (then (return NoneU32)) (else))
+      (if is_emp (then (return None)) (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
         (then
@@ -171,8 +171,7 @@
           (if eqk
             (then
               (let (w sv) (get sl val))
-              (let (w r) (SomeU32 sv))
-              (return r))
+              (return (Some sv)))
             (else)))
         (else))
       (let (w idx1) (add32 idx 1))
@@ -180,7 +179,7 @@
       (assign idx idx2)
       (let (w st2) (add32 step 1))
       (assign step st2))
-    (return NoneU32)))
+    (return None)))
 
 (fn intmap_contains (params (read m IntMap) (w key U32)) (ret Bool)
   (body
@@ -188,7 +187,7 @@
     (let (w r) (opt_u32_is_some opt))
     (return r)))
 
-(fn intmap_set (params (inout m IntMap) (w key U32) (w val U32)) (ret OptU32)
+(fn intmap_set (params (inout m IntMap) (w key U32) (w val U32)) (ret (Opt U32))
   (body
     (let (w cap0) (dbuf_len (field m slots)))
     (let (w used0) (get m used))
@@ -240,7 +239,7 @@
               (let (w u1) (add32 u0 1))
               (set! m used u1))
             (else))
-          (return NoneU32))
+          (return None))
         (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
@@ -252,8 +251,7 @@
               (let (w oldv) (get sl val))
               (let (w nsl) (IntMapSlot 1 key val))
               (dbuf_set (field m slots) idx nsl)
-              (let (w r) (SomeU32 oldv))
-              (return r))
+              (return (Some oldv)))
             (else)))
         (else
           (let (w no_t) (eq32 first_tomb cap))
@@ -272,13 +270,13 @@
         (let (w l1) (add32 l0 1))
         (set! m len l1))
       (else))
-    (return NoneU32)))
+    (return None)))
 
-(fn intmap_remove (params (inout m IntMap) (w key U32)) (ret OptU32)
+(fn intmap_remove (params (inout m IntMap) (w key U32)) (ret (Opt U32))
   (body
     (let (w cap) (dbuf_len (field m slots)))
     (let (w empty_tbl) (eq32 cap 0))
-    (if empty_tbl (then (return NoneU32)) (else))
+    (if empty_tbl (then (return None)) (else))
     (let (w mask) (sub32 cap 1))
     (let (w h) (hash_u32 key))
     (let (w idx0) (and32 h mask))
@@ -290,7 +288,7 @@
       (let (w sl) (dbuf_get (field m slots) idx))
       (let (w st) (get sl state))
       (let (w is_emp) (eq8 st 0))
-      (if is_emp (then (return NoneU32)) (else))
+      (if is_emp (then (return None)) (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
         (then
@@ -308,8 +306,7 @@
                   (let (w l1) (sub32 l0 1))
                   (set! m len l1))
                 (else))
-              (let (w r) (SomeU32 oldv))
-              (return r))
+              (return (Some oldv)))
             (else)))
         (else))
       (let (w idx1) (add32 idx 1))
@@ -317,7 +314,7 @@
       (assign idx idx2)
       (let (w st2) (add32 step 1))
       (assign step st2))
-    (return NoneU32)))
+    (return None)))
 
 (fn intmap_slot_count (params (read m IntMap)) (ret U32)
   (body
@@ -551,14 +548,14 @@
           (else (strmap_rehash (inout m) cap0))))
       (else))))
 
-(fn strmap_get_span (params (read m StrMap) (read src (DynBuf U8)) (w key_sp StrSpan)) (ret OptU32)
+(fn strmap_get_span (params (read m StrMap) (read src (DynBuf U8)) (w key_sp StrSpan)) (ret (Opt U32))
   (body
     (let (w valid) (span_valid (read src) key_sp))
     (let (w nval) (notb valid))
-    (if nval (then (return NoneU32)) (else))
+    (if nval (then (return None)) (else))
     (let (w cap) (dbuf_len (field m slots)))
     (let (w empty_tbl) (eq32 cap 0))
-    (if empty_tbl (then (return NoneU32)) (else))
+    (if empty_tbl (then (return None)) (else))
     (let (w mask) (sub32 cap 1))
     (let (w h) (hash_fnv1a_span (read src) key_sp))
     (let (w idx0) (and32 h mask))
@@ -570,7 +567,7 @@
       (let (w sl) (dbuf_get (field m slots) idx))
       (let (w st) (get sl state))
       (let (w is_emp) (eq8 st 0))
-      (if is_emp (then (return NoneU32)) (else))
+      (if is_emp (then (return None)) (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
         (then
@@ -578,8 +575,7 @@
           (if eq
             (then
               (let (w sv) (get sl val))
-              (let (w r) (SomeU32 sv))
-              (return r))
+              (return (Some sv)))
             (else)))
         (else))
       (let (w idx1) (add32 idx 1))
@@ -587,20 +583,20 @@
       (assign idx idx2)
       (let (w st2) (add32 step 1))
       (assign step st2))
-    (return NoneU32)))
+    (return None)))
 
-(fn strmap_get_buf (params (read m StrMap) (read key (DynBuf U8))) (ret OptU32)
+(fn strmap_get_buf (params (read m StrMap) (read key (DynBuf U8))) (ret (Opt U32))
   (body
     (let (w klen) (dbuf_len key))
     (let (w sp) (StrSpan 0 klen))
     (let (w r) (strmap_get_span (read m) (read key) sp))
     (return r)))
 
-(fn strmap_get_str (params (read m StrMap) (w key Str)) (ret OptU32)
+(fn strmap_get_str (params (read m StrMap) (w key Str)) (ret (Opt U32))
   (body
     (let (w cap) (dbuf_len (field m slots)))
     (let (w empty_tbl) (eq32 cap 0))
-    (if empty_tbl (then (return NoneU32)) (else))
+    (if empty_tbl (then (return None)) (else))
     (let (w mask) (sub32 cap 1))
     (let (w h) (hash_fnv1a_str key))
     (let (w idx0) (and32 h mask))
@@ -612,7 +608,7 @@
       (let (w sl) (dbuf_get (field m slots) idx))
       (let (w st) (get sl state))
       (let (w is_emp) (eq8 st 0))
-      (if is_emp (then (return NoneU32)) (else))
+      (if is_emp (then (return None)) (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
         (then
@@ -620,8 +616,7 @@
           (if eq
             (then
               (let (w sv) (get sl val))
-              (let (w r) (SomeU32 sv))
-              (return r))
+              (return (Some sv)))
             (else)))
         (else))
       (let (w idx1) (add32 idx 1))
@@ -629,7 +624,7 @@
       (assign idx idx2)
       (let (w st2) (add32 step 1))
       (assign step st2))
-    (return NoneU32)))
+    (return None)))
 
 (fn strmap_contains_str (params (read m StrMap) (w key Str)) (ret Bool)
   (body
@@ -643,7 +638,7 @@
     (let (w r) (opt_u32_is_some opt))
     (return r)))
 
-(fn strmap_set_str (params (inout m StrMap) (w key Str) (w val U32)) (ret OptU32)
+(fn strmap_set_str (params (inout m StrMap) (w key Str) (w val U32)) (ret (Opt U32))
   (body
     (strmap_maybe_rehash (inout m))
     (let (w cap) (dbuf_len (field m slots)))
@@ -680,7 +675,7 @@
               (let (w u1) (add32 u0 1))
               (set! m used u1))
             (else))
-          (return NoneU32))
+          (return None))
         (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
@@ -693,8 +688,7 @@
               (let (w klen) (get sl key_len))
               (let (w nsl) (StrMapSlot 1 h koff klen val))
               (dbuf_set (field m slots) idx nsl)
-              (let (w r) (SomeU32 oldv))
-              (return r))
+              (return (Some oldv)))
             (else)))
         (else
           (let (w no_t) (eq32 first_tomb cap))
@@ -716,9 +710,9 @@
         (let (w l1) (add32 l0 1))
         (set! m len l1))
       (else))
-    (return NoneU32)))
+    (return None)))
 
-(fn strmap_set_buf (params (inout m StrMap) (read key (DynBuf U8)) (w val U32)) (ret OptU32)
+(fn strmap_set_buf (params (inout m StrMap) (read key (DynBuf U8)) (w val U32)) (ret (Opt U32))
   (body
     (strmap_maybe_rehash (inout m))
     (let (w cap) (dbuf_len (field m slots)))
@@ -756,7 +750,7 @@
               (let (w u1) (add32 u0 1))
               (set! m used u1))
             (else))
-          (return NoneU32))
+          (return None))
         (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
@@ -768,8 +762,7 @@
               (let (w koff) (get sl key_off))
               (let (w nsl) (StrMapSlot 1 h koff klen val))
               (dbuf_set (field m slots) idx nsl)
-              (let (w r) (SomeU32 oldv))
-              (return r))
+              (return (Some oldv)))
             (else)))
         (else
           (let (w no_t) (eq32 first_tomb cap))
@@ -790,13 +783,13 @@
         (let (w l1) (add32 l0 1))
         (set! m len l1))
       (else))
-    (return NoneU32)))
+    (return None)))
 
-(fn strmap_remove_str (params (inout m StrMap) (w key Str)) (ret OptU32)
+(fn strmap_remove_str (params (inout m StrMap) (w key Str)) (ret (Opt U32))
   (body
     (let (w cap) (dbuf_len (field m slots)))
     (let (w empty_tbl) (eq32 cap 0))
-    (if empty_tbl (then (return NoneU32)) (else))
+    (if empty_tbl (then (return None)) (else))
     (let (w mask) (sub32 cap 1))
     (let (w h) (hash_fnv1a_str key))
     (let (w idx0) (and32 h mask))
@@ -808,7 +801,7 @@
       (let (w sl) (dbuf_get (field m slots) idx))
       (let (w st) (get sl state))
       (let (w is_emp) (eq8 st 0))
-      (if is_emp (then (return NoneU32)) (else))
+      (if is_emp (then (return None)) (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
         (then
@@ -825,8 +818,7 @@
                   (let (w l1) (sub32 l0 1))
                   (set! m len l1))
                 (else))
-              (let (w r) (SomeU32 oldv))
-              (return r))
+              (return (Some oldv)))
             (else)))
         (else))
       (let (w idx1) (add32 idx 1))
@@ -834,13 +826,13 @@
       (assign idx idx2)
       (let (w st2) (add32 step 1))
       (assign step st2))
-    (return NoneU32)))
+    (return None)))
 
-(fn strmap_remove_buf (params (inout m StrMap) (read key (DynBuf U8))) (ret OptU32)
+(fn strmap_remove_buf (params (inout m StrMap) (read key (DynBuf U8))) (ret (Opt U32))
   (body
     (let (w cap) (dbuf_len (field m slots)))
     (let (w empty_tbl) (eq32 cap 0))
-    (if empty_tbl (then (return NoneU32)) (else))
+    (if empty_tbl (then (return None)) (else))
     (let (w mask) (sub32 cap 1))
     (let (w klen) (dbuf_len key))
     (let (w key_sp) (StrSpan 0 klen))
@@ -854,7 +846,7 @@
       (let (w sl) (dbuf_get (field m slots) idx))
       (let (w st) (get sl state))
       (let (w is_emp) (eq8 st 0))
-      (if is_emp (then (return NoneU32)) (else))
+      (if is_emp (then (return None)) (else))
       (let (w is_occ) (eq8 st 1))
       (if is_occ
         (then
@@ -871,8 +863,7 @@
                   (let (w l1) (sub32 l0 1))
                   (set! m len l1))
                 (else))
-              (let (w r) (SomeU32 oldv))
-              (return r))
+              (return (Some oldv)))
             (else)))
         (else))
       (let (w idx1) (add32 idx 1))
@@ -880,7 +871,7 @@
       (assign idx idx2)
       (let (w st2) (add32 step 1))
       (assign step st2))
-    (return NoneU32)))
+    (return None)))
 
 (fn strmap_slot_count (params (read m StrMap)) (ret U32)
   (body

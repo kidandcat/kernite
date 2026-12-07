@@ -2385,10 +2385,13 @@
         (let (w r) (ExprRes false 0 ty csp false 0))
         (return r))
       (else))
-    (let (w si) (find_struct (read c) hsp))
-    (let (w _a181) (ne32 si none))
+    (let (w sname) (rt_resolve_struct (inout c) e hsp arg_off nargs has_exp exp_v))
+    (let (w she) (get c has_err))
+    (if she (then (return (ExprRes false 0 0 0 false 0))))
+    (let (w _a181) (ne32 sname none))
     (if _a181
       (then
+        (let (w si) (find_struct (read c) sname))
         (let (w sd) (dbuf_get (field c structs) si))
         (let (w fs) (get sd fstart))
         (let (w fl) (get sd flen))
@@ -2399,7 +2402,7 @@
             (let (w r) (ExprRes false 0 0 0 false 0))
             (return r))
           (else))
-        (let (w snc) (c_ident_span (inout c) hsp))
+        (let (w snc) (c_ident_span (inout c) sname))
         (let (1 tmp) (dbuf_new U8 64))
         (dbuf_push tmp '(')
         (span_push_to (read c) (inout tmp) snc)
@@ -2431,11 +2434,13 @@
         (if _a189 (then (dbuf_free tmp) (let (w r) (ExprRes false 0 0 0 false 0)) (return r)) (else))
         (let (w csp) (pool_intern_buf (inout c) (read tmp)))
         (dbuf_free tmp)
-        (let (w ty) (mk_val (inout c) VlStruct hsp 0 0 0))
+        (let (w ty) (mk_val (inout c) VlStruct sname 0 0 0))
         (let (w r) (ExprRes false 0 ty csp false 0))
         (return r))
       (else))
-    (let (w vi) (find_variant (read c) hsp))
+    (let (w vi) (rt_resolve_variant (inout c) e hsp arg_off nargs has_exp exp_v))
+    (let (w vhe) (get c has_err))
+    (if vhe (then (return (ExprRes false 0 0 0 false 0))))
     (let (w _a190) (ne32 vi none))
     (if _a190
       (then
@@ -2802,7 +2807,11 @@
     (if is_st (then (return true)) (else))
     (let (w vi) (find_variant (read c) hsp))
     (let (w is_v) (ne32 vi none))
-    (return is_v)))
+    (if is_v (then (return true)))
+    (let (w gi) (find_generic (read c) hsp))
+    (if (ne32 gi none) (then (return true)))
+    (let (w gv) (find_gvariant (read c) hsp))
+    (return (ne32 gv none))))
 
 ; True if `e` is a list headed by a lowercase name that nothing defines: it is
 ; hoisted like a call so the let reports "unknown function ... did you mean".
@@ -2838,6 +2847,8 @@
 ; erased, read or inout: such arguments are never hoisted.
 (fn anf_arg_erased (params (read c Comp) (w hsp U32) (w argi U32)) (ret Bool)
   (body
+    ; The type argument of dbuf_new may look like a call: (dbuf_new (Opt U32) 4).
+    (if (andb (eq32 argi 1) (span_eq_str (read c) hsp "dbuf_new")) (then (return true)))
     (let (w none) (none_id))
     (let (w fi) (find_fn (read c) hsp))
     (let (w not_fn) (eq32 fi none))
@@ -2910,9 +2921,43 @@
     (dbuf_free kids)
     (return r)))
 
+; Expected type of the value in (return e): the fn's return type unless Unit.
+(fn anf_ret_exp (params (inout c Comp)) (ret U32)
+  (body
+    (let (w rv) (get c fn_ret))
+    (let (w nd) (dbuf_get (field c vals) rv))
+    (let (w tg) (get nd tag))
+    (match tg
+      (VlUnit (return (none_id)))
+      (_ (return rv)))))
+
+; Expected type of kid `argi` of a call to fn `hsp` when that parameter's type
+; is a named struct/enum (other types may depend on earlier arguments).
+(fn anf_arg_exp (params (inout c Comp) (w hsp U32) (w argi U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w fi) (find_fn (read c) hsp))
+    (if (eq32 fi none) (then (return none)))
+    (if (eq32 argi 0) (then (return none)))
+    (let (w sig) (dbuf_get (field c fns) fi))
+    (let (w plen) (get sig plen))
+    (let (w pix) (sub32 argi 1))
+    (if (ge32 pix plen) (then (return none)))
+    (let (w ps) (get sig pstart))
+    (let (w pd) (dbuf_get (field c fn_params) (add32 ps pix)))
+    (let (w tt) (get pd ty_tm))
+    (let (w tn) (dbuf_get (field c terms) tt))
+    (let (w tg) (get tn tag))
+    (let (w a) (get tn a))
+    (match tg
+      (TmStruct (return (mk_val (inout c) VlStruct a 0 0 0)))
+      (TmEnum (return (mk_val (inout c) VlEnum a 0 0 0)))
+      (_ (return none)))))
+
 ; Binds call `e` to a fresh temporary (checking the binding right away) and
-; returns an atom naming it.
-(fn anf_hoist (params (inout c Comp) (w e U32)) (ret U32)
+; returns an atom naming it. `exp` (or none_id) is the type the value is
+; expected to have, used like a let annotation (it picks generic instances).
+(fn anf_hoist (params (inout c Comp) (w e U32) (w exp U32)) (ret U32)
   (body
     (let (1 nb) (dbuf_new U8 16))
     (buf_push_str (inout nb) "_anf")
@@ -2938,6 +2983,7 @@
     (let (w flat) (anf_flatten_stmt (inout c) let_s))
     (let (w he) (get c has_err))
     (if he (then (return e)) (else))
+    (set! c anf_exp exp)
     (let (w _d) (rt_stmt (inout c) flat))
     (let (w shows) (add32 e 1))
     (let (w use_at) (sexp_mk_atom (inout c) e name_sp shows))
@@ -2983,7 +3029,7 @@
       (let (w hoist) (andb is_call keep))
       (if hoist
         (then
-          (let (w t) (anf_hoist (inout c) k))
+          (let (w t) (anf_hoist (inout c) k (anf_arg_exp (inout c) hsp i)))
           (let (w he) (get c has_err))
           (if he (then (return e)) (else))
           (let (w nc) (sexp_replace_kid (inout c) cur i t))
@@ -2993,8 +3039,9 @@
       (assign i i2))
     (return cur)))
 
-; Hoists kid `idx` of statement `s` if it is a nested call.
-(fn anf_flatten_kid (params (inout c Comp) (w s U32) (w idx U32)) (ret U32)
+; Hoists kid `idx` of statement `s` if it is a nested call; `exp` as in
+; anf_hoist.
+(fn anf_flatten_kid (params (inout c Comp) (w s U32) (w idx U32) (w exp U32)) (ret U32)
   (body
     (let (w n) (sexp_list_len (read c) s))
     (let (w short) (le32 n idx))
@@ -3002,7 +3049,7 @@
     (let (w k) (sexp_list_get (read c) s idx))
     (let (w is_call) (anf_is_call (read c) k))
     (if is_call (then) (else (return s)))
-    (let (w t) (anf_hoist (inout c) k))
+    (let (w t) (anf_hoist (inout c) k exp))
     (let (w he) (get c has_err))
     (if he (then (return s)) (else))
     (let (w r) (sexp_replace_kid (inout c) s idx t))
@@ -3142,24 +3189,24 @@
         (return r))
       (else))
     (let (w is_ret) (span_eq_str (read c) hsp "return"))
-    (if is_ret (then (let (w r1) (anf_flatten_kid (inout c) s 1)) (return r1)) (else))
+    (if is_ret (then (let (w r1) (anf_flatten_kid (inout c) s 1 (anf_ret_exp (inout c)))) (return r1)) (else))
     (let (w is_if) (span_eq_str (read c) hsp "if"))
     (if is_if
       (then
-        (let (w r2) (anf_flatten_kid (inout c) s 1))
+        (let (w r2) (anf_flatten_kid (inout c) s 1 (none_id)))
         (let (w r2b) (anf_add_else (inout c) r2))
         (return r2b))
       (else))
     (let (w is_wh) (span_eq_str (read c) hsp "while"))
     (if is_wh (then (let (w r7) (anf_while_cond (inout c) s)) (return r7)) (else))
     (let (w is_mt) (span_eq_str (read c) hsp "match"))
-    (if is_mt (then (let (w r8) (anf_flatten_kid (inout c) s 1)) (return r8)) (else))
+    (if is_mt (then (let (w r8) (anf_flatten_kid (inout c) s 1 (none_id))) (return r8)) (else))
     (let (w is_asg) (span_eq_str (read c) hsp "assign"))
-    (if is_asg (then (let (w r3) (anf_flatten_kid (inout c) s 2)) (return r3)) (else))
+    (if is_asg (then (let (w r3) (anf_flatten_kid (inout c) s 2 (none_id))) (return r3)) (else))
     (let (w is_var) (span_eq_str (read c) hsp "var"))
-    (if is_var (then (let (w r6) (anf_flatten_kid (inout c) s 3)) (return r6)) (else))
+    (if is_var (then (let (w r6) (anf_flatten_kid (inout c) s 3 (none_id))) (return r6)) (else))
     (let (w is_set) (span_eq_str (read c) hsp "set!"))
-    (if is_set (then (let (w r4) (anf_flatten_kid (inout c) s 3)) (return r4)) (else))
+    (if is_set (then (let (w r4) (anf_flatten_kid (inout c) s 3 (none_id))) (return r4)) (else))
     (let (w is_call) (anf_is_call (read c) s))
     (if is_call (then (let (w r5) (anf_flatten_args (inout c) s 1)) (return r5)) (else))
     (return s)))
@@ -3201,7 +3248,7 @@
     (return r)))
 
 ; (try x e cleanup...) at kid `i` of block `parent`. `e` must produce a
-; two-variant enum (success first, failure second, like ResU32 or OptU32).
+; two-variant enum (success first, failure second, like (Res U32) or (Opt U32)).
 ; On success x is bound to the payload and the rest of the block runs; on
 ; failure the cleanup statements run and the fn returns the second variant of
 ; its own return type, carrying the error payload. Lowered to
@@ -3226,7 +3273,7 @@
         (let (w is_unk) (anf_is_unknown_call (read c) e))
         (let (w callish) (orb is_call is_unk))
         (if callish (then) (else (err_at (inout c) e "try expects a variable or a call") (return false)))
-        (let (w t) (anf_hoist (inout c) e))
+        (let (w t) (anf_hoist (inout c) e (none_id)))
         (let (w he) (get c has_err))
         (if he (then (return false)) (else))
         (assign scrut t)))
@@ -3244,7 +3291,7 @@
         (let (w es) (err_at_start (inout c) e))
         (if es
           (then
-            (err_append_str (inout c) "try expects a two-variant enum (success first, failure second, like ResU32 or OptU32), found ")
+            (err_append_str (inout c) "try expects a two-variant enum (success first, failure second, like (Res U32) or (Opt U32)), found ")
             (let (1 tb) (dbuf_new U8 32))
             (let (w ctx) (rt_ctx_snapshot (inout c)))
             (ctx_show_val_to_buf (inout c) ctx sty (inout tb))
@@ -3258,7 +3305,7 @@
     (let (w r_bad) (eq32 rei none))
     (if r_bad
       (then
-        (err_at (inout c) s "try needs the enclosing fn to return a two-variant enum whose second variant carries the failure (like ResU32)")
+        (err_at (inout c) s "try needs the enclosing fn to return a two-variant enum whose second variant carries the failure (like (Res U32))")
         (return false))
       (else))
     (let (w sed) (dbuf_get (field c enums) sei))
@@ -4024,6 +4071,10 @@
         (if _a410 (then (return false)) (else))
         (var has_ann Bool false)
         (var ann_v U32 0)
+        (let (w none_x) (none_id))
+        (let (w aexp) (get c anf_exp))
+        (set! c anf_exp none_x)
+        (if (ne32 aexp none_x) (then (assign has_ann true) (assign ann_v aexp)))
         (let (w _a411) (eq32 blen 3))
         (if _a411
           (then
@@ -5249,6 +5300,8 @@
 
 (fn rt_check_fn_body (params (inout c Comp) (w d U32) (w name U32) (w proto U32)) (ret Bool)
   (body
+    (let (w no_exp) (none_id))
+    (set! c anf_exp no_exp)
     (let (w fi) (find_fn (read c) name))
     (let (w sig) (dbuf_get (field c fns) fi))
     (let (w pstart) (get sig pstart))

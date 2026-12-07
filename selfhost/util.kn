@@ -308,6 +308,9 @@
     (let (w off) (get sp off))
     (let (w len) (get sp len))
     (var i U32 0)
+    ; A generic instance "(Opt U32)" becomes Opt_U32_.
+    (if (gt32 len 0)
+      (then (if (eq8 (dbuf_get (field c pool) off) '(') (then (assign i 1)))))
     (while true
       (let (w done) (ge32 i len))
       (if done (then (break)) (else))
@@ -646,7 +649,7 @@
     (let (w k05) (eq32 k 5)) (if k05 (then (return "names are global across imported files; rename one definition")) (else))
     (let (w k06) (eq32 k 6)) (if k06 (then (return "`kernc sig <file> <name>` prints the expected parameters")) (else))
     (let (w k07) (eq32 k 7)) (if k07 (then (return "convert explicitly with (cast T x) (wraps modulo 2^width) after checking (fits T x) if needed, or pass a value of the expected type")) (else))
-    (let (w k08) (eq32 k 8)) (if k08 (then (return "annotate the expression with (the T e)")) (else))
+    (let (w k08) (eq32 k 8)) (if k08 (then (return "give the binding a type, (let (w x (Opt U32)) None), or annotate a term with (the T e)")) (else))
     (let (w k09) (eq32 k 9)) (if k09 (then (return "get an index proof with (if_lt (h i n) (then ...) (else ...)) or index with a (Fin n)")) (else))
     (let (w k10) (eq32 k 10)) (if k10 (then (return "each recursive call must take a structural subterm (the k of (S k), the tail of cons) of a matched argument; use while in fn")) (else))
     (let (w k11) (eq32 k 11)) (if k11 (then (return "add the missing clauses or one wildcard clause (_ ...)")) (else))

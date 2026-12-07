@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=50
+TOTAL=51
 
 check_no_runtime() {
     local cfile="$1"
@@ -660,8 +660,8 @@ cat << 'EOF' > "$OUT_DIR/std_result.kn"
     (let (w c1_ok) (ord_eq c1 OrdLt))
     (if c1_ok (then) (else (return 101)))
 
-    (let (w ou1) (SomeU32 77))
-    (let (w ou2) NoneU32)
+    (let (w ou1) (Some 77))
+    (let (w ou2 (Opt U32)) None)
     (let (w o1s) (opt_u32_is_some ou1))
     (if o1s (then) (else (return 102)))
     (let (w o2s) (opt_u32_is_some ou2))
@@ -673,25 +673,25 @@ cat << 'EOF' > "$OUT_DIR/std_result.kn"
     (let (w u2ok) (eq32 u2 5))
     (if u2ok (then) (else (return 105)))
 
-    (let (w o8) (SomeU8 'A'))
+    (let (w o8 (Opt U8)) (Some 'A'))
     (let (w o8v) (opt_u8_unwrap_or o8 'Z'))
     (let (w o8ok) (eq8 o8v 'A'))
     (if o8ok (then) (else (return 106)))
 
-    (let (w ob1) (SomeBool true))
-    (let (w ob2) NoneBool)
+    (let (w ob1) (Some true))
+    (let (w ob2 (Opt Bool)) None)
     (let (w bv1) (opt_bool_unwrap_or ob1 false))
     (if bv1 (then) (else (return 107)))
     (let (w bv2) (opt_bool_unwrap_or ob2 false))
     (if bv2 (then (return 108)) (else))
 
-    (let (w os1) (SomeSInt n5))
+    (let (w os1) (Some n5))
     (let (w os1v) (opt_sint_unwrap_or os1 z0))
     (let (w os_ok) (sint_eq os1v n5))
     (if os_ok (then) (else (return 109)))
 
-    (let (w ru1) (OkU32 19))
-    (let (w ru2) (ErrU32 ErrEof))
+    (let (w ru1) (Ok 19))
+    (let (w ru2 (Res U32)) (Err ErrEof))
     (let (w ru1_ok) (res_u32_is_ok ru1))
     (if ru1_ok (then) (else (return 110)))
     (let (w ru1v) (res_u32_unwrap_or ru1 0))
@@ -701,17 +701,17 @@ cat << 'EOF' > "$OUT_DIR/std_result.kn"
     (let (w ru2e_ok) (err_code_eq ru2e ErrEof))
     (if ru2e_ok (then) (else (return 112)))
 
-    (let (w r8) (OkU8 'k'))
+    (let (w r8 (Res U8)) (Ok 'k'))
     (let (w r8v) (res_u8_unwrap_or r8 'x'))
     (let (w r8ok) (eq8 r8v 'k'))
     (if r8ok (then) (else (return 113)))
 
-    (let (w rb) (OkBool true))
+    (let (w rb) (Ok true))
     (let (w rbv) (res_bool_unwrap_or rb false))
     (if rbv (then) (else (return 114)))
 
-    (let (w rs1) (OkSInt n5))
-    (let (w rs2) (ErrSInt ErrType))
+    (let (w rs1) (Ok n5))
+    (let (w rs2 (Res SInt)) (Err ErrType))
     (let (w rs1_ok) (res_sint_is_ok rs1))
     (if rs1_ok (then) (else (return 115)))
     (let (w rs2e) (res_sint_err rs2))
@@ -790,7 +790,7 @@ cat << 'EOF' > "$OUT_DIR/std_str.kn"
     (let (1 sl_res) (buf_slice (read b1) t_off t_len))
     (dbuf_free b1)
     (match sl_res
-      ((OkBuf sl)
+      ((Ok sl)
         (buf_to_lower_inplace (inout sl))
         (let (w eq_lo) (buf_eq_str (read sl) "hello, world!"))
         (if eq_lo (then) (else (dbuf_free sl) (return 103)))
@@ -800,11 +800,11 @@ cat << 'EOF' > "$OUT_DIR/std_str.kn"
         (let (1 oob_res) (buf_slice (read sl) 4294967290 20))
         (dbuf_free sl)
         (match oob_res
-          ((OkBuf b_bad) (dbuf_free b_bad) (return 105))
-          ((ErrBuf e_oob)
+          ((Ok b_bad) (dbuf_free b_bad) (return 105))
+          ((Err e_oob)
             (let (w e_ok) (err_code_eq e_oob ErrOutOfBounds))
             (if e_ok (then) (else (return 106))))))
-      ((ErrBuf _) (return 107)))
+      ((Err _) (return 107)))
 
     (let (1 fmt) (dbuf_new U8 64))
     (buf_push_u32 (inout fmt) 0)
@@ -1326,8 +1326,8 @@ cat << 'EOF' > "$OUT_DIR/std_io.kn"
 
     (let (1 fval) (cli_flag_value "--name"))
     (match fval
-      ((ErrBuf _) (return 94))
-      ((OkBuf nv)
+      ((Err _) (return 94))
+      ((Ok nv)
         (stdout_write_str "arg:")
         (stdout_writeln_buf (read nv))
         (dbuf_free nv)))
@@ -1408,8 +1408,8 @@ cat << 'EOF' > "$OUT_DIR/std_fs.kn"
 
     (let (1 af) (fs_open_append_buf (read src_p)))
     (match af
-      ((ErrFile _) (dbuf_free src_p) (dbuf_free dst_p) (return 95))
-      ((OkFile f)
+      ((Err _) (dbuf_free src_p) (dbuf_free dst_p) (return 95))
+      ((Ok f)
         (let (w ap) (fs_write_file_str (inout f) " world!"))
         (fs_close f)
         (let (w ap_ok) (res_unit_is_ok ap))
@@ -1421,16 +1421,16 @@ cat << 'EOF' > "$OUT_DIR/std_fs.kn"
 
     (let (1 rb) (fs_read_file_buf (read dst_p)))
     (match rb
-      ((ErrBuf _) (dbuf_free src_p) (dbuf_free dst_p) (return 98))
-      ((OkBuf data)
+      ((Err _) (dbuf_free src_p) (dbuf_free dst_p) (return 98))
+      ((Ok data)
         (let (w eq) (buf_eq_str (read data) "hello world!"))
         (dbuf_free data)
         (if eq (then) (else (dbuf_free src_p) (dbuf_free dst_p) (return 99)))))
 
     (let (1 rf) (fs_open_read_buf (read dst_p)))
     (match rf
-      ((ErrFile _) (dbuf_free src_p) (dbuf_free dst_p) (return 100))
-      ((OkFile f)
+      ((Err _) (dbuf_free src_p) (dbuf_free dst_p) (return 100))
+      ((Ok f)
         (let (w ob0) (fs_read_byte (inout f)))
         (let (w b0) (opt_u8_unwrap_or ob0 0))
         (let (1 rest) (dbuf_new U8 32))
@@ -1444,8 +1444,8 @@ cat << 'EOF' > "$OUT_DIR/std_fs.kn"
 
     (let (1 missing) (fs_open_read_str "definitely_nonexistent_kernite_file_xyz.tmp"))
     (match missing
-      ((OkFile f) (fs_close f) (dbuf_free src_p) (dbuf_free dst_p) (return 102))
-      ((ErrFile code)
+      ((Ok f) (fs_close f) (dbuf_free src_p) (dbuf_free dst_p) (return 102))
+      ((Err code)
         (let (w ec_ok) (err_code_eq code ErrIo))
         (if ec_ok (then) (else (dbuf_free src_p) (dbuf_free dst_p) (return 103)))))
 
@@ -1602,8 +1602,8 @@ cat << EOF > "$ALL_DIR/main.kn"
     (if aok (then) (else (return 91)))
     (let (1 p_res) (cli_arg 1))
     (match p_res
-      ((ErrBuf _) (return 92))
-      ((OkBuf fpath)
+      ((Err _) (return 92))
+      ((Ok fpath)
         (let (1 sm) (strmap_new))
         (let (w _) (strmap_set_str (inout sm) "alpha" 7))
         (let (w _2) (strmap_set_str (inout sm) "beta" 35))
@@ -1668,11 +1668,11 @@ cat << EOF > "$ALL_DIR/main.kn"
         (let (1 dbr) (db_open_buf (read dbp)))
         (var db_ok Bool false)
         (match dbr
-          ((ErrDb _) (assign db_ok false))
-          ((OkDb db)
+          ((Err _) (assign db_ok false))
+          ((Ok db)
             (let (1 dr1) (db_exec (inout db) "CREATE TABLE t (v INT PRIMARY KEY)"))
             (var d1ok Bool false)
-            (match dr1 ((OkDbResult res1) (assign d1ok true) (db_result_free res1)) ((ErrDbResult _)))
+            (match dr1 ((Ok res1) (assign d1ok true) (db_result_free res1)) ((Err _)))
             (let (1 dr2) (db_exec (inout db) "INSERT INTO t VALUES (42)"))
             (res_db_result_free dr2)
             (let (w kpr) (db_kv_put_str (inout db) "k1" "v1"))
@@ -1729,8 +1729,8 @@ cat << EOF > "$ALL_DIR/main.kn"
         (dbuf_free dpkt)
         (var dns_ok Bool false)
         (match dmsg_r
-          ((ErrDnsMessage _) (assign dns_ok false))
-          ((OkDnsMessage dmsg)
+          ((Err _) (assign dns_ok false))
+          ((Ok dmsg)
             (let (w qc) (dns_msg_question_count (read dmsg)))
             (let (w qok) (eq32 qc 1))
             (dns_msg_free dmsg)
@@ -1755,8 +1755,8 @@ cat << EOF > "$ALL_DIR/main.kn"
         (dbuf_free hwire)
         (var h_good Bool false)
         (match hparsed
-          ((ErrHttpReq _) (assign h_good false))
-          ((OkHttpReq hr2)
+          ((Err _) (assign h_good false))
+          ((Ok hr2)
             (let (w teq) (buf_eq_str (read (field hr2 target)) "/check"))
             (let (w beq) (buf_eq (read (field hr2 body)) (read json_bytes)))
             (http_req_free hr2)
@@ -1776,8 +1776,8 @@ cat << EOF > "$ALL_DIR/main.kn"
         (if rmok (then) (else (res_buf_free rres) (return 94)))
 
         (match rres
-          ((ErrBuf _) (return 95))
-          ((OkBuf loaded)
+          ((Err _) (return 95))
+          ((Ok loaded)
             (let (w d2) (sha256_buf (read loaded)))
             (dbuf_free loaded)
             (let (w deq) (sha256_digest_eq d1 d2))
@@ -1874,8 +1874,8 @@ assert_fails std_neg_pager \
   (body
     (let (1 pr) (pager_open_str \"x.db\"))
     (match pr
-      ((ErrPager _) (return 0))
-      ((OkPager p) (return 0)))))" \
+      ((Err _) (return 0))
+      ((Ok p) (return 0)))))" \
 "is never consumed"
 
 assert_fails std_neg_respager \
@@ -1889,8 +1889,8 @@ assert_fails std_neg_db \
   (body
     (let (1 dr) (db_open_str \"x.db\"))
     (match dr
-      ((ErrDb _) (return 0))
-      ((OkDb d) (return 0)))))" \
+      ((Err _) (return 0))
+      ((Ok d) (return 0)))))" \
 "is never consumed"
 
 assert_fails std_neg_resdb \
@@ -1904,11 +1904,11 @@ assert_fails std_neg_dbres \
   (body
     (let (1 dr) (db_open_str \"x.db\"))
     (match dr
-      ((ErrDb _) (return 0))
-      ((OkDb db)
+      ((Err _) (return 0))
+      ((Ok db)
         (let (1 rr) (db_exec (inout db) \"CREATE TABLE t (x INT)\"))
         (db_close db)
-        (match rr ((ErrDbResult _) (return 0)) ((OkDbResult res) (return 0)))))))" \
+        (match rr ((Err _) (return 0)) ((Ok res) (return 0)))))))" \
 "is never consumed"
 
 assert_fails std_neg_resdbres \
@@ -1917,8 +1917,8 @@ assert_fails std_neg_resdbres \
   (body
     (let (1 dr) (db_open_str \"x.db\"))
     (match dr
-      ((ErrDb _) (return 0))
-      ((OkDb db)
+      ((Err _) (return 0))
+      ((Ok db)
         (let (1 rr) (db_exec (inout db) \"CREATE TABLE t (x INT)\"))
         (db_close db)
         (return 0)))))" \
@@ -1940,7 +1940,7 @@ assert_fails std_neg_dns_msg \
     (let (w _q) (dns_build_query_a 1 \"a.com\" (inout pkt)))
     (let (1 mr) (dns_parse_message (read pkt)))
     (dbuf_free pkt)
-    (match mr ((ErrDnsMessage _) (return 0)) ((OkDnsMessage m) (return 0)))))" \
+    (match mr ((Err _) (return 0)) ((Ok m) (return 0)))))" \
 "is never consumed"
 
 assert_fails std_neg_res_dns \
@@ -2329,27 +2329,27 @@ cat << 'EOF' > "$OUT_DIR/std_net_tcp.kn"
     ; Port 0 connect must fail cleanly
     (let (1 badc) (tcp_connect_str "127.0.0.1" 0))
     (match badc
-      ((OkSocket s) (tcp_close s) (return 91))
-      ((ErrSocket e)
+      ((Ok s) (tcp_close s) (return 91))
+      ((Err e)
         (let (w ok) (err_code_eq e ErrInvalid))
         (if ok (then) (else (return 92)))))
 
     (let (1 lr) (tcp_listen_loopback 0))
     (match lr
-      ((ErrSocket _) (return 93))
-      ((OkSocket listener)
+      ((Err _) (return 93))
+      ((Ok listener)
         (let (w port) (tcp_local_port (read listener)))
         (let (w pok) (gt32 port 0))
         (if pok (then) (else (tcp_close listener) (return 94)))
 
         (let (1 cr) (tcp_connect_str "127.0.0.1" port))
         (match cr
-          ((ErrSocket _) (tcp_close listener) (return 95))
-          ((OkSocket cli)
+          ((Err _) (tcp_close listener) (return 95))
+          ((Ok cli)
             (let (1 ar) (tcp_accept (inout listener)))
             (match ar
-              ((ErrSocket _) (tcp_close cli) (tcp_close listener) (return 96))
-              ((OkSocket srv)
+              ((Err _) (tcp_close cli) (tcp_close listener) (return 96))
+              ((Ok srv)
                 (let (w sres) (tcp_send_str (inout cli) "hello_kernite"))
                 (let (w sok) (res_unit_is_ok sres))
                 (if sok (then) (else (tcp_close srv) (tcp_close cli) (tcp_close listener) (return 97)))
@@ -2392,8 +2392,8 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
     (let (1 pr0) (http_parse_request_buf (read raw0)))
     (dbuf_free raw0)
     (match pr0
-      ((ErrHttpReq _) (return 101))
-      ((OkHttpReq req)
+      ((Err _) (return 101))
+      ((Ok req)
         (let (w m_ok) (buf_eq_str (read (field req method)) "GET"))
         (let (w t_ok) (buf_eq_str (read (field req target)) "/"))
         (let (w v_ok) (buf_eq_str (read (field req version)) "HTTP/1.1"))
@@ -2410,8 +2410,8 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
     (let (1 prc) (http_parse_response_buf (read rawc)))
     (dbuf_free rawc)
     (match prc
-      ((ErrHttpResp _) (return 103))
-      ((OkHttpResp resp)
+      ((Err _) (return 103))
+      ((Ok resp)
         (let (w st) (get resp status))
         (let (w stok) (eq32 st 200))
         (let (1 ctv) (dbuf_new U8 32))
@@ -2429,17 +2429,17 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
     (let (1 bad1) (buf_from_str "GET / HTTP/1.1\r\n"))
     (let (1 bp1) (http_parse_request_buf (read bad1)))
     (dbuf_free bad1)
-    (match bp1 ((OkHttpReq r) (http_req_free r) (return 105)) ((ErrHttpReq _)))
+    (match bp1 ((Ok r) (http_req_free r) (return 105)) ((Err _)))
 
     (let (1 bad2) (buf_from_str "GET / HTTP/1.1\r\nBadHeader\r\n\r\n"))
     (let (1 bp2) (http_parse_request_buf (read bad2)))
     (dbuf_free bad2)
-    (match bp2 ((OkHttpReq r) (http_req_free r) (return 106)) ((ErrHttpReq _)))
+    (match bp2 ((Ok r) (http_req_free r) (return 106)) ((Err _)))
 
     (let (1 bad3) (buf_from_str "HTTP/1.1 999 Weird\r\n\r\n"))
     (let (1 bp3) (http_parse_response_buf (read bad3)))
     (dbuf_free bad3)
-    (match bp3 ((OkHttpResp r) (http_resp_free r) (return 107)) ((ErrHttpResp _)))
+    (match bp3 ((Ok r) (http_resp_free r) (return 107)) ((Err _)))
     (return 0)))
 
 (fn main (params) (ret U32)
@@ -2451,17 +2451,17 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
     ; Live loopback HTTP/1.1 + JSON round-trip (non-closed request followed by response)
     (let (1 lr) (tcp_listen_loopback 0))
     (match lr
-      ((ErrSocket _) (return 110))
-      ((OkSocket listener)
+      ((Err _) (return 110))
+      ((Ok listener)
         (let (w port) (tcp_local_port (read listener)))
         (let (1 cr) (tcp_connect_str "127.0.0.1" port))
         (match cr
-          ((ErrSocket _) (tcp_close listener) (return 111))
-          ((OkSocket cli)
+          ((Err _) (tcp_close listener) (return 111))
+          ((Ok cli)
             (let (1 ar) (tcp_accept (inout listener)))
             (match ar
-              ((ErrSocket _) (tcp_close cli) (tcp_close listener) (return 112))
-              ((OkSocket srv)
+              ((Err _) (tcp_close cli) (tcp_close listener) (return 112))
+              ((Ok srv)
                 ; Client sends POST /api/sum with JSON body (keeping socket open!)
                 (let (1 req) (http_req_new "POST" "/api/sum"))
                 (http_req_add_header (inout req) "Host" "127.0.0.1")
@@ -2476,8 +2476,8 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
                 (let (1 rreq) (http_read_request (inout srv) 65536))
                 (var sum_val U32 0)
                 (match rreq
-                  ((ErrHttpReq _) (tcp_close srv) (tcp_close cli) (tcp_close listener) (return 114))
-                  ((OkHttpReq sreq)
+                  ((Err _) (tcp_close srv) (tcp_close cli) (tcp_close listener) (return 114))
+                  ((Ok sreq)
                     (let (w tok) (buf_eq_str (read (field sreq target)) "/api/sum"))
                     (let (1 jp) (json_parse_buf (read (field sreq body))))
                     (http_req_free sreq)
@@ -2525,8 +2525,8 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
                 (let (1 crsp) (http_read_response (inout cli) 65536))
                 (var final_sum U32 0)
                 (match crsp
-                  ((ErrHttpResp _) (tcp_close cli) (tcp_close listener) (return 118))
-                  ((OkHttpResp got_resp)
+                  ((Err _) (tcp_close cli) (tcp_close listener) (return 118))
+                  ((Ok got_resp)
                     (let (w gst) (get got_resp status))
                     (let (w st_ok) (eq32 gst 200))
                     (let (1 xsv) (dbuf_new U8 16))
@@ -2553,12 +2553,12 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
                 ; Second loopback connection: streaming chunked request -> http_read_request
                 (let (1 cr2) (tcp_connect_str "127.0.0.1" port))
                 (match cr2
-                  ((ErrSocket _) (tcp_close listener) (return 121))
-                  ((OkSocket cli2)
+                  ((Err _) (tcp_close listener) (return 121))
+                  ((Ok cli2)
                     (let (1 ar2) (tcp_accept (inout listener)))
                     (match ar2
-                      ((ErrSocket _) (tcp_close cli2) (tcp_close listener) (return 122))
-                      ((OkSocket srv2)
+                      ((Err _) (tcp_close cli2) (tcp_close listener) (return 122))
+                      ((Ok srv2)
                         (let (w sc2) (tcp_send_str (inout cli2) "PUT /chunk HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n"))
                         (let (w sc2_ok) (res_unit_is_ok sc2))
                         (if sc2_ok (then) (else (tcp_close srv2) (tcp_close cli2) (tcp_close listener) (return 123)))
@@ -2567,8 +2567,8 @@ cat << 'EOF' > "$OUT_DIR/std_http.kn"
                         (tcp_close cli2)
                         (tcp_close listener)
                         (match ch_r
-                          ((ErrHttpReq _) (return 124))
-                          ((OkHttpReq ch_req)
+                          ((Err _) (return 124))
+                          ((Ok ch_req)
                             (let (w ch_ok) (buf_eq_str (read (field ch_req body)) "hello!"))
                             (http_req_free ch_req)
                             (if ch_ok (then (return final_sum)) (else (return 125)))))))))))))))))
@@ -2589,8 +2589,8 @@ cat << 'EOF' > "$OUT_DIR/std_time.kn"
     (let (w pr) (time_parse_iso8601_buf (read buf)))
     (dbuf_free buf)
     (match pr
-      ((ErrDateTime _) (return false))
-      ((OkDateTime dt2)
+      ((Err _) (return false))
+      ((Ok dt2)
         (let (w r2) (time_to_unix_sec dt2))
         (let (w rok) (res_u32_is_ok r2))
         (let (w u2) (res_u32_unwrap_or r2 99999))
@@ -2628,11 +2628,11 @@ cat << 'EOF' > "$OUT_DIR/std_time.kn"
     (let (w neg2) (time_parse_iso8601_str "2106-02-07T06:28:16Z"))
     (let (w neg3) (time_parse_iso8601_str "2026/12/07T16:30:00Z"))
     (var n1_ok Bool false)
-    (match neg1 ((ErrDateTime e) (let (w eq) (err_code_eq e ErrInvalid)) (assign n1_ok eq)) (_))
+    (match neg1 ((Err e) (let (w eq) (err_code_eq e ErrInvalid)) (assign n1_ok eq)) (_))
     (var n2_ok Bool false)
-    (match neg2 ((ErrDateTime e) (let (w eq) (err_code_eq e ErrOverflow)) (assign n2_ok eq)) (_))
+    (match neg2 ((Err e) (let (w eq) (err_code_eq e ErrOverflow)) (assign n2_ok eq)) (_))
     (var n3_ok Bool false)
-    (match neg3 ((ErrDateTime e) (let (w eq) (err_code_eq e ErrSyntax)) (assign n3_ok eq)) (_))
+    (match neg3 ((Err e) (let (w eq) (err_code_eq e ErrSyntax)) (assign n3_ok eq)) (_))
     (let (w n12) (andb n1_ok n2_ok))
     (let (w nall) (andb n12 n3_ok))
     (if nall (then) (else (return 93)))
@@ -2702,8 +2702,8 @@ cat << 'EOF' > "$OUT_DIR/std_pager_wal.kn"
     (if aok (then) (else (return 92)))
     (let (1 parg) (cli_arg 1))
     (match parg
-      ((ErrBuf _) (return 93))
-      ((OkBuf db_path)
+      ((Err _) (return 93))
+      ((Ok db_path)
         (let (1 wal_path) (buf_clone (read db_path)))
         (buf_push_str (inout wal_path) "-wal")
         (let (w _1) (fs_remove_buf (read db_path)))
@@ -2712,8 +2712,8 @@ cat << 'EOF' > "$OUT_DIR/std_pager_wal.kn"
         ; Phase 1: open fresh DB, alloc 3 user pages (1..3), write & commit tx 1, test rollback tx 2, commit tx 3
         (let (1 pr1) (pager_open_buf (read db_path)))
         (match pr1
-          ((ErrPager _) (dbuf_free wal_path) (dbuf_free db_path) (return 94))
-          ((OkPager p)
+          ((Err _) (dbuf_free wal_path) (dbuf_free db_path) (return 94))
+          ((Ok p)
             (let (w b1) (pager_begin_tx (inout p)))
             (let (w a1) (pager_alloc_page (inout p)))
             (let (w a2) (pager_alloc_page (inout p)))
@@ -2788,8 +2788,8 @@ cat << 'EOF' > "$OUT_DIR/std_pager_wal.kn"
 
         (let (1 pr2) (pager_open_buf (read db_path)))
         (match pr2
-          ((ErrPager _) (dbuf_free wal_path) (dbuf_free db_path) (return 97))
-          ((OkPager p2h)
+          ((Err _) (dbuf_free wal_path) (dbuf_free db_path) (return 97))
+          ((Ok p2h)
             (let (1 pg) (dbuf_new U8 4096))
             (let (w rr1) (pager_read_page (inout p2h) 1 (inout pg)))
             (let (w ok1) (verify_pattern_page (read pg) 17))
@@ -2832,8 +2832,8 @@ cat << 'EOF' > "$OUT_DIR/std_pager_wal.kn"
         (let (1 pr3) (pager_open_buf (read db_path)))
         (var p3_ok Bool false)
         (match pr3
-          ((ErrPager _) (assign p3_ok false))
-          ((OkPager p3h)
+          ((Err _) (assign p3_ok false))
+          ((Ok p3h)
             (let (1 pg) (dbuf_new U8 4096))
             (let (w r2) (pager_read_page (inout p3h) 2 (inout pg)))
             (let (w ok2) (verify_pattern_page (read pg) 144))
@@ -2875,8 +2875,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
   (body
     (let (1 r) (db_exec (inout db) sql))
     (match r
-      ((ErrDbResult _) (return false))
-      ((OkDbResult res)
+      ((Err _) (return false))
+      ((Ok res)
         (let (w aff) (db_result_rows_affected (read res)))
         (db_result_free res)
         (let (w ok) (eq32 aff exp_aff))
@@ -2886,8 +2886,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
   (body
     (let (1 r) (db_exec (inout db) sql))
     (match r
-      ((OkDbResult res) (db_result_free res) (return false))
-      ((ErrDbResult e) (let (w eq) (err_code_eq e exp)) (return eq)))))
+      ((Ok res) (db_result_free res) (return false))
+      ((Err e) (let (w eq) (err_code_eq e exp)) (return eq)))))
 
 (fn main (params) (ret U32)
   (body
@@ -2896,8 +2896,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
     (if aok (then) (else (return 90)))
     (let (1 parg) (cli_arg 1))
     (match parg
-      ((ErrBuf _) (return 91))
-      ((OkBuf db_path)
+      ((Err _) (return 91))
+      ((Ok db_path)
         (let (1 wal_path) (buf_clone (read db_path)))
         (buf_push_str (inout wal_path) "-wal")
         (let (w _1) (fs_remove_buf (read db_path)))
@@ -2905,8 +2905,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
 
         (let (1 dr) (db_open_buf (read db_path)))
         (match dr
-          ((ErrDb _) (dbuf_free wal_path) (dbuf_free db_path) (return 92))
-          ((OkDb db)
+          ((Err _) (dbuf_free wal_path) (dbuf_free db_path) (return 92))
+          ((Ok db)
             ; 1. Persistent KV store
             (let (w kp1) (db_kv_put_str (inout db) "cfg:mode" "strict"))
             (let (w kp2) (db_kv_put_str (inout db) "cfg:ver" "3"))
@@ -2944,8 +2944,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
             (let (1 qr1) (db_exec (inout db) "SELECT id, name, score FROM users WHERE active = TRUE AND (score >= 10 OR name = 'O''Connor') ORDER BY score DESC LIMIT 2 OFFSET 1"))
             (var q1_ok Bool false)
             (match qr1
-              ((ErrDbResult _) (assign q1_ok false))
-              ((OkDbResult res)
+              ((Err _) (assign q1_ok false))
+              ((Ok res)
                 (let (w nr) (db_result_row_count (read res)))
                 (let (w nc) (db_result_col_count (read res)))
                 ; Sorted DESC matched: id=1 (50), id=2 (20), id=3 (-10). LIMIT 2 OFFSET 1 => row0=id 2 (Bob,20), row1=id 3 (O'Connor,-10)
@@ -2979,8 +2979,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
             (let (1 qr2) (db_exec (inout db) "SELECT name FROM users WHERE score IS NULL"))
             (var q2_ok Bool false)
             (match qr2
-              ((ErrDbResult _) (assign q2_ok false))
-              ((OkDbResult res)
+              ((Err _) (assign q2_ok false))
+              ((Ok res)
                 (let (w nr) (db_result_row_count (read res)))
                 (let (1 nb) (dbuf_new U8 16))
                 (let (w _g) (db_result_cell_text_push (read res) 0 0 (inout nb)))
@@ -2993,8 +2993,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
             (let (1 qr3) (db_exec (inout db) "SELECT COUNT(*) FROM users WHERE score IS NOT NULL"))
             (var q3_ok Bool false)
             (match qr3
-              ((ErrDbResult _) (assign q3_ok false))
-              ((OkDbResult res)
+              ((Err _) (assign q3_ok false))
+              ((Ok res)
                 (let (w o_cnt) (db_result_cell_u32 (read res) 0 0))
                 (let (w cnt) (opt_u32_unwrap_or o_cnt 0))
                 (db_result_free res)
@@ -3045,8 +3045,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
         (let (1 dr2) (db_open_buf (read db_path)))
         (var reopen_ok Bool false)
         (match dr2
-          ((ErrDb _) (assign reopen_ok false))
-          ((OkDb db2)
+          ((Err _) (assign reopen_ok false))
+          ((Ok db2)
             (let (1 kvv2) (dbuf_new U8 16))
             (let (w kg2) (db_kv_get_str (inout db2) "cfg:mode" (inout kvv2)))
             (let (w kveq2) (buf_eq_str (read kvv2) "verified"))
@@ -3054,8 +3054,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
             (let (1 qf1) (db_exec (inout db2) "SELECT score FROM users WHERE id = 2"))
             (var s2_ok Bool false)
             (match qf1
-              ((ErrDbResult _) (assign s2_ok false))
-              ((OkDbResult res)
+              ((Err _) (assign s2_ok false))
+              ((Ok res)
                 (let (w ov) (db_result_cell_u32 (read res) 0 0))
                 (let (w v) (opt_u32_unwrap_or ov 0))
                 (db_result_free res)
@@ -3064,8 +3064,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
             (let (1 qf2) (db_exec (inout db2) "SELECT COUNT(*) FROM users"))
             (var cnt_ok Bool false)
             (match qf2
-              ((ErrDbResult _) (assign cnt_ok false))
-              ((OkDbResult res)
+              ((Err _) (assign cnt_ok false))
+              ((Ok res)
                 (let (w oc) (db_result_cell_u32 (read res) 0 0))
                 (let (w c) (opt_u32_unwrap_or oc 0))
                 (db_result_free res)
@@ -3074,8 +3074,8 @@ cat << 'EOF' > "$OUT_DIR/std_db_sql.kn"
             (let (1 qf3) (db_exec (inout db2) "SELECT label FROM items WHERE id = 10"))
             (var it_ok Bool false)
             (match qf3
-              ((ErrDbResult _) (assign it_ok false))
-              ((OkDbResult res)
+              ((Err _) (assign it_ok false))
+              ((Ok res)
                 (let (1 lb) (dbuf_new U8 16))
                 (let (w _g) (db_result_cell_text_push (read res) 0 0 (inout lb)))
                 (let (w leq) (buf_eq_str (read lb) "widget"))
@@ -3534,18 +3534,18 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.kn"
     (dbuf_free lpkt)
     (var loop_rej Bool false)
     (match lparsed
-      ((OkDnsMessage m) (dns_msg_free m) (assign loop_rej false))
-      ((ErrDnsMessage _) (assign loop_rej true)))
+      ((Ok m) (dns_msg_free m) (assign loop_rej false))
+      ((Err _) (assign loop_rej true)))
     (if loop_rej (then) (else (return 91)))
 
     (let (1 sr_res) (udp_bind_loopback 0))
     (let (1 cl_res) (udp_bind_loopback 0))
     (match sr_res
-      ((ErrSocket _) (res_socket_free cl_res) (return 92))
-      ((OkSocket srv)
+      ((Err _) (res_socket_free cl_res) (return 92))
+      ((Ok srv)
         (match cl_res
-          ((ErrSocket _) (udp_close srv) (return 93))
-          ((OkSocket cli)
+          ((Err _) (udp_close srv) (return 93))
+          ((Ok cli)
             (let (w srv_port) (udp_local_port (read srv)))
             (let (w lo_ip) (net_ipv4_loopback))
             (let (w _ts) (net_set_timeout_ms (inout srv) 1000))
@@ -3569,8 +3569,8 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.kn"
                 (let (w from_port) (dbuf_get qmeta 1))
                 (let (1 qp_res) (dns_parse_message (read rcv_q)))
                 (match qp_res
-                  ((ErrDnsMessage _) (assign srv_ok false))
-                  ((OkDnsMessage qmsg)
+                  ((Err _) (assign srv_ok false))
+                  ((Ok qmsg)
                     (let (w qh) (dns_msg_header (read qmsg)))
                     (let (w qid) (get qh id))
                     (let (1 qnb) (dbuf_new U8 32))
@@ -3601,8 +3601,8 @@ cat << 'EOF' > "$OUT_DIR/std_net_udp_dns.kn"
               (then
                 (let (1 ap_res) (dns_parse_message (read rcv_a)))
                 (match ap_res
-                  ((ErrDnsMessage _) (assign cli_ok false))
-                  ((OkDnsMessage amsg)
+                  ((Err _) (assign cli_ok false))
+                  ((Ok amsg)
                     (let (w ah) (dns_msg_header (read amsg)))
                     (let (w oa) (dns_msg_first_a (read amsg)))
                     (let (w ip_got) (opt_u32_unwrap_or oa 0))
@@ -3793,41 +3793,41 @@ cat << 'EOF' > "$OUT_DIR/std_tls_handshake.kn"
 
     (let (1 lres) (tcp_listen_loopback 0))
     (match lres
-      ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (return false))
-      ((OkSocket listener)
+      ((Err _) (dbuf_free srv_pk) (dbuf_free seed) (return false))
+      ((Ok listener)
         (let (w port) (tcp_local_port (read listener)))
         (let (1 cres) (tcp_connect_str "127.0.0.1" port))
         (match cres
-          ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close listener) (return false))
-          ((OkSocket c_sock)
+          ((Err _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close listener) (return false))
+          ((Ok c_sock)
             (let (1 ares) (tcp_accept (inout listener)))
             (tcp_close listener)
             (match ares
-              ((ErrSocket _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close c_sock) (return false))
-              ((OkSocket s_sock)
+              ((Err _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close c_sock) (return false))
+              ((Ok s_sock)
                 (let (1 cp_r) (tls_client_start c_sock "kernite.local" cs))
                 (match cp_r
-                  ((ErrTlsClientPending _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close s_sock) (return false))
-                  ((OkTlsClientPending cpend)
+                  ((Err _) (dbuf_free srv_pk) (dbuf_free seed) (tcp_close s_sock) (return false))
+                  ((Ok cpend)
                     (let (1 sp_r) (tls_server_respond s_sock (read seed) cs))
                     (dbuf_free seed)
                     (match sp_r
-                      ((ErrTlsServerPending _) (dbuf_free srv_pk) (tls_client_pending_free cpend) (return false))
-                      ((OkTlsServerPending spend)
+                      ((Err _) (dbuf_free srv_pk) (tls_client_pending_free cpend) (return false))
+                      ((Ok spend)
                         (let (1 cc_r) (tls_client_finish cpend (read srv_pk)))
                         (dbuf_free srv_pk)
                         (match cc_r
-                          ((ErrTlsConn _)
+                          ((Err _)
                             (tls_server_pending_free spend)
                             (return bad_pk))
-                          ((OkTlsConn client)
+                          ((Ok client)
                             (if bad_pk
                               (then (tls_close client) (tls_server_pending_free spend) (return false))
                               (else))
                             (let (1 sc_r) (tls_server_finish spend))
                             (match sc_r
-                              ((ErrTlsConn _) (tls_close client) (return false))
-                              ((OkTlsConn server)
+                              ((Err _) (tls_close client) (return false))
+                              ((Ok server)
                                 (let (w ccs) (tls_conn_cipher_suite (read client)))
                                 (let (w scs) (tls_conn_cipher_suite (read server)))
                                 (let (w cs1o) (eq32 ccs cs)) (let (w cs2o) (eq32 scs cs))
@@ -4239,47 +4239,47 @@ TG="$OUT_DIR/try_src"
 mkdir -p "$TG"
 cat > "$TG/try.kn" <<KN
 (import "$ROOT/std/result.kn")
-(fn parse_digit (params (w ch U8)) (ret ResU32)
+(fn parse_digit (params (w ch U8)) (ret (Res U32))
   (body
-    (if (lt8 ch '0') (then (return (ErrU32 ErrSyntax))))
-    (if (gt8 ch '9') (then (return (ErrU32 ErrSyntax))))
-    (return (OkU32 (sub32 (u8_to_u32 ch) 48)))))
-(fn parse2 (params (w a U8) (w b U8)) (ret ResU32)
+    (if (lt8 ch '0') (then (return (Err ErrSyntax))))
+    (if (gt8 ch '9') (then (return (Err ErrSyntax))))
+    (return (Ok (sub32 (u8_to_u32 ch) 48)))))
+(fn parse2 (params (w a U8) (w b U8)) (ret (Res U32))
   (body
     (try hi (parse_digit a))
     (try lo (parse_digit b))
-    (return (OkU32 (add32 (mul32 hi 10) lo)))))
-(fn with_buf (params (w a U8)) (ret ResU32)
+    (return (Ok (add32 (mul32 hi 10) lo)))))
+(fn with_buf (params (w a U8)) (ret (Res U32))
   (body
     (let (1 buf) (dbuf_new U8 4))
     (dbuf_push buf a)
     (try d (parse_digit (dbuf_get buf 0)) (dbuf_free buf))
     (dbuf_free buf)
-    (return (OkU32 d))))
-(fn first_some (params (w x U32)) (ret OptU32)
+    (return (Ok d))))
+(fn first_some (params (w x U32)) (ret (Opt U32))
   (body
     (let (w r) (if_some x))
     (try v r)
-    (return (SomeU32 (add32 v 1)))))
-(fn if_some (params (w x U32)) (ret OptU32)
-  (body (if (eq32 x 0) (then (return NoneU32))) (return (SomeU32 x))))
+    (return (Some (add32 v 1)))))
+(fn if_some (params (w x U32)) (ret (Opt U32))
+  (body (if (eq32 x 0) (then (return None))) (return (Some x))))
 (fn main (params) (ret U32)
   (body
     (var acc U32 0)
-    (match (parse2 '4' '2') ((OkU32 v) (assign acc v)) ((ErrU32 e) (assign acc 1)))
-    (match (parse2 '4' 'x') ((OkU32 v) (assign acc (add32 acc 100))) ((ErrU32 e) (assign acc (add32 acc 50))))
-    (match (with_buf '7') ((OkU32 v) (assign acc (add32 acc v))) ((ErrU32 e) (assign acc 0)))
-    (match (with_buf 'z') ((OkU32 v) (assign acc 0)) ((ErrU32 e) (assign acc (add32 acc 1000))))
-    (match (first_some 0) ((SomeU32 v) (assign acc 0)) (NoneU32 (assign acc (add32 acc 10000))))
-    (match (first_some 5) ((SomeU32 v) (assign acc (add32 acc v))) (NoneU32 (assign acc 0)))
+    (match (parse2 '4' '2') ((Ok v) (assign acc v)) ((Err e) (assign acc 1)))
+    (match (parse2 '4' 'x') ((Ok v) (assign acc (add32 acc 100))) ((Err e) (assign acc (add32 acc 50))))
+    (match (with_buf '7') ((Ok v) (assign acc (add32 acc v))) ((Err e) (assign acc 0)))
+    (match (with_buf 'z') ((Ok v) (assign acc 0)) ((Err e) (assign acc (add32 acc 1000))))
+    (match (first_some 0) ((Some v) (assign acc 0)) (None (assign acc (add32 acc 10000))))
+    (match (first_some 5) ((Some v) (assign acc (add32 acc v))) (None (assign acc 0)))
     (return acc)))
 KN
 build_and_run try_ok "$TG/try.kn" 97 0
 cat > "$TG/brk.kn" <<KN
 (import "$ROOT/std/result.kn")
-(fn pd (params (w x U32)) (ret ResU32)
-  (body (if (gt32 x 5) (then (return (ErrU32 ErrOverflow)))) (return (OkU32 x))))
-(fn sum (params (w n U32)) (ret ResU32)
+(fn pd (params (w x U32)) (ret (Res U32))
+  (body (if (gt32 x 5) (then (return (Err ErrOverflow)))) (return (Ok x))))
+(fn sum (params (w n U32)) (ret (Res U32))
   (body
     (var i U32 0)
     (var acc U32 0)
@@ -4288,14 +4288,14 @@ cat > "$TG/brk.kn" <<KN
       (assign acc (add32 acc v))
       (assign i (add32 i 1))
       (if (ge32 i n) (then (break))))
-    (return (OkU32 acc))))
+    (return (Ok acc))))
 (enum Size (Small) (Big))
 (fn sign_of (params (w x U32)) (ret Size)
   (body (if (gt32 x 2) (then (return Big))) (return Small)))
 (fn main (params) (ret U32)
   (body
     (var acc U32 0)
-    (match (sum 4) ((OkU32 v) (assign acc v)) ((ErrU32 e) (assign acc 99)))
+    (match (sum 4) ((Ok v) (assign acc v)) ((Err e) (assign acc 99)))
     (for (k 10)
       (match (sign_of (fin_to_u32 k))
         (Big (break))
@@ -4309,19 +4309,19 @@ if ! grep -Fq "goto kn_brk_" "$OUT_DIR/try_brk.c"; then
 fi
 assert_fails try_leak \
 "(import \"$ROOT/std/result.kn\")
-(fn pd (params (w x U32)) (ret ResU32) (body (return (OkU32 x))))
-(fn leak (params (w a U32)) (ret ResU32)
-  (body (let (1 buf) (dbuf_new U8 4)) (try d (pd a)) (dbuf_free buf) (return (OkU32 d))))" \
+(fn pd (params (w x U32)) (ret (Res U32)) (body (return (Ok x))))
+(fn leak (params (w a U32)) (ret (Res U32))
+  (body (let (1 buf) (dbuf_new U8 4)) (try d (pd a)) (dbuf_free buf) (return (Ok d))))" \
 "Linear variable 'buf'"
 assert_fails try_ret \
 "(import \"$ROOT/std/result.kn\")
-(fn pd (params (w x U32)) (ret ResU32) (body (return (OkU32 x))))
+(fn pd (params (w x U32)) (ret (Res U32)) (body (return (Ok x))))
 (fn f (params (w a U32)) (ret U32) (body (try d (pd a)) (return d)))" \
 "try needs the enclosing fn to return a two-variant enum"
 assert_fails try_type \
 "(import \"$ROOT/std/result.kn\")
-(fn f (params (w a U32)) (ret ResU32) (body (try d (add32 a 1)) (return (OkU32 d))))" \
-"try expects a two-variant enum (success first, failure second, like ResU32 or OptU32), found U32"
+(fn f (params (w a U32)) (ret (Res U32)) (body (try d (add32 a 1)) (return (Ok d))))" \
+"try expects a two-variant enum (success first, failure second, like (Res U32) or (Opt U32)), found U32"
 echo "  [45/$TOTAL] ok: try_and_break_in_match (try propagates Err/None with cleanup; break in match leaves the loop)"
 
 # 46. regularity: primitives accept places in the same (read p)/(inout p)
@@ -4529,5 +4529,55 @@ $(int_main '')" "expected an identifier, found 'I64'"
 assert_fails int_nat_lit "(def n (params) (ret Nat) 4294967296)" "Nat literal does not fit in 32 bits"
 assert_fails int_suggest "$(int_main '(let (w x U64) 1) (let (w y) (addd64 x x))')" "did you mean 'add64'"
 echo "  [50/$TOTAL] ok: int_widths (U8/U16/U32/U64/I32/I64 families, 64-bit/hex literals, cast/fits, total ops, range errors)"
+
+# 51. generics: (enum (Opt T) (Some T) (None)) / (struct (Pair A B) ...) are
+#     monomorphized (one C type per instance); type arguments inferred from
+#     constructor fields or taken from the expected type (let annotation, fn
+#     argument, return value); recursive/ill-formed instances are rejected.
+"$KERNC" test "$ROOT/tests/unit/generics_test.kn" -o "$OUT_DIR/qt_gen.c"
+compile_c "$OUT_DIR/qt_gen.c" "$OUT_DIR/qt_gen" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+qg_out="$(run_bin "$OUT_DIR/qt_gen")"
+qg_rc=$?
+set -e
+if [ "$qg_rc" -ne 0 ] || ! echo "$qg_out" | grep -Fxq "8 passed, 0 failed"; then
+    echo "FAIL: tests/unit/generics_test.kn (rc=$qg_rc):" >&2
+    echo "$qg_out" >&2
+    exit 1
+fi
+for want in "} Opt_U32_;" "Opt_U8_" "Pair_U32_U8_"; do
+    if ! grep -Fq -- "$want" "$OUT_DIR/qt_gen.c"; then
+        echo "FAIL: qt_gen.c should contain '$want'" >&2
+        exit 1
+    fi
+done
+GOPT='(enum (Opt T) (Some T) (None))'
+assert_fails gen_uninferable "$GOPT
+$(int_main '(let (w x) None)')" "cannot infer type parameter 'T' of generic '(Opt T)' for 'None'"
+assert_fails gen_infinite "(enum (List T) (Cons T (List T)) (Nil))
+$(int_main '(let (w x (List U32)) Nil)')" "generic type '(List U32)' contains itself and would have infinite size"
+assert_fails gen_arity "$GOPT
+(fn f (params (w x (Opt U32 U8))) (ret U32) (body (return 0)))
+$(int_main '')" "generic type 'Opt' takes 1 type argument(s), found 2"
+assert_fails gen_bare "$GOPT
+(fn f (params (w x Opt)) (ret U32) (body (return 0)))
+$(int_main '')" "generic type 'Opt' needs type arguments: (Opt T)"
+assert_fails gen_dup_param "(enum (Opt T T) (Some T) (None))
+$(int_main '')" "duplicate type parameter"
+assert_fails gen_variant_clash "(enum E (Some) (Other))
+$GOPT
+$(int_main '')" "'Some' is already defined"
+assert_fails gen_free_tvar "$GOPT
+(fn f (params (w x (Opt T))) (ret U32) (body (return 0)))
+$(int_main '')" "unknown identifier 'T'"
+assert_fails gen_linear_leak "(struct Tok linear (v U32))
+$GOPT
+$(int_main '(let (1 x) (Some (Tok 1)))')" "Linear variable 'x'"
+assert_fails gen_fields "(struct (Pair A B) (a A) (b B))
+$(int_main '(let (w p) (Pair 1))')" "wrong number of fields for 'Pair': expected 2, found 1"
+assert_fails gen_mismatch "$GOPT
+(fn g (params (w x (Opt U8))) (ret U32) (body (return 0)))
+$(int_main '(let (w s) (Some 5)) (let (w r) (g s))')" "expected (Opt U8), found (Opt U32)"
+echo "  [51/$TOTAL] ok: generics (monomorphized (Opt T)/(Pair A B), inference from fields and expected types, recursion/arity/bare/linearity errors)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

@@ -1128,14 +1128,14 @@
     (dbuf_free cap_r32)
     (return OkUnit)))
 
-(fn ed25519_verify (params (read pk32 (DynBuf U8)) (read msg (DynBuf U8)) (read sig64 (DynBuf U8))) (ret ResBool)
+(fn ed25519_verify (params (read pk32 (DynBuf U8)) (read msg (DynBuf U8)) (read sig64 (DynBuf U8))) (ret (Res Bool))
   (body
     (let (w pkl) (dbuf_len pk32))
     (let (w sgl) (dbuf_len sig64))
     (let (w bp) (ne32 pkl 32))
     (let (w bs) (ne32 sgl 64))
     (let (w bad_l) (orb bp bs))
-    (if bad_l (then (let (w e) (ErrBool ErrInvalid)) (return e)) (else))
+    (if bad_l (then (return (Err ErrInvalid))) (else))
 
     (let (1 cap_r32) (dbuf_new U8 32))
     (let (1 cap_s32) (dbuf_new U8 32))
@@ -1157,8 +1157,7 @@
       (then
         (dbuf_free cap_s32)
         (dbuf_free cap_r32)
-        (let (w r) (OkBool false))
-        (return r))
+        (return (Ok false)))
       (else))
 
     (let (1 a_pt) (ed_point_new_identity))
@@ -1173,8 +1172,7 @@
         (ed_point_free a_pt)
         (dbuf_free cap_s32)
         (dbuf_free cap_r32)
-        (let (w r) (OkBool false))
-        (return r))
+        (return (Ok false)))
       (else))
 
     (let (1 st_k) (sha512_init))
@@ -1213,5 +1211,4 @@
     (dbuf_free k32)
     (ed_point_free r_pt) (ed_point_free a_pt)
     (dbuf_free cap_s32) (dbuf_free cap_r32)
-    (let (w res) (OkBool verified))
-    (return res)))
+    (return (Ok verified))))

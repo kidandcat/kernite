@@ -440,26 +440,25 @@
     (let (w k) (json_kind (read doc) id))
     (match k (JkObj (return true)) (_ (return false)))))
 
-(fn json_as_bool (params (read doc JsonDoc) (w id U32)) (ret OptBool)
+(fn json_as_bool (params (read doc JsonDoc) (w id U32)) (ret (Opt Bool))
   (body
     (let (w n) (dbuf_len (field doc nodes)))
     (let (w oob) (ge32 id n))
-    (if oob (then (return NoneBool)) (else))
+    (if oob (then (return None)) (else))
     (let (w nd) (dbuf_get (field doc nodes) id))
     (let (w k) (get nd kind))
     (match k
       (JkBool
         (let (w a) (get nd a))
         (let (w b) (ne32 a 0))
-        (let (w r) (SomeBool b))
-        (return r))
-      (_ (return NoneBool)))))
+        (return (Some b)))
+      (_ (return None)))))
 
-(fn json_as_u32 (params (read doc JsonDoc) (w id U32)) (ret OptU32)
+(fn json_as_u32 (params (read doc JsonDoc) (w id U32)) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len (field doc nodes)))
     (let (w oob) (ge32 id n))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w nd) (dbuf_get (field doc nodes) id))
     (let (w k) (get nd kind))
     (match k
@@ -469,15 +468,15 @@
         (let (w sp) (StrSpan off len))
         (let (w ru) (span_parse_u32 (read (field doc pool)) sp))
         (match ru
-          ((OkU32 v) (let (w r) (SomeU32 v)) (return r))
-          ((ErrU32 _) (return NoneU32))))
-      (_ (return NoneU32)))))
+          ((Ok v) (return (Some v)))
+          ((Err _) (return None))))
+      (_ (return None)))))
 
-(fn json_as_sint (params (read doc JsonDoc) (w id U32)) (ret OptSInt)
+(fn json_as_sint (params (read doc JsonDoc) (w id U32)) (ret (Opt SInt))
   (body
     (let (w n) (dbuf_len (field doc nodes)))
     (let (w oob) (ge32 id n))
-    (if oob (then (return NoneSInt)) (else))
+    (if oob (then (return None)) (else))
     (let (w nd) (dbuf_get (field doc nodes) id))
     (let (w k) (get nd kind))
     (match k
@@ -487,9 +486,9 @@
         (let (w sp) (StrSpan off len))
         (let (w rs) (span_parse_sint (read (field doc pool)) sp))
         (match rs
-          ((OkSInt v) (let (w r) (SomeSInt v)) (return r))
-          ((ErrSInt _) (return NoneSInt))))
-      (_ (return NoneSInt)))))
+          ((Ok v) (return (Some v)))
+          ((Err _) (return None))))
+      (_ (return None)))))
 
 (fn json_num_push (params (read doc JsonDoc) (w id U32) (inout out (DynBuf U8))) (ret Bool)
   (body
@@ -550,20 +549,20 @@
       (JkArr (let (w len) (get nd c)) (return len))
       (_ (return 0)))))
 
-(fn json_arr_get (params (read doc JsonDoc) (w id U32) (w idx U32)) (ret OptU32)
+(fn json_arr_get (params (read doc JsonDoc) (w id U32) (w idx U32)) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len (field doc nodes)))
     (let (w oob) (ge32 id n))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w nd) (dbuf_get (field doc nodes) id))
     (let (w k) (get nd kind))
     (var is_arr Bool false)
     (match k (JkArr (assign is_arr true)) (_))
     (let (w narr) (notb is_arr))
-    (if narr (then (return NoneU32)) (else))
+    (if narr (then (return None)) (else))
     (let (w len) (get nd c))
     (let (w bad_i) (ge32 idx len))
-    (if bad_i (then (return NoneU32)) (else))
+    (if bad_i (then (return None)) (else))
     (let (w none) (json_none_id))
     (let (w cur0) (get nd a))
     (var cur U32 cur0)
@@ -576,14 +575,13 @@
       (if found
         (then
           (let (w v) (get el val))
-          (let (w r) (SomeU32 v))
-          (return r))
+          (return (Some v)))
         (else))
       (let (w nxt) (get el next))
       (assign cur nxt)
       (let (w s2) (add32 step 1))
       (assign step s2))
-    (return NoneU32)))
+    (return None)))
 
 (fn json_obj_len (params (read doc JsonDoc) (w id U32)) (ret U32)
   (body
@@ -596,17 +594,17 @@
       (JkObj (let (w len) (get nd c)) (return len))
       (_ (return 0)))))
 
-(fn json_obj_get_str (params (read doc JsonDoc) (w id U32) (w key Str)) (ret OptU32)
+(fn json_obj_get_str (params (read doc JsonDoc) (w id U32) (w key Str)) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len (field doc nodes)))
     (let (w oob) (ge32 id n))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w nd) (dbuf_get (field doc nodes) id))
     (let (w k) (get nd kind))
     (var is_obj Bool false)
     (match k (JkObj (assign is_obj true)) (_))
     (let (w nobj) (notb is_obj))
-    (if nobj (then (return NoneU32)) (else))
+    (if nobj (then (return None)) (else))
     (let (w none) (json_none_id))
     (let (w cur0) (get nd a))
     (var cur U32 cur0)
@@ -621,24 +619,23 @@
       (if eq
         (then
           (let (w v) (get pr val))
-          (let (w r) (SomeU32 v))
-          (return r))
+          (return (Some v)))
         (else))
       (let (w nxt) (get pr next))
       (assign cur nxt))
-    (return NoneU32)))
+    (return None)))
 
-(fn json_obj_get_buf (params (read doc JsonDoc) (w id U32) (read key (DynBuf U8))) (ret OptU32)
+(fn json_obj_get_buf (params (read doc JsonDoc) (w id U32) (read key (DynBuf U8))) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len (field doc nodes)))
     (let (w oob) (ge32 id n))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w nd) (dbuf_get (field doc nodes) id))
     (let (w k) (get nd kind))
     (var is_obj Bool false)
     (match k (JkObj (assign is_obj true)) (_))
     (let (w nobj) (notb is_obj))
-    (if nobj (then (return NoneU32)) (else))
+    (if nobj (then (return None)) (else))
     (let (w none) (json_none_id))
     (let (w bk_len) (dbuf_len key))
     (let (w bsp) (StrSpan 0 bk_len))
@@ -655,12 +652,11 @@
       (if eq
         (then
           (let (w v) (get pr val))
-          (let (w r) (SomeU32 v))
-          (return r))
+          (return (Some v)))
         (else))
       (let (w nxt) (get pr next))
       (assign cur nxt))
-    (return NoneU32)))
+    (return None)))
 
 ; ---- RFC 8259 Parser -------------------------------------------------------
 
@@ -708,11 +704,11 @@
       (var dv U32 0)
       (var ok Bool false)
       (match hv
-        ((SomeU8 v8)
+        ((Some v8)
           (assign ok true)
           (let (w v32) (u8_to_u32 v8))
           (assign dv v32))
-        (NoneU8))
+        (None))
       (let (w nok) (notb ok))
       (if nok
         (then (jp_fail (inout p) ErrSyntax idx) (return 0))

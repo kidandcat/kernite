@@ -21,8 +21,8 @@
 (fn test_parse_sint (params) (ret Bool)
   (body
     (match (str_parse_sint "-42")
-      ((OkSInt v) (return (sint_eq v (sint_neg 42))))
-      ((ErrSInt e) (return false)))))
+      ((Ok v) (return (sint_eq v (sint_neg 42))))
+      ((Err e) (return false)))))
 
 (fn test_find (params) (ret Bool)
   (body

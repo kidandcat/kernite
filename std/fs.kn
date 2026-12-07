@@ -4,57 +4,53 @@
 (import "result.kn")
 (import "str.kn")
 
-(enum ResFile linear
-  (OkFile File)
-  (ErrFile ErrCode))
-
-(fn res_file_free (params (1 r ResFile)) (ret Unit)
+(fn res_file_free (params (1 r (Res File))) (ret Unit)
   (body
     (match r
-      ((OkFile f) (io_close f))
-      ((ErrFile _)))))
+      ((Ok f) (io_close f))
+      ((Err _)))))
 
 ; ---- Linear File handles ---------------------------------------------------
 
-(fn fs_open_read_buf (params (read path (DynBuf U8))) (ret ResFile)
+(fn fs_open_read_buf (params (read path (DynBuf U8))) (ret (Res File))
   (body
     (let (1 f) (io_open_read path))
     (let (w ok) (io_is_valid f))
     (if ok
-      (then (let (1 r) (OkFile f)) (return r))
-      (else (io_close f) (let (1 r) (ErrFile ErrIo)) (return r)))))
+      (then (return (Ok f)))
+      (else (io_close f) (return (Err ErrIo))))))
 
-(fn fs_open_read_str (params (w path Str)) (ret ResFile)
+(fn fs_open_read_str (params (w path Str)) (ret (Res File))
   (body
     (let (1 pb) (buf_from_str path))
     (let (1 r) (fs_open_read_buf (read pb)))
     (dbuf_free pb)
     (return r)))
 
-(fn fs_open_write_buf (params (read path (DynBuf U8))) (ret ResFile)
+(fn fs_open_write_buf (params (read path (DynBuf U8))) (ret (Res File))
   (body
     (let (1 f) (io_open_write path))
     (let (w ok) (io_is_valid f))
     (if ok
-      (then (let (1 r) (OkFile f)) (return r))
-      (else (io_close f) (let (1 r) (ErrFile ErrIo)) (return r)))))
+      (then (return (Ok f)))
+      (else (io_close f) (return (Err ErrIo))))))
 
-(fn fs_open_write_str (params (w path Str)) (ret ResFile)
+(fn fs_open_write_str (params (w path Str)) (ret (Res File))
   (body
     (let (1 pb) (buf_from_str path))
     (let (1 r) (fs_open_write_buf (read pb)))
     (dbuf_free pb)
     (return r)))
 
-(fn fs_open_append_buf (params (read path (DynBuf U8))) (ret ResFile)
+(fn fs_open_append_buf (params (read path (DynBuf U8))) (ret (Res File))
   (body
     (let (1 f) (io_open_append path))
     (let (w ok) (io_is_valid f))
     (if ok
-      (then (let (1 r) (OkFile f)) (return r))
-      (else (io_close f) (let (1 r) (ErrFile ErrIo)) (return r)))))
+      (then (return (Ok f)))
+      (else (io_close f) (return (Err ErrIo))))))
 
-(fn fs_open_append_str (params (w path Str)) (ret ResFile)
+(fn fs_open_append_str (params (w path Str)) (ret (Res File))
   (body
     (let (1 pb) (buf_from_str path))
     (let (1 r) (fs_open_append_buf (read pb)))
@@ -65,16 +61,15 @@
   (body
     (io_close f)))
 
-(fn fs_read_byte (params (inout f File)) (ret OptU8)
+(fn fs_read_byte (params (inout f File)) (ret (Opt U8))
   (body
     (let (w ch) (io_read_byte f))
     (let (w eof) (eq32 ch 256))
     (if eof
-      (then (return NoneU8))
+      (then (return None))
       (else
         (let (w b8) (u32_to_u8 ch))
-        (let (w r) (SomeU8 b8))
-        (return r)))))
+        (return (Some b8))))))
 
 (fn fs_read_all_file (params (inout f File) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -103,21 +98,19 @@
 
 ; ---- High-level file operations --------------------------------------------
 
-(fn fs_read_file_buf (params (read path (DynBuf U8))) (ret ResBuf)
+(fn fs_read_file_buf (params (read path (DynBuf U8))) (ret (Res (DynBuf U8)))
   (body
     (let (1 rf) (fs_open_read_buf (read path)))
     (match rf
-      ((OkFile f)
+      ((Ok f)
         (let (1 out) (dbuf_new U8 256))
         (fs_read_all_file (inout f) (inout out))
         (io_close f)
-        (let (1 res) (OkBuf out))
-        (return res))
-      ((ErrFile err)
-        (let (1 res) (ErrBuf err))
-        (return res)))))
+        (return (Ok out)))
+      ((Err err)
+        (return (Err err))))))
 
-(fn fs_read_file_str (params (w path Str)) (ret ResBuf)
+(fn fs_read_file_str (params (w path Str)) (ret (Res (DynBuf U8)))
   (body
     (let (1 pb) (buf_from_str path))
     (let (1 res) (fs_read_file_buf (read pb)))
@@ -128,11 +121,11 @@
   (body
     (let (1 wf) (fs_open_write_buf (read path)))
     (match wf
-      ((OkFile f)
+      ((Ok f)
         (let (w r) (fs_write_file_buf (inout f) (read data)))
         (io_close f)
         (return r))
-      ((ErrFile err)
+      ((Err err)
         (let (w r) (ErrUnit err))
         (return r)))))
 
@@ -149,11 +142,11 @@
   (body
     (let (1 af) (fs_open_append_buf (read path)))
     (match af
-      ((OkFile f)
+      ((Ok f)
         (let (w r) (fs_write_file_buf (inout f) (read data)))
         (io_close f)
         (return r))
-      ((ErrFile err)
+      ((Err err)
         (let (w r) (ErrUnit err))
         (return r)))))
 
@@ -196,11 +189,11 @@
   (body
     (let (1 r) (fs_read_file_buf (read src_path)))
     (match r
-      ((OkBuf data)
+      ((Ok data)
         (let (w wres) (fs_write_file_all_buf (read dst_path) (read data)))
         (dbuf_free data)
         (return wres))
-      ((ErrBuf err)
+      ((Err err)
         (let (w eres) (ErrUnit err))
         (return eres)))))
 

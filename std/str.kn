@@ -7,29 +7,17 @@
   (off U32)
   (len U32))
 
-(enum OptSpan
-  (SomeSpan StrSpan)
-  (NoneSpan))
-
-(enum OptBuf linear
-  (SomeBuf (DynBuf U8))
-  (NoneBuf))
-
-(enum ResBuf linear
-  (OkBuf (DynBuf U8))
-  (ErrBuf ErrCode))
-
-(fn opt_buf_free (params (1 o OptBuf)) (ret Unit)
+(fn opt_buf_free (params (1 o (Opt (DynBuf U8)))) (ret Unit)
   (body
     (match o
-      ((SomeBuf b) (dbuf_free b))
-      (NoneBuf))))
+      ((Some b) (dbuf_free b))
+      (None))))
 
-(fn res_buf_free (params (1 r ResBuf)) (ret Unit)
+(fn res_buf_free (params (1 r (Res (DynBuf U8)))) (ret Unit)
   (body
     (match r
-      ((OkBuf b) (dbuf_free b))
-      ((ErrBuf _)))))
+      ((Ok b) (dbuf_free b))
+      ((Err _)))))
 
 ; ---- ASCII byte predicates & case ------------------------------------------
 
@@ -51,7 +39,7 @@
     (let (w r) (andb lo hi))
     (return r)))
 
-(fn byte_hex_val (params (w ch U8)) (ret OptU8)
+(fn byte_hex_val (params (w ch U8)) (ret (Opt U8))
   (body
     (let (w d0) (ge8 ch '0'))
     (let (w d9) (le8 ch '9'))
@@ -61,8 +49,7 @@
         (let (w c32) (u8_to_u32 ch))
         (let (w v32) (sub32 c32 48))
         (let (w v8) (u32_to_u8 v32))
-        (let (w res) (SomeU8 v8))
-        (return res))
+        (return (Some v8)))
       (else))
     (let (w l0) (ge8 ch 'a'))
     (let (w l9) (le8 ch 'f'))
@@ -73,8 +60,7 @@
         (let (w d) (sub32 c32 97))
         (let (w v32) (add32 d 10))
         (let (w v8) (u32_to_u8 v32))
-        (let (w res) (SomeU8 v8))
-        (return res))
+        (return (Some v8)))
       (else))
     (let (w u0) (ge8 ch 'A'))
     (let (w u9) (le8 ch 'F'))
@@ -85,10 +71,9 @@
         (let (w d) (sub32 c32 65))
         (let (w v32) (add32 d 10))
         (let (w v8) (u32_to_u8 v32))
-        (let (w res) (SomeU8 v8))
-        (return res))
+        (return (Some v8)))
       (else))
-    (return NoneU8)))
+    (return None)))
 
 (fn byte_is_hex_digit (params (w ch U8)) (ret Bool)
   (body
@@ -367,7 +352,7 @@
       (assign i i2))
     (return true)))
 
-(fn str_find_byte (params (w s Str) (w ch U8) (w start U32)) (ret OptU32)
+(fn str_find_byte (params (w s Str) (w ch U8) (w start U32)) (ret (Opt U32))
   (body
     (let (w n) (str_len s))
     (var i U32 start)
@@ -376,12 +361,12 @@
       (if done (then (break)) (else))
       (let (w b) (str_get s i))
       (let (w eq) (eq8 b ch))
-      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if eq (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
-(fn str_rfind_byte (params (w s Str) (w ch U8)) (ret OptU32)
+(fn str_rfind_byte (params (w s Str) (w ch U8)) (ret (Opt U32))
   (body
     (let (w n) (str_len s))
     (var i U32 n)
@@ -392,20 +377,20 @@
       (assign i i1)
       (let (w b) (str_get s i))
       (let (w eq) (eq8 b ch))
-      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else)))
-    (return NoneU32)))
+      (if eq (then (return (Some i))) (else)))
+    (return None)))
 
-(fn str_find (params (w haystack Str) (w needle Str) (w start U32)) (ret OptU32)
+(fn str_find (params (w haystack Str) (w needle Str) (w start U32)) (ret (Opt U32))
   (body
     (let (w nh) (str_len haystack))
     (let (w nn) (str_len needle))
     (let (w oob) (gt32 start nh))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w z) (eq32 nn 0))
-    (if z (then (let (w r) (SomeU32 start)) (return r)) (else))
+    (if z (then (return (Some start))) (else))
     (let (w rem) (sub32 nh start))
     (let (w too_big) (gt32 nn rem))
-    (if too_big (then (return NoneU32)) (else))
+    (if too_big (then (return None)) (else))
     (let (w limit) (sub32 nh nn))
     (var i U32 start)
     (while true
@@ -423,10 +408,10 @@
         (if diff (then (assign matched false) (break)) (else))
         (let (w j2) (add32 j 1))
         (assign j j2))
-      (if matched (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if matched (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
 (fn str_contains (params (w haystack Str) (w needle Str)) (ret Bool)
   (body
@@ -472,7 +457,7 @@
       (assign i i2))
     (return true)))
 
-(fn buf_find_byte (params (read b (DynBuf U8)) (w ch U8) (w start U32)) (ret OptU32)
+(fn buf_find_byte (params (read b (DynBuf U8)) (w ch U8) (w start U32)) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len b))
     (var i U32 start)
@@ -481,22 +466,22 @@
       (if done (then (break)) (else))
       (let (w cur) (dbuf_get b i))
       (let (w eq) (eq8 cur ch))
-      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if eq (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
-(fn buf_find_str (params (read b (DynBuf U8)) (w needle Str) (w start U32)) (ret OptU32)
+(fn buf_find_str (params (read b (DynBuf U8)) (w needle Str) (w start U32)) (ret (Opt U32))
   (body
     (let (w nh) (dbuf_len b))
     (let (w nn) (str_len needle))
     (let (w oob) (gt32 start nh))
-    (if oob (then (return NoneU32)) (else))
+    (if oob (then (return None)) (else))
     (let (w z) (eq32 nn 0))
-    (if z (then (let (w r) (SomeU32 start)) (return r)) (else))
+    (if z (then (return (Some start))) (else))
     (let (w rem) (sub32 nh start))
     (let (w too_big) (gt32 nn rem))
-    (if too_big (then (return NoneU32)) (else))
+    (if too_big (then (return None)) (else))
     (let (w limit) (sub32 nh nn))
     (var i U32 start)
     (while true
@@ -514,10 +499,10 @@
         (if diff (then (assign matched false) (break)) (else))
         (let (w j2) (add32 j 1))
         (assign j j2))
-      (if matched (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if matched (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
 ; ---- Builders, slicing, trimming, case transform ---------------------------
 
@@ -611,22 +596,21 @@
       (assign i i2))
     (return OkUnit)))
 
-(fn buf_slice (params (read b (DynBuf U8)) (w start U32) (w len U32)) (ret ResBuf)
+(fn buf_slice (params (read b (DynBuf U8)) (w start U32) (w len U32)) (ret (Res (DynBuf U8)))
   (body
     (let (w n) (dbuf_len b))
     (let (w bad1) (gt32 start n))
-    (if bad1 (then (let (1 e) (ErrBuf ErrOutOfBounds)) (return e)) (else))
+    (if bad1 (then (return (Err ErrOutOfBounds))) (else))
     (let (w rem) (sub32 n start))
     (let (w bad2) (gt32 len rem))
-    (if bad2 (then (let (1 e) (ErrBuf ErrOutOfBounds)) (return e)) (else))
+    (if bad2 (then (return (Err ErrOutOfBounds))) (else))
     (var cap U32 8)
     (let (w big) (gt32 len cap))
     (if big (then (assign cap len)) (else))
     (let (1 out) (dbuf_new U8 cap))
     (let (w sp) (StrSpan start len))
     (buf_push_span (inout out) (read b) sp)
-    (let (1 ok) (OkBuf out))
-    (return ok)))
+    (return (Ok out))))
 
 (fn buf_trim_span (params (read b (DynBuf U8)) (w sp StrSpan)) (ret StrSpan)
   (body
@@ -688,15 +672,15 @@
 
 ; ---- Integer parsing (strict overflow & syntax checking) -------------------
 
-(fn span_parse_u32 (params (read b (DynBuf U8)) (w sp StrSpan)) (ret ResU32)
+(fn span_parse_u32 (params (read b (DynBuf U8)) (w sp StrSpan)) (ret (Res U32))
   (body
     (let (w ok) (span_valid (read b) sp))
     (let (w nok) (notb ok))
-    (if nok (then (let (w e) (ErrU32 ErrOutOfBounds)) (return e)) (else))
+    (if nok (then (return (Err ErrOutOfBounds))) (else))
     (let (w off) (get sp off))
     (let (w len) (get sp len))
     (let (w empty) (eq32 len 0))
-    (if empty (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+    (if empty (then (return (Err ErrInvalid))) (else))
     (var acc U32 0)
     (var i U32 0)
     (while true
@@ -706,35 +690,34 @@
       (let (w ch) (dbuf_get b pos))
       (let (w is_d) (byte_is_digit ch))
       (let (w nd) (notb is_d))
-      (if nd (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+      (if nd (then (return (Err ErrInvalid))) (else))
       (let (w c32) (u8_to_u32 ch))
       (let (w d) (sub32 c32 48))
       (let (w ov1) (gt32 acc 429496729))
-      (if ov1 (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+      (if ov1 (then (return (Err ErrOverflow))) (else))
       (let (w eq_lim) (eq32 acc 429496729))
       (let (w gt_last) (gt32 d 5))
       (let (w ov2) (andb eq_lim gt_last))
-      (if ov2 (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+      (if ov2 (then (return (Err ErrOverflow))) (else))
       (let (w a10) (mul32 acc 10))
       (let (w a11) (add32 a10 d))
       (assign acc a11)
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (let (w r) (OkU32 acc))
-    (return r)))
+    (return (Ok acc))))
 
-(fn buf_parse_u32 (params (read b (DynBuf U8))) (ret ResU32)
+(fn buf_parse_u32 (params (read b (DynBuf U8))) (ret (Res U32))
   (body
     (let (w n) (dbuf_len b))
     (let (w sp) (StrSpan 0 n))
     (let (w r) (span_parse_u32 (read b) sp))
     (return r)))
 
-(fn str_parse_u32 (params (w s Str)) (ret ResU32)
+(fn str_parse_u32 (params (w s Str)) (ret (Res U32))
   (body
     (let (w len) (str_len s))
     (let (w empty) (eq32 len 0))
-    (if empty (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+    (if empty (then (return (Err ErrInvalid))) (else))
     (var acc U32 0)
     (var i U32 0)
     (while true
@@ -743,32 +726,31 @@
       (let (w ch) (str_get s i))
       (let (w is_d) (byte_is_digit ch))
       (let (w nd) (notb is_d))
-      (if nd (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+      (if nd (then (return (Err ErrInvalid))) (else))
       (let (w c32) (u8_to_u32 ch))
       (let (w d) (sub32 c32 48))
       (let (w ov1) (gt32 acc 429496729))
-      (if ov1 (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+      (if ov1 (then (return (Err ErrOverflow))) (else))
       (let (w eq_lim) (eq32 acc 429496729))
       (let (w gt_last) (gt32 d 5))
       (let (w ov2) (andb eq_lim gt_last))
-      (if ov2 (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+      (if ov2 (then (return (Err ErrOverflow))) (else))
       (let (w a10) (mul32 acc 10))
       (let (w a11) (add32 a10 d))
       (assign acc a11)
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (let (w r) (OkU32 acc))
-    (return r)))
+    (return (Ok acc))))
 
-(fn span_parse_sint (params (read b (DynBuf U8)) (w sp StrSpan)) (ret ResSInt)
+(fn span_parse_sint (params (read b (DynBuf U8)) (w sp StrSpan)) (ret (Res SInt))
   (body
     (let (w ok) (span_valid (read b) sp))
     (let (w nok) (notb ok))
-    (if nok (then (let (w e) (ErrSInt ErrOutOfBounds)) (return e)) (else))
+    (if nok (then (return (Err ErrOutOfBounds))) (else))
     (let (w off) (get sp off))
     (let (w len) (get sp len))
     (let (w empty) (eq32 len 0))
-    (if empty (then (let (w e) (ErrSInt ErrInvalid)) (return e)) (else))
+    (if empty (then (return (Err ErrInvalid))) (else))
     (var neg Bool false)
     (var idx U32 0)
     (let (w c0) (dbuf_get b off))
@@ -783,25 +765,22 @@
     (let (w sub_sp) (StrSpan rem_off rem))
     (let (w ru) (span_parse_u32 (read b) sub_sp))
     (match ru
-      ((OkU32 mag)
+      ((Ok mag)
         (if neg
           (then
             (let (w si) (sint_neg mag))
-            (let (w res) (OkSInt si))
-            (return res))
+            (return (Ok si)))
           (else
             (let (w si) (sint_pos mag))
-            (let (w res) (OkSInt si))
-            (return res))))
-      ((ErrU32 err)
-        (let (w res) (ErrSInt err))
-        (return res)))))
+            (return (Ok si)))))
+      ((Err err)
+        (return (Err err))))))
 
-(fn str_parse_sint (params (w s Str)) (ret ResSInt)
+(fn str_parse_sint (params (w s Str)) (ret (Res SInt))
   (body
     (let (w len) (str_len s))
     (let (w empty) (eq32 len 0))
-    (if empty (then (let (w e) (ErrSInt ErrInvalid)) (return e)) (else))
+    (if empty (then (return (Err ErrInvalid))) (else))
     (var neg Bool false)
     (var idx U32 0)
     (let (w c0) (str_get s 0))
@@ -812,7 +791,7 @@
         (let (w is_p) (eq8 c0 '+'))
         (if is_p (then (assign idx 1)) (else))))
     (let (w no_dig) (ge32 idx len))
-    (if no_dig (then (let (w e) (ErrSInt ErrInvalid)) (return e)) (else))
+    (if no_dig (then (return (Err ErrInvalid))) (else))
     (var acc U32 0)
     (while true
       (let (w done) (ge32 idx len))
@@ -820,15 +799,15 @@
       (let (w ch) (str_get s idx))
       (let (w is_d) (byte_is_digit ch))
       (let (w nd) (notb is_d))
-      (if nd (then (let (w e) (ErrSInt ErrInvalid)) (return e)) (else))
+      (if nd (then (return (Err ErrInvalid))) (else))
       (let (w c32) (u8_to_u32 ch))
       (let (w d) (sub32 c32 48))
       (let (w ov1) (gt32 acc 429496729))
-      (if ov1 (then (let (w e) (ErrSInt ErrOverflow)) (return e)) (else))
+      (if ov1 (then (return (Err ErrOverflow))) (else))
       (let (w eq_lim) (eq32 acc 429496729))
       (let (w gt_last) (gt32 d 5))
       (let (w ov2) (andb eq_lim gt_last))
-      (if ov2 (then (let (w e) (ErrSInt ErrOverflow)) (return e)) (else))
+      (if ov2 (then (return (Err ErrOverflow))) (else))
       (let (w a10) (mul32 acc 10))
       (let (w a11) (add32 a10 d))
       (assign acc a11)
@@ -837,22 +816,20 @@
     (if neg
       (then
         (let (w si) (sint_neg acc))
-        (let (w res) (OkSInt si))
-        (return res))
+        (return (Ok si)))
       (else
         (let (w si) (sint_pos acc))
-        (let (w res) (OkSInt si))
-        (return res)))))
+        (return (Ok si))))))
 
-(fn span_parse_hex_u32 (params (read b (DynBuf U8)) (w sp StrSpan)) (ret ResU32)
+(fn span_parse_hex_u32 (params (read b (DynBuf U8)) (w sp StrSpan)) (ret (Res U32))
   (body
     (let (w ok) (span_valid (read b) sp))
     (let (w nok) (notb ok))
-    (if nok (then (let (w e) (ErrU32 ErrOutOfBounds)) (return e)) (else))
+    (if nok (then (return (Err ErrOutOfBounds))) (else))
     (let (w off) (get sp off))
     (let (w len) (get sp len))
     (let (w empty) (eq32 len 0))
-    (if empty (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+    (if empty (then (return (Err ErrInvalid))) (else))
     (var i U32 0)
     (let (w ge2) (ge32 len 2))
     (if ge2
@@ -868,7 +845,7 @@
         (if has_0x (then (assign i 2)) (else)))
       (else))
     (let (w no_dig) (ge32 i len))
-    (if no_dig (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+    (if no_dig (then (return (Err ErrInvalid))) (else))
     (var acc U32 0)
     (while true
       (let (w done) (ge32 i len))
@@ -879,28 +856,27 @@
       (var dv U32 0)
       (var hv_ok Bool false)
       (match hv
-        ((SomeU8 v8)
+        ((Some v8)
           (assign hv_ok true)
           (let (w v32) (u8_to_u32 v8))
           (assign dv v32))
-        (NoneU8))
+        (None))
       (let (w nhv) (notb hv_ok))
-      (if nhv (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+      (if nhv (then (return (Err ErrInvalid))) (else))
       (let (w ov) (gt32 acc 268435455))
-      (if ov (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+      (if ov (then (return (Err ErrOverflow))) (else))
       (let (w s1) (shl32 acc 4))
       (let (w s2) (or32 s1 dv))
       (assign acc s2)
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (let (w res) (OkU32 acc))
-    (return res)))
+    (return (Ok acc))))
 
-(fn str_parse_hex_u32 (params (w s Str)) (ret ResU32)
+(fn str_parse_hex_u32 (params (w s Str)) (ret (Res U32))
   (body
     (let (w len) (str_len s))
     (let (w empty) (eq32 len 0))
-    (if empty (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+    (if empty (then (return (Err ErrInvalid))) (else))
     (var i U32 0)
     (let (w ge2) (ge32 len 2))
     (if ge2
@@ -915,7 +891,7 @@
         (if has_0x (then (assign i 2)) (else)))
       (else))
     (let (w no_dig) (ge32 i len))
-    (if no_dig (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+    (if no_dig (then (return (Err ErrInvalid))) (else))
     (var acc U32 0)
     (while true
       (let (w done) (ge32 i len))
@@ -925,22 +901,21 @@
       (var dv U32 0)
       (var hv_ok Bool false)
       (match hv
-        ((SomeU8 v8)
+        ((Some v8)
           (assign hv_ok true)
           (let (w v32) (u8_to_u32 v8))
           (assign dv v32))
-        (NoneU8))
+        (None))
       (let (w nhv) (notb hv_ok))
-      (if nhv (then (let (w e) (ErrU32 ErrInvalid)) (return e)) (else))
+      (if nhv (then (return (Err ErrInvalid))) (else))
       (let (w ov) (gt32 acc 268435455))
-      (if ov (then (let (w e) (ErrU32 ErrOverflow)) (return e)) (else))
+      (if ov (then (return (Err ErrOverflow))) (else))
       (let (w s1) (shl32 acc 4))
       (let (w s2) (or32 s1 dv))
       (assign acc s2)
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (let (w res) (OkU32 acc))
-    (return res)))
+    (return (Ok acc))))
 
 ; ---- Formatting ------------------------------------------------------------
 

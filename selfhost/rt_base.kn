@@ -857,7 +857,7 @@
             (let (w ty) (mk_val (inout c) VlUnit 0 0 0 0))
             (let (w r) (AtomRes tm ty 0))
             (return r))
-          (else)) (let (w none) (none_id)) (let (w vi) (find_variant (read c) a)) (let (w is_var_ctor) (ne32 vi none)) (if is_var_ctor
+          (else)) (let (w none) (none_id)) (let (w vi) (rt_resolve_variant (inout c) s a 1 0 has_exp exp_v)) (let (w vhe) (get c has_err)) (if vhe (then (return (AtomRes 0 0 0))) (else)) (let (w is_var_ctor) (ne32 vi none)) (if is_var_ctor
           (then
             (let (w vd) (dbuf_get (field c variants) vi))
             (let (w tlen) (get vd tlen))

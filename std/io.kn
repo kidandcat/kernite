@@ -73,18 +73,17 @@
 
 ; ---- Stdin -----------------------------------------------------------------
 
-(fn stdin_read_byte (params) (ret OptU8)
+(fn stdin_read_byte (params) (ret (Opt U8))
   (body
     (let (w ch) (io_read_stdin_byte))
     (let (w eof) (eq32 ch 256))
     (if eof
-      (then (return NoneU8))
+      (then (return None))
       (else
         (let (w b8) (u32_to_u8 ch))
-        (let (w res) (SomeU8 b8))
-        (return res)))))
+        (return (Some b8))))))
 
-(fn stdin_read_line (params (inout out (DynBuf U8))) (ret ResBool)
+(fn stdin_read_line (params (inout out (DynBuf U8))) (ret (Res Bool))
   (body
     (dbuf_clear out)
     (var any Bool false)
@@ -94,8 +93,8 @@
       (if eof
         (then
           (if any
-            (then (let (w r) (OkBool true)) (return r))
-            (else (let (w r) (OkBool false)) (return r))))
+            (then (return (Ok true)))
+            (else (return (Ok false)))))
         (else))
       (assign any true)
       (let (w b8) (u32_to_u8 ch))
@@ -111,12 +110,10 @@
               (let (w is_cr) (eq8 last_b '\r'))
               (if is_cr (then (let (w _) (dbuf_pop out))) (else)))
             (else))
-          (let (w r) (OkBool true))
-          (return r))
+          (return (Ok true)))
         (else))
       (dbuf_push out b8))
-    (let (w r) (OkBool any))
-    (return r)))
+    (return (Ok any))))
 
 (fn stdin_read_all (params (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -139,16 +136,15 @@
     (let (w ok) (io_argv idx out))
     (return ok)))
 
-(fn cli_arg (params (w idx U32)) (ret ResBuf)
+(fn cli_arg (params (w idx U32)) (ret (Res (DynBuf U8)))
   (body
     (let (1 b) (dbuf_new U8 32))
     (let (w ok) (io_argv idx b))
     (if ok
-      (then (let (1 r) (OkBuf b)) (return r))
+      (then (return (Ok b)))
       (else
         (dbuf_free b)
-        (let (1 r) (ErrBuf ErrOutOfBounds))
-        (return r)))))
+        (return (Err ErrOutOfBounds))))))
 
 (fn cli_arg_eq (params (w idx U32) (w expected Str)) (ret Bool)
   (body
@@ -173,7 +169,7 @@
       (assign i i2))
     (return false)))
 
-(fn cli_flag_value (params (w flag Str)) (ret ResBuf)
+(fn cli_flag_value (params (w flag Str)) (ret (Res (DynBuf U8)))
   (body
     (let (w n) (io_argc))
     (var i U32 1)
@@ -186,12 +182,11 @@
           (let (w nxt) (add32 i 1))
           (let (w oob) (ge32 nxt n))
           (if oob
-            (then (let (1 e) (ErrBuf ErrNotFound)) (return e))
+            (then (return (Err ErrNotFound)))
             (else
               (let (1 r) (cli_arg nxt))
               (return r))))
         (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (let (1 e) (ErrBuf ErrNotFound))
-    (return e)))
+    (return (Err ErrNotFound))))

@@ -16,27 +16,27 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ---
 
-## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,578 lines)
+## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,364 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
-| [`result.kn`](result.kn) | 352 | *(none — zero-heap)* | `ErrCode`, `Ord`, signed integers `SInt`, `Opt*` and `Res*` |
-| [`str.kn`](str.kn) | 1,129 | `result.kn` | `StrSpan`, `OptBuf`, `ResBuf`, ASCII, comparison, search, slicing, parsing and formatting, FNV-1a |
-| [`map.kn`](map.kn) | 923 | `result.kn`, `str.kn` | `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) with open addressing and compaction |
-| [`json.kn`](json.kn) | 1,458 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors and compact/pretty serializer |
-| [`io.kn`](io.kn) | 197 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
-| [`fs.kn`](fs.kn) | 311 | `result.kn`, `str.kn` | Linear `ResFile`, read/write/append/copy/remove and paths |
+| [`result.kn`](result.kn) | 331 | *(none — zero-heap)* | `ErrCode`, `Ord`, signed integers `SInt`, `Opt*` and `Res*` |
+| [`str.kn`](str.kn) | 1,104 | `result.kn` | `StrSpan`, `(Opt (DynBuf U8))`, `(Res (DynBuf U8))`, ASCII, comparison, search, slicing, parsing and formatting, FNV-1a |
+| [`map.kn`](map.kn) | 914 | `result.kn`, `str.kn` | `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) with open addressing and compaction |
+| [`json.kn`](json.kn) | 1,454 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors and compact/pretty serializer |
+| [`io.kn`](io.kn) | 192 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
+| [`fs.kn`](fs.kn) | 304 | `result.kn`, `str.kn` | Linear `(Res File)`, read/write/append/copy/remove and paths |
 | [`crypto.kn`](crypto.kn) | 1,670 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 + AEAD (RFC 8439) |
 | [`sha512.kn`](sha512.kn) | 461 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 180-4 SHA-512 and SHA-384, HMAC-SHA-512 and HMAC-SHA-384 (RFC 4231) on native `U64` |
 | [`aes.kn`](aes.kn) | 782 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 197 AES-128 and AES-256 (block + key expansion) and NIST SP 800-38D GHASH + AES-128/256-GCM |
-| [`curve25519.kn`](curve25519.kn) | 1,217 | `result.kn`, `str.kn`, `sha512.kn` *(zero-stdio/POSIX)* | $\mathbb{F}_{2^{255}-19}$ arithmetic in 32 limbs, RFC 7748 X25519 and RFC 8032 Ed25519 (`EdPoint linear`) |
-| [`net.kn`](net.kn) | 248 | `result.kn`, `str.kn` (+ POSIX `Socket`) | Linear `ResSocket`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_*`) and `net_set_timeout_ms` |
-| [`http.kn`](http.kn) | 1,222 | `result.kn`, `str.kn`, `net.kn` | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`), client/server over `Socket` |
-| [`dns.kn`](dns.kn) | 666 | `result.kn`, `str.kn`, `crypto.kn`, `net.kn` | RFC 1035 binary codec (compression pointers and loop rejection), linear `DnsMessage` and UDP `A` resolver (`dns_query_udp_a`) |
-| [`tls.kn`](tls.kn) | 2,116 | `result.kn`, `str.kn`, `crypto.kn`, `aes.kn`, `curve25519.kn`, `net.kn` | TLS 1.3 (RFC 8446): key schedule, AEAD record layer (`0x1301` and `0x1303`), Ed25519 X.509 v3 DER codec and client/server handshake |
-| [`time.kn`](time.kn) | 288 | `result.kn`, `str.kn` (+ `<time.h>`) | Unix/monotonic clock, leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
-| [`pager.kn`](pager.kn) | 833 | `result.kn`, `str.kn`, `fs.kn` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, crash recovery and `checkpoint` |
-| [`db.kn`](db.kn) | 3,705 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) |
+| [`curve25519.kn`](curve25519.kn) | 1,214 | `result.kn`, `str.kn`, `sha512.kn` *(zero-stdio/POSIX)* | $\mathbb{F}_{2^{255}-19}$ arithmetic in 32 limbs, RFC 7748 X25519 and RFC 8032 Ed25519 (`EdPoint linear`) |
+| [`net.kn`](net.kn) | 240 | `result.kn`, `str.kn` (+ POSIX `Socket`) | Linear `(Res Socket)`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_*`) and `net_set_timeout_ms` |
+| [`http.kn`](http.kn) | 1,196 | `result.kn`, `str.kn`, `net.kn` | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `(Res HttpRequest)`/`(Res HttpResponse)`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`), client/server over `Socket` |
+| [`dns.kn`](dns.kn) | 648 | `result.kn`, `str.kn`, `crypto.kn`, `net.kn` | RFC 1035 binary codec (compression pointers and loop rejection), linear `DnsMessage` and UDP `A` resolver (`dns_query_udp_a`) |
+| [`tls.kn`](tls.kn) | 2,089 | `result.kn`, `str.kn`, `crypto.kn`, `aes.kn`, `curve25519.kn`, `net.kn` | TLS 1.3 (RFC 8446): key schedule, AEAD record layer (`0x1301` and `0x1303`), Ed25519 X.509 v3 DER codec and client/server handshake |
+| [`time.kn`](time.kn) | 282 | `result.kn`, `str.kn` (+ `<time.h>`) | Unix/monotonic clock, leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
+| [`pager.kn`](pager.kn) | 820 | `result.kn`, `str.kn`, `fs.kn` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, crash recovery and `checkpoint` |
+| [`db.kn`](db.kn) | 3,663 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) |
 
 ---
 
@@ -48,7 +48,8 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
   * `(enum ErrCode (ErrNone) (ErrInvalid) (ErrOverflow) (ErrOutOfBounds) (ErrNotFound) (ErrIo) (ErrSyntax) (ErrType) (ErrEof) (ErrFull))`
   * `(enum Ord (OrdLt) (OrdEq) (OrdGt))`
   * `(struct SInt (neg Bool) (mag U32))` (normalized: `-0` ≡ `+0`)
-  * By-value options and results: `OptU32`, `OptU8`, `OptBool`, `OptSInt`, `ResU32`, `ResU8`, `ResBool`, `ResSInt`, `ResUnit`.
+  * Generic option and result: `(enum (Opt T) (Some T) (None))` and `(enum (Res T) (Ok T) (Err ErrCode))`, monomorphized per use (`(Opt U32)`, `(Res SInt)`, `(Res File)`...; an instance with a linear payload is linear). Every module in `std/` uses them instead of the former per-type `OptU32`/`ResU32`/`ResFile`/... enums.
+  * `(enum ResUnit (OkUnit) (ErrUnit ErrCode))` for fallible operations without a result (`Unit` is not a field type).
 * **Main functions**:
   * `err_code_id`, `err_code_eq`, `err_code_str`
   * `ord_id`, `ord_eq`, `ord_is_lt`, `ord_is_eq`, `ord_is_gt`
@@ -57,7 +58,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ### `std/str.kn`
 
-* **Types**: `StrSpan (off U32) (len U32)`, `OptSpan`, `OptBuf linear`, `ResBuf linear` (`opt_buf_free`, `res_buf_free`).
+* **Types**: `StrSpan (off U32) (len U32)`, `(Opt StrSpan)`, `(Opt (DynBuf U8))` and `(Res (DynBuf U8))` (both linear) (`opt_buf_free`, `res_buf_free`).
 * **ASCII predicates and case**: `byte_is_space`, `byte_is_digit`, `byte_is_hex_digit`, `byte_hex_val`, `byte_is_alpha`, `byte_is_alnum`, `byte_to_lower`, `byte_to_upper`.
 * **Comparison**: `str_cmp`, `buf_cmp`, `buf_eq`, `buf_eq_str`, `span_valid`, `span_eq`, `span_eq_str`, `span_cmp`.
 * **Search**: `str_starts_with`, `str_ends_with`, `str_find_byte`, `str_rfind_byte`, `str_find`, `str_contains`, `buf_starts_with_str`, `buf_ends_with_str`, `buf_find_byte`, `buf_find_str`.
@@ -67,7 +68,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ### `std/map.kn`
 
-* **`IntMap linear` (`U32 -> U32`)**: `intmap_new`, `intmap_new_cap`, `intmap_free`, `intmap_len`, `intmap_is_empty`, `intmap_clear`, `intmap_get`, `intmap_contains`, `intmap_set` (returns the previous `OptU32`), `intmap_remove` (returns `OptU32`), `intmap_slot_count`, `intmap_slot_occupied`, `intmap_slot_key`, `intmap_slot_val`.
+* **`IntMap linear` (`U32 -> U32`)**: `intmap_new`, `intmap_new_cap`, `intmap_free`, `intmap_len`, `intmap_is_empty`, `intmap_clear`, `intmap_get`, `intmap_contains`, `intmap_set` (returns the previous `(Opt U32)`), `intmap_remove` (returns `(Opt U32)`), `intmap_slot_count`, `intmap_slot_occupied`, `intmap_slot_key`, `intmap_slot_val`.
 * **`StrMap linear` (`String -> U32`)**: `strmap_new`, `strmap_new_cap`, `strmap_free`, `strmap_len`, `strmap_is_empty`, `strmap_clear`, `strmap_get_str`, `strmap_get_buf`, `strmap_get_span`, `strmap_contains_str`, `strmap_contains_buf`, `strmap_set_str`, `strmap_set_buf`, `strmap_remove_str`, `strmap_remove_buf`, `strmap_slot_count`, `strmap_slot_occupied`, `strmap_slot_val`, `strmap_slot_key_push`.
 * Automatic rehash at 75% load (counting tombstones) doubles the capacity if `len * 2 >= cap`, or compacts tombstones and `pool` keeping the capacity if `len * 2 < cap`.
 
@@ -103,7 +104,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ### `std/fs.kn`
 
-* **Linear handles**: `ResFile linear`, `res_file_free`, `fs_open_read_buf`, `fs_open_read_str`, `fs_open_write_buf`, `fs_open_write_str`, `fs_open_append_buf`, `fs_open_append_str`, `fs_close`, `fs_read_byte`, `fs_read_all_file`, `fs_write_file_buf`, `fs_write_file_str`.
+* **Linear handles**: `(Res File)` (linear), `res_file_free`, `fs_open_read_buf`, `fs_open_read_str`, `fs_open_write_buf`, `fs_open_write_str`, `fs_open_append_buf`, `fs_open_append_str`, `fs_close`, `fs_read_byte`, `fs_read_all_file`, `fs_write_file_buf`, `fs_write_file_str`.
 * **High level and paths**: `fs_read_file_buf`, `fs_read_file_str`, `fs_write_file_all_buf`, `fs_write_file_all_str`, `fs_append_file_buf`, `fs_append_file_str`, `fs_exists_buf`, `fs_exists_str`, `fs_remove_buf`, `fs_remove_str`, `fs_copy_file_buf`, `fs_path_dirname`, `fs_path_basename`, `fs_path_ext`, `fs_path_join`.
 
 ### `std/crypto.kn`
@@ -128,25 +129,25 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 ### `std/curve25519.kn` (zero-stdio, zero-POSIX)
 
 * **X25519 (RFC 7748)**: `x25519` (32B scalar + 32B `u` coordinate → 32B shared secret), `x25519_base` (32B scalar → 32B public key), `x25519_is_zero` (constant-time all-zero point check).
-* **Ed25519 (RFC 8032)**: `EdPoint linear` (`ed_point_new_identity`, `ed_point_new_base`, `ed_point_free`, `ed_point_clone`, `ed_point_add`, `ed_point_scalarmult`, `ed_point_encode`, `ed_point_decode`), `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (returns `ResBool`, requires canonical $S < \ell$ and $y < p$, and rejects $x = 0$ with sign bit `1`).
+* **Ed25519 (RFC 8032)**: `EdPoint linear` (`ed_point_new_identity`, `ed_point_new_base`, `ed_point_free`, `ed_point_clone`, `ed_point_add`, `ed_point_scalarmult`, `ed_point_encode`, `ed_point_decode`), `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (returns `(Res Bool)`, requires canonical $S < \ell$ and $y < p$, and rejects $x = 0$ with sign bit `1`).
 
 ### `std/net.kn`
 
-* **Linear handles**: `ResSocket linear` (`OkSocket Socket` / `ErrSocket ErrCode`), `res_socket_free`.
+* **Linear handles**: `(Res Socket)` (linear: `Ok Socket` / `Err ErrCode`), `res_socket_free`.
 * **Addresses**: `net_ipv4(a, b, c, d)`, `net_ipv4_loopback()`, `net_ipv4_any()`.
 * **TCP lifecycle and I/O**: `tcp_listen_ipv4`, `tcp_listen_loopback`, `tcp_connect_buf`, `tcp_connect_str`, `tcp_accept`, `tcp_local_port`, `tcp_close`, `tcp_send_buf`, `tcp_send_str`, `tcp_recv_chunk`, `tcp_recv_exact`, `tcp_recv_all`.
 * **UDP and timeouts (v4)**: `udp_bind_ipv4`, `udp_bind_loopback`, `udp_local_port`, `udp_send_to`, `udp_recv_from` (writes `[ip_be, port]` to `meta_out`), `net_set_timeout_ms`, `udp_close`.
 
 ### `std/http.kn`
 
-* **Linear types**: `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`, `ResHttpResp` (`http_headers_free`, `http_req_free`, `http_resp_free`, `res_http_req_free`, `res_http_resp_free`).
+* **Linear types**: `HttpHeaders`, `HttpRequest`, `HttpResponse`, `(Res HttpRequest)`, `(Res HttpResponse)` (`http_headers_free`, `http_req_free`, `http_resp_free`, `res_http_req_free`, `res_http_resp_free`).
 * **Headers (case-insensitive)**: `http_headers_new`, `http_headers_len`, `http_headers_add_buf`, `http_headers_add_str`, `http_headers_has_str`, `http_headers_get_str`, `http_headers_get_at`.
 * **Building and serialization**: `http_status_reason`, `http_req_new`, `http_req_add_header`, `http_req_set_body_buf`, `http_req_set_body_str`, `http_resp_new`, `http_resp_add_header`, `http_resp_set_body_buf`, `http_resp_set_body_str`, `http_write_request`, `http_write_response`.
 * **HTTP/1.1 parser and networking (RFC 9112)**: `http_parse_request_buf`, `http_parse_response_buf`, `http_decode_chunked`, `http_send_request`, `http_send_response`, `http_read_request`, `http_read_response`, `http_get_str`, `http_post_json_str`.
 
 ### `std/dns.kn`
 
-* **Types**: `DnsHeader`, `DnsQuestion`, `DnsRecord`, `DnsMessage linear`, `ResDnsMessage linear` (`dns_msg_free`, `res_dns_msg_free`).
+* **Types**: `DnsHeader`, `DnsQuestion`, `DnsRecord`, `DnsMessage linear`, `(Res DnsMessage)` (`dns_msg_free`, `res_dns_msg_free`).
 * **Constants and header**: `dns_type_a` (`1`), `dns_type_ns` (`2`), `dns_type_cname` (`5`), `dns_type_txt` (`16`), `dns_type_aaaa` (`28`), `dns_class_in` (`1`), `dns_hdr_is_response`, `dns_hdr_rcode`, `dns_hdr_rd`, `dns_hdr_ra`.
 * **RFC 1035 codec**: `dns_encode_name_buf`, `dns_encode_name_str`, `dns_decode_name` (supports `0xC0xx` compression pointers and cuts loops after > 64 jumps with `ErrSyntax`), `dns_build_query_type`, `dns_build_query_a`, `dns_build_response_a`, `dns_build_response_a_compressed`, `dns_parse_message`.
 * **Accessors and UDP resolver**: `dns_msg_header`, `dns_msg_question_count`, `dns_msg_answer_count`, `dns_msg_question_name_push`, `dns_msg_question_type`, `dns_msg_answer_type`, `dns_msg_answer_class`, `dns_msg_answer_ttl`, `dns_msg_answer_name_push`, `dns_msg_answer_rdata_push`, `dns_msg_answer_ipv4`, `dns_msg_first_a`, `dns_query_udp_a` (with `timeout_ms` and retries over a linear UDP `Socket`).
@@ -154,7 +155,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 ### `std/tls.kn`
 
 * **Cipher suites (RFC 8446)**: `tls13_cs_aes128_gcm` (`4865` / `0x1301`), `tls13_cs_chacha20_poly1305` (`4867` / `0x1303`).
-* **Linear types**: `TlsClientPending`, `ResTlsClientPending`, `TlsServerPending`, `ResTlsServerPending`, `TlsConn`, `ResTlsConn` (`tls_client_pending_free`, `res_tls_client_pending_free`, `tls_server_pending_free`, `res_tls_server_pending_free`, `tls_close`, `res_tls_conn_free`).
+* **Linear types**: `TlsClientPending`, `(Res TlsClientPending)`, `TlsServerPending`, `(Res TlsServerPending)`, `TlsConn`, `(Res TlsConn)` (`tls_client_pending_free`, `res_tls_client_pending_free`, `tls_server_pending_free`, `res_tls_server_pending_free`, `tls_close`, `res_tls_conn_free`).
 * **Key schedule & record layer**: `tls13_hkdf_expand_label`, `tls13_derive_secret`, `tls13_early_secret`, `tls13_handshake_secret`, `tls13_master_secret`, `tls13_derive_traffic_keys`, `tls13_finished_verify_data`, `tls13_make_nonce`, `tls13_record_encrypt`, `tls13_record_decrypt`.
 * **Ed25519 X.509 DER certificates**: `tls13_build_ed25519_cert_der`, `tls13_extract_ed25519_pubkey_der`.
 * **Handshake and application data**: `tls_client_start`, `tls_server_respond`, `tls_client_finish`, `tls_server_finish`, `tls_client_connect_ed25519` (verifies `CertificateVerify` + `Finished` + the expected Ed25519 key), `tls_conn_cipher_suite`, `tls_send_app_data`, `tls_recv_app_data`, `tls_send_close_notify`.
@@ -167,8 +168,8 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
     (let (w cs) (tls13_cs_aes128_gcm))
     (let (1 cres) (tls_client_connect_ed25519 "127.0.0.1" port "localhost" cs (read expected_pk32)))
     (match cres
-      ((ErrTlsConn _) (return 1))
-      ((OkTlsConn conn)
+      ((Err _) (return 1))
+      ((Ok conn)
         (let (1 msg) (buf_from_str "ping"))
         (let (w sr) (tls_send_app_data (inout conn) (read msg)))
         (dbuf_free msg)
@@ -188,19 +189,19 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ### `std/time.kn`
 
-* **Types**: `DateTime (year month day hour min sec)` and `(enum ResDateTime (OkDateTime DateTime) (ErrDateTime ErrCode))`.
+* **Types**: `DateTime (year month day hour min sec)` and `(Res DateTime)`.
 * **Clocks**: `time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`.
 * **Calendar and ISO-8601 UTC (`U32` `1970-01-01T00:00:00Z` – `2106-02-07T06:28:15Z`)**: `time_is_leap_year`, `time_days_in_year`, `time_days_in_month`, `time_from_unix_sec`, `time_to_unix_sec` (detects invalid dates with `ErrInvalid` and `> UINT32_MAX` with `ErrOverflow`), `time_format_iso8601`, `time_parse_iso8601_buf`, `time_parse_iso8601_str`.
 
 ### `std/pager.kn`
 
 * **Format and checksums**: fixed **4096 B** pages (`pager_page_size`), `crc32_buf_range`, `crc32_buf` (IEEE 802.3) and a WAL at `<path>-wal` with CRC32 frames (only complete transactions up to the most recent commit frame are accepted; truncated or corrupt tails are ignored/truncated on reopen).
-* **Linear types**: `Pager`, `ResPager` (`res_pager_free`).
+* **Linear types**: `Pager`, `(Res Pager)` (`res_pager_free`).
 * **Lifecycle and transactions**: `pager_open_buf`, `pager_open_str`, `pager_close`, `pager_page_count`, `pager_meta0`, `pager_meta1`, `pager_meta2`, `pager_commit_seq`, `pager_wal_frames`, `pager_in_tx`, `pager_begin_tx`, `pager_set_meta`, `pager_alloc_page`, `pager_read_page`, `pager_write_page`, `pager_rollback_tx`, `pager_commit_tx`, `pager_checkpoint`.
 
 ### `std/db.kn`
 
-* **Types**: `DbColType` (`DbNull`, `DbInt`, `DbText`, `DbBool`), `Db linear`, `ResDb linear` (`res_db_free`), `DbResult linear`, `ResDbResult linear` (`db_result_free`, `res_db_result_free`).
+* **Types**: `DbColType` (`DbNull`, `DbInt`, `DbText`, `DbBool`), `Db linear`, `(Res Db)` (`res_db_free`), `DbResult linear`, `(Res DbResult)` (`db_result_free`, `res_db_result_free`).
 * **Connection and transactions**: `db_open_buf`, `db_open_str`, `db_close`, `db_begin`, `db_commit`, `db_rollback`, `db_checkpoint`.
 * **Built-in persistent KV**: `db_kv_put_buf`, `db_kv_put_str`, `db_kv_get_buf`, `db_kv_get_str`, `db_kv_delete_buf`, `db_kv_delete_str`, `db_kv_count`.
 * **Built-in SQL engine on top of `Pager`**: `db_exec`, `db_exec_buf` (`CREATE TABLE (... [PRIMARY KEY])`, `DROP TABLE`, `INSERT INTO ... VALUES ...`, `SELECT ... [WHERE ...] [ORDER BY ... [ASC|DESC]] [LIMIT ...] [OFFSET ...]`, `SELECT COUNT(*)`, `UPDATE ... SET ... [WHERE ...]`, `DELETE FROM ... [WHERE ...]`, `BEGIN [TRANSACTION]`, `COMMIT`, `ROLLBACK`, `CHECKPOINT`).
@@ -213,8 +214,8 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
   (body
     (let (1 dr) (db_open_str "/tmp/example.db"))
     (match dr
-      ((ErrDb _) (return 1))
-      ((OkDb db)
+      ((Err _) (return 1))
+      ((Ok db)
         (let (1 r1) (db_exec (inout db) "CREATE TABLE t (id INT PRIMARY KEY, name TEXT)"))
         (res_db_result_free r1)
         (let (1 r2) (db_exec (inout db) "INSERT INTO t VALUES (1, 'kernite')"))
@@ -222,8 +223,8 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
         (let (1 q) (db_exec (inout db) "SELECT id FROM t WHERE id = 1"))
         (var val U32 99)
         (match q
-          ((ErrDbResult _) (assign val 2))
-          ((OkDbResult res)
+          ((Err _) (assign val 2))
+          ((Ok res)
             (let (w ov) (db_result_cell_u32 (read res) 0 0))
             (let (w v) (opt_u32_unwrap_or ov 99))
             (assign val v)

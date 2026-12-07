@@ -4,15 +4,11 @@
 (import "result.kn")
 (import "str.kn")
 
-(enum ResSocket linear
-  (OkSocket Socket)
-  (ErrSocket ErrCode))
-
-(fn res_socket_free (params (1 r ResSocket)) (ret Unit)
+(fn res_socket_free (params (1 r (Res Socket))) (ret Unit)
   (body
     (match r
-      ((OkSocket s) (net_close s))
-      ((ErrSocket _)))))
+      ((Ok s) (net_close s))
+      ((Err _)))))
 
 ; ---- IPv4 Address Helpers --------------------------------------------------
 
@@ -40,28 +36,27 @@
 
 ; ---- TCP Socket Lifecycle --------------------------------------------------
 
-(fn tcp_listen_ipv4 (params (w ipv4_be U32) (w port U32)) (ret ResSocket)
+(fn tcp_listen_ipv4 (params (w ipv4_be U32) (w port U32)) (ret (Res Socket))
   (body
     (let (w bad_port) (gt32 port 65535))
     (if bad_port
-      (then (let (1 r) (ErrSocket ErrInvalid)) (return r))
+      (then (return (Err ErrInvalid)))
       (else))
     (let (1 s) (net_tcp_listen ipv4_be port))
     (let (w ok) (net_is_valid s))
     (if ok
-      (then (let (1 r) (OkSocket s)) (return r))
+      (then (return (Ok s)))
       (else
         (net_close s)
-        (let (1 r) (ErrSocket ErrIo))
-        (return r)))))
+        (return (Err ErrIo))))))
 
-(fn tcp_listen_loopback (params (w port U32)) (ret ResSocket)
+(fn tcp_listen_loopback (params (w port U32)) (ret (Res Socket))
   (body
     (let (w lo) (net_ipv4_loopback))
     (let (1 r) (tcp_listen_ipv4 lo port))
     (return r)))
 
-(fn tcp_connect_buf (params (read host (DynBuf U8)) (w port U32)) (ret ResSocket)
+(fn tcp_connect_buf (params (read host (DynBuf U8)) (w port U32)) (ret (Res Socket))
   (body
     (let (w hlen) (dbuf_len host))
     (let (w empty_h) (eq32 hlen 0))
@@ -70,34 +65,32 @@
     (let (w b1) (orb empty_h zport))
     (let (w bad) (orb b1 big_port))
     (if bad
-      (then (let (1 r) (ErrSocket ErrInvalid)) (return r))
+      (then (return (Err ErrInvalid)))
       (else))
     (let (1 s) (net_tcp_connect host port))
     (let (w ok) (net_is_valid s))
     (if ok
-      (then (let (1 r) (OkSocket s)) (return r))
+      (then (return (Ok s)))
       (else
         (net_close s)
-        (let (1 r) (ErrSocket ErrIo))
-        (return r)))))
+        (return (Err ErrIo))))))
 
-(fn tcp_connect_str (params (w host Str) (w port U32)) (ret ResSocket)
+(fn tcp_connect_str (params (w host Str) (w port U32)) (ret (Res Socket))
   (body
     (let (1 hb) (buf_from_str host))
     (let (1 r) (tcp_connect_buf (read hb) port))
     (dbuf_free hb)
     (return r)))
 
-(fn tcp_accept (params (inout listener Socket)) (ret ResSocket)
+(fn tcp_accept (params (inout listener Socket)) (ret (Res Socket))
   (body
     (let (1 s) (net_tcp_accept listener))
     (let (w ok) (net_is_valid s))
     (if ok
-      (then (let (1 r) (OkSocket s)) (return r))
+      (then (return (Ok s)))
       (else
         (net_close s)
-        (let (1 r) (ErrSocket ErrIo))
-        (return r)))))
+        (return (Err ErrIo))))))
 
 (fn tcp_local_port (params (read sock Socket)) (ret U32)
   (body
@@ -126,13 +119,13 @@
     (dbuf_free b)
     (return r)))
 
-(fn tcp_recv_chunk (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32)) (ret ResU32)
+(fn tcp_recv_chunk (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32)) (ret (Res U32))
   (body
     (let (w n) (net_recv_buf sock out max_bytes))
     (let (w is_err) (eq32 n 4294967295))
     (if is_err
-      (then (let (w r) (ErrU32 ErrIo)) (return r))
-      (else (let (w r) (OkU32 n)) (return r)))))
+      (then (return (Err ErrIo)))
+      (else (return (Ok n))))))
 
 (fn tcp_recv_exact (params (inout sock Socket) (inout out (DynBuf U8)) (w count U32)) (ret ResUnit)
   (body
@@ -143,8 +136,8 @@
       (let (w rem) (sub32 count received))
       (let (w rc) (tcp_recv_chunk (inout sock) (inout out) rem))
       (match rc
-        ((ErrU32 e) (let (w r) (ErrUnit e)) (return r))
-        ((OkU32 n)
+        ((Err e) (let (w r) (ErrUnit e)) (return r))
+        ((Ok n)
           (let (w eof) (eq32 n 0))
           (if eof
             (then (let (w r) (ErrUnit ErrEof)) (return r))
@@ -166,8 +159,8 @@
       (if small (then (assign want rem)) (else))
       (let (w rc) (tcp_recv_chunk (inout sock) (inout out) want))
       (match rc
-        ((ErrU32 e) (let (w r) (ErrUnit e)) (return r))
-        ((OkU32 n)
+        ((Err e) (let (w r) (ErrUnit e)) (return r))
+        ((Ok n)
           (let (w eof) (eq32 n 0))
           (if eof
             (then (assign hit_eof true))
@@ -180,8 +173,8 @@
     (let (w pr) (tcp_recv_chunk (inout sock) (inout probe) 1))
     (dbuf_free probe)
     (match pr
-      ((ErrU32 e) (let (w r) (ErrUnit e)) (return r))
-      ((OkU32 pn)
+      ((Err e) (let (w r) (ErrUnit e)) (return r))
+      ((Ok pn)
         (let (w eof) (eq32 pn 0))
         (if eof
           (then (return OkUnit))
@@ -189,22 +182,21 @@
 
 ; ---- UDP Socket Lifecycle & I/O --------------------------------------------
 
-(fn udp_bind_ipv4 (params (w ipv4_be U32) (w port U32)) (ret ResSocket)
+(fn udp_bind_ipv4 (params (w ipv4_be U32) (w port U32)) (ret (Res Socket))
   (body
     (let (w bad_port) (gt32 port 65535))
     (if bad_port
-      (then (let (1 r) (ErrSocket ErrInvalid)) (return r))
+      (then (return (Err ErrInvalid)))
       (else))
     (let (1 s) (net_udp_bind ipv4_be port))
     (let (w ok) (net_is_valid s))
     (if ok
-      (then (let (1 r) (OkSocket s)) (return r))
+      (then (return (Ok s)))
       (else
         (net_close s)
-        (let (1 r) (ErrSocket ErrIo))
-        (return r)))))
+        (return (Err ErrIo))))))
 
-(fn udp_bind_loopback (params (w port U32)) (ret ResSocket)
+(fn udp_bind_loopback (params (w port U32)) (ret (Res Socket))
   (body
     (let (w lo) (net_ipv4_loopback))
     (let (1 r) (udp_bind_ipv4 lo port))
@@ -226,13 +218,13 @@
         (let (w r) (ErrUnit ErrIo))
         (return r)))))
 
-(fn udp_recv_from (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32) (inout meta_out (DynBuf U32))) (ret ResU32)
+(fn udp_recv_from (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32) (inout meta_out (DynBuf U32))) (ret (Res U32))
   (body
     (let (w n) (net_udp_recv_from sock out max_bytes meta_out))
     (let (w is_err) (eq32 n 4294967295))
     (if is_err
-      (then (let (w r) (ErrU32 ErrIo)) (return r))
-      (else (let (w r) (OkU32 n)) (return r)))))
+      (then (return (Err ErrIo)))
+      (else (return (Ok n))))))
 
 (fn net_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
   (body

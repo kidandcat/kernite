@@ -56,7 +56,7 @@ def main():
     expect(err and diag["code"] == "E0301" and diag["expected"] is not None, "check error: %s" % text)
 
     text, err = tool("kernc_sig", path="std/str.kn", prefix="str_parse")
-    expect(not err and "(fn str_parse_u32 (params (w s Str)) (ret ResU32))" in text, "sig: %s" % text)
+    expect(not err and "(fn str_parse_u32 (params (w s Str)) (ret (Res U32)))" in text, "sig: %s" % text)
     text, err = tool("kernc_doc", path="std/result.kn", prefix="err_code_str")
     expect(not err and ";" in text and "err_code_str" in text, "doc: %s" % text)
     text, err = tool("kernc_explain", code="E0601")

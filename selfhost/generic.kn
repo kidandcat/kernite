@@ -1,0 +1,470 @@
+; Generic structs and enums, monomorphized. (enum (Opt T) (Some T) (None)) is
+; a template; the first use of (Opt U32) declares a concrete enum named
+; "(Opt U32)" (C type Opt_U32_) by checking the template's fields with T bound
+; to U32. Instances are ordinary structs/enums afterwards: matching, linearity
+; and codegen do not know about generics. An instance is linear when the
+; template says so or when a field turns out linear, e.g. (Opt File).
+
+(import "rt.kn")
+
+(fn find_generic (params (read c Comp) (w name_sp U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field c generics)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w g) (dbuf_get (field c generics) i))
+      (let (w gn) (get g name))
+      (let (w eq) (span_eq (read c) gn name_sp))
+      (if eq (then (return i)))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
+; Position of variant `name_sp` among the variants of enum template `gi`.
+(fn gen_variant_pos (params (read c Comp) (w gi U32) (w name_sp U32)) (ret U32)
+  (body
+    (let (w g) (dbuf_get (field c generics) gi))
+    (let (w d) (get g sexp))
+    (let (w len) (sexp_list_len (read c) d))
+    (let (w start) (get g start))
+    (var i U32 start)
+    (while (lt32 i len)
+      (let (w vs) (sexp_list_get (read c) d i))
+      (let (w vn) (sexp_head_span (read c) vs))
+      (let (w eq) (span_eq (read c) vn name_sp))
+      (if eq (then (return (sub32 i start))))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
+; The enum template declaring variant `name_sp`, or none_id.
+(fn find_gvariant (params (read c Comp) (w name_sp U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w n) (dbuf_len (field c generics)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w g) (dbuf_get (field c generics) i))
+      (let (w ie) (get g is_enum))
+      (if ie
+        (then
+          (let (w k) (gen_variant_pos (read c) i name_sp))
+          (if (ne32 k none) (then (return i)))))
+      (assign i (add32 i 1)))
+    (return none)))
+
+; Index in c.variants of variant `name_sp` of enum `ei`, or none_id.
+(fn find_variant_in (params (read c Comp) (w ei U32) (w name_sp U32)) (ret U32)
+  (body
+    (let (w ed) (dbuf_get (field c enums) ei))
+    (let (w vs) (get ed vstart))
+    (let (w vl) (get ed vlen))
+    (var i U32 0)
+    (while (lt32 i vl)
+      (let (w vi) (add32 vs i))
+      (let (w v) (dbuf_get (field c variants) vi))
+      (let (w vn) (get v name))
+      (let (w eq) (span_eq (read c) vn name_sp))
+      (if eq (then (return vi)))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
+; Name span of type value `ty` if it is an instance of template `gi`.
+(fn gen_inst_of (params (read c Comp) (w ty U32) (w gi U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w nd) (dbuf_get (field c vals) ty))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (var gen U32 none)
+    (match tg
+      (VlEnum
+        (let (w ei) (find_enum (read c) a))
+        (if (ne32 ei none)
+          (then (let (w ed) (dbuf_get (field c enums) ei)) (assign gen (get ed generic)))))
+      (VlStruct
+        (let (w si) (find_struct (read c) a))
+        (if (ne32 si none)
+          (then (let (w sd) (dbuf_get (field c structs) si)) (assign gen (get sd generic)))))
+      (_))
+    (if (eq32 gen gi) (then (return a)) (else (return none)))))
+
+; True if type value `v` mentions a type variable (a template parameter
+; while the template itself is checked).
+(fn val_has_neu (params (read c Comp) (w v U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (match tg
+      (VlNeu (return true))
+      (VlDynBuf (return (val_has_neu (read c) a)))
+      (VlFin (return (val_has_neu (read c) a)))
+      (VlArray (return (val_has_neu (read c) a)))
+      (_ (return false)))))
+
+; Declares (once) the instance of template `gi` at the type values `args` and
+; returns its name span, e.g. "(Opt U32)", or none_id after an error at `at`.
+(fn gen_instantiate (params (inout c Comp) (w gi U32) (read args (DynBuf U32)) (w at U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w g) (dbuf_get (field c generics) gi))
+    (let (1 nb) (dbuf_new U8 32))
+    (dbuf_push nb '(')
+    (let (w gn) (get g name))
+    (span_push_to (read c) (inout nb) gn)
+    (let (w n) (dbuf_len args))
+    (var j U32 0)
+    (while (lt32 j n)
+      (dbuf_push nb ' ')
+      (let (w av) (dbuf_get args j))
+      (ctx_show_val_to_buf (inout c) (ctx_empty) av (inout nb))
+      (assign j (add32 j 1)))
+    (dbuf_push nb ')')
+    (let (w nsp) (pool_intern_buf (inout c) (read nb)))
+    (dbuf_free nb)
+    (let (w is_enum) (get g is_enum))
+    (if is_enum
+      (then (if (ne32 (find_enum (read c) nsp) none) (then (return nsp))))
+      (else (if (ne32 (find_struct (read c) nsp) none) (then (return nsp)))))
+    (let (w busy) (span_list_contains (read c) (read (field c gen_stack)) nsp))
+    (if busy
+      (then
+        (let (w es) (err_at_start (inout c) at))
+        (if es
+          (then
+            (err_append_str (inout c) "generic type '")
+            (err_append_span (inout c) nsp)
+            (err_append_str (inout c) "' contains itself and would have infinite size (values are stored inline; there are no pointers)")))
+        (return none)))
+    (let (w d) (get g sexp))
+    (let (w ps) (sexp_list_get (read c) d 1))
+    (var ctx Ctx (ctx_empty))
+    (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
+    (assign j 0)
+    (while (lt32 j n)
+      (let (w pj) (sexp_list_get (read c) ps (add32 j 1)))
+      (let (w psp) (sexp_atom_span (read c) pj))
+      (let (w av) (dbuf_get args j))
+      (assign ctx (ctx_define (inout c) ctx psp vtype av))
+      (assign j (add32 j 1)))
+    (dbuf_push (field c gen_stack) nsp)
+    (let (w start) (get g start))
+    (let (w lin) (get g linear))
+    (var ok Bool false)
+    (if is_enum
+      (then (assign ok (decl_enum (inout c) d nsp start lin ctx gi)))
+      (else (assign ok (decl_struct (inout c) d nsp start lin ctx gi))))
+    (let (w _) (dbuf_pop (field c gen_stack)))
+    (if ok (then (return nsp)) (else (return none)))))
+
+; (Name A...) in a type: the instance of generic template `gi`.
+(fn elab_gen_app (params (inout c Comp) (w ctx Ctx) (w e U32) (w gi U32)) (ret InferRes)
+  (body
+    (let (w none) (none_id))
+    (let (w g) (dbuf_get (field c generics) gi))
+    (let (w np) (get g nparams))
+    (let (w nargs) (sub32 (sexp_list_len (read c) e) 1))
+    (if (ne32 nargs np)
+      (then
+        (let (w es) (err_at_start (inout c) e))
+        (if es
+          (then
+            (let (w gn) (get g name))
+            (err_append_str (inout c) "generic type '")
+            (err_append_span (inout c) gn)
+            (err_append_str (inout c) "' takes ")
+            (buf_push_u32 (inout (field c err_buf)) np)
+            (err_append_str (inout c) " type argument(s), found ")
+            (buf_push_u32 (inout (field c err_buf)) nargs)))
+        (return (InferRes 0 0))))
+    (let (1 args) (dbuf_new U32 4))
+    (var abstract Bool false)
+    (var bad Bool false)
+    (var j U32 0)
+    (while (lt32 j nargs)
+      (let (w a) (sexp_list_get (read c) e (add32 j 1)))
+      (let (w t) (elab_check_type (inout c) ctx a))
+      (let (w he) (get c has_err))
+      (if he (then (assign bad true) (break)))
+      (let (w cenv) (get ctx env))
+      (let (w v) (core_eval (inout c) cenv t))
+      (let (w neu) (val_has_neu (read c) v))
+      (if neu
+        (then
+          (let (w validating) (get c gen_validating))
+          (if validating
+            (then (assign abstract true))
+            (else
+              (err_at (inout c) a "type arguments of a generic type must be concrete types such as U32 or (Opt U8); there are no generic fns, so a type variable cannot be used here")
+              (assign bad true)
+              (break)))))
+      (dbuf_push args v)
+      (assign j (add32 j 1)))
+    (if bad (then (dbuf_free args) (return (InferRes 0 0))))
+    (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
+    ; Checking a template: any type will do, the instances are checked later.
+    (if abstract
+      (then
+        (dbuf_free args)
+        (let (w ut) (mk_term (inout c) TmUnit 0 0 0 0))
+        (return (InferRes ut vtype))))
+    (let (w nsp) (gen_instantiate (inout c) gi (read args) e))
+    (dbuf_free args)
+    (if (eq32 nsp none) (then (return (InferRes 0 0))))
+    (let (w ie) (get g is_enum))
+    (var tg TermTag TmStruct)
+    (if ie (then (assign tg TmEnum)))
+    (let (w tm) (mk_term (inout c) tg nsp 0 0 0))
+    (return (InferRes tm vtype))))
+
+; Type of atom `s` without using it (for inferring type arguments), or none_id.
+(fn rt_peek_ty (params (inout c Comp) (w s U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w nd) (dbuf_get (field c sexps) s))
+    (let (w k) (get nd kind))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (match k
+      (SkNum
+        (if (eq32 b 0)
+          (then (return (mk_val (inout c) VlU32 0 0 0 0)))
+          (else (return (mk_val (inout c) VlInt 64 0 0 0)))))
+      (SkStr (return (mk_val (inout c) VlStr 0 0 0 0)))
+      (SkAtom
+        (let (w is_t) (span_eq_str (read c) a "true"))
+        (let (w is_f) (span_eq_str (read c) a "false"))
+        (if (orb is_t is_f) (then (return (mk_val (inout c) VlBool 0 0 0 0))))
+        (let (w li) (rt_find_local (read c) a))
+        (if (ne32 li none)
+          (then
+            (let (w l) (dbuf_get (field c locals) li))
+            (let (w lvl) (get l level))
+            (return (dbuf_get (field c rt_types) lvl))))
+        (let (w vi) (find_variant (read c) a))
+        (if (ne32 vi none)
+          (then
+            (let (w vd) (dbuf_get (field c variants) vi))
+            (let (w ed) (dbuf_get (field c enums) (get vd enum_idx)))
+            (return (mk_val (inout c) VlEnum (get ed name) 0 0 0))))
+        (return none))
+      (_ (return none)))))
+
+; Type sexp of field/payload `k` of template `gi` (variant `vpos` for enums).
+(fn gen_field_ty (params (read c Comp) (w gi U32) (w vpos U32) (w k U32)) (ret U32)
+  (body
+    (let (w g) (dbuf_get (field c generics) gi))
+    (let (w d) (get g sexp))
+    (let (w start) (get g start))
+    (let (w ie) (get g is_enum))
+    (if ie
+      (then
+        (let (w vs) (sexp_list_get (read c) d (add32 start vpos)))
+        (return (sexp_list_get (read c) vs (add32 k 1))))
+      (else
+        (let (w fs) (sexp_list_get (read c) d (add32 start k)))
+        (return (sexp_list_get (read c) fs 1))))))
+
+; Instance of template `gi` built by constructor `e` (head `hsp`, arguments
+; from kid `arg_off`): the expected type if it is an instance of `gi`, else
+; each type parameter is read off the first argument whose declared type is
+; exactly that parameter. Returns the instance name span or none_id.
+(fn gen_resolve (params (inout c Comp) (w e U32) (w hsp U32) (w gi U32) (w vpos U32) (w arg_off U32) (w nargs U32) (w has_exp Bool) (w exp_v U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (if has_exp
+      (then
+        (let (w en) (gen_inst_of (read c) exp_v gi))
+        (if (ne32 en none) (then (return en)))))
+    (let (w g) (dbuf_get (field c generics) gi))
+    (let (w d) (get g sexp))
+    (let (w start) (get g start))
+    (let (w ie) (get g is_enum))
+    (var nf U32 0)
+    (if ie
+      (then
+        (let (w vs) (sexp_list_get (read c) d (add32 start vpos)))
+        (assign nf (sub32 (sexp_list_len (read c) vs) 1)))
+      (else (assign nf (sub32 (sexp_list_len (read c) d) start))))
+    (if (ne32 nf nargs)
+      (then
+        (let (w es) (err_at_start (inout c) e))
+        (if es
+          (then
+            (err_append_str (inout c) "wrong number of fields for '")
+            (err_append_span (inout c) hsp)
+            (err_append_str (inout c) "': expected ")
+            (buf_push_u32 (inout (field c err_buf)) nf)
+            (err_append_str (inout c) ", found ")
+            (buf_push_u32 (inout (field c err_buf)) nargs)))
+        (return none)))
+    (let (w ps) (sexp_list_get (read c) d 1))
+    (let (w np) (get g nparams))
+    (let (1 args) (dbuf_new U32 4))
+    (var failed Bool false)
+    (var j U32 0)
+    (while (lt32 j np)
+      (let (w psp) (sexp_atom_span (read c) (sexp_list_get (read c) ps (add32 j 1))))
+      (var found U32 none)
+      (var k U32 0)
+      (while (lt32 k nf)
+        (let (w tsx) (gen_field_ty (read c) gi vpos k))
+        (let (w tsp) (sexp_atom_span (read c) tsx))
+        (if (ne32 tsp none)
+          (then
+            (if (span_eq (read c) tsp psp)
+              (then
+                (let (w ak) (sexp_list_get (read c) e (add32 arg_off k)))
+                (let (w ty) (rt_peek_ty (inout c) ak))
+                (if (ne32 ty none) (then (assign found ty) (break)))))))
+        (assign k (add32 k 1)))
+      (if (eq32 found none)
+        (then
+          (let (w es) (err_at_start (inout c) e))
+          (if es
+            (then
+              (let (w gn) (get g name))
+              (err_append_str (inout c) "cannot infer type parameter '")
+              (err_append_span (inout c) psp)
+              (err_append_str (inout c) "' of generic '")
+              (err_append_sexp (inout c) ps)
+              (err_append_str (inout c) "' for '")
+              (err_append_span (inout c) hsp)
+              (err_append_str (inout c) "'; give the type: (let (w x (")
+              (err_append_span (inout c) gn)
+              (err_append_str (inout c) " ...)) ...), or use it directly as a return value or fn argument")))
+          (assign failed true)
+          (break)))
+      (dbuf_push args found)
+      (assign j (add32 j 1)))
+    (if failed (then (dbuf_free args) (return none)))
+    (let (w nsp) (gen_instantiate (inout c) gi (read args) e))
+    (dbuf_free args)
+    (return nsp)))
+
+; Variant `hsp` built by `e`: a plain variant, or the variant of the generic
+; instance chosen by gen_resolve. none_id if `hsp` is no variant (or after an
+; error, see has_err).
+(fn rt_resolve_variant (params (inout c Comp) (w e U32) (w hsp U32) (w arg_off U32) (w nargs U32) (w has_exp Bool) (w exp_v U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w vi) (find_variant (read c) hsp))
+    (if (ne32 vi none) (then (return vi)))
+    (let (w gi) (find_gvariant (read c) hsp))
+    (if (eq32 gi none) (then (return none)))
+    (let (w vpos) (gen_variant_pos (read c) gi hsp))
+    (let (w nsp) (gen_resolve (inout c) e hsp gi vpos arg_off nargs has_exp exp_v))
+    (if (eq32 nsp none) (then (return none)))
+    (let (w ei) (find_enum (read c) nsp))
+    (return (find_variant_in (read c) ei hsp))))
+
+; Struct built by constructor `e` with head `hsp`: `hsp` itself for a plain
+; struct, the instance name for a generic one, none_id if neither.
+(fn rt_resolve_struct (params (inout c Comp) (w e U32) (w hsp U32) (w arg_off U32) (w nargs U32) (w has_exp Bool) (w exp_v U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w si) (find_struct (read c) hsp))
+    (if (ne32 si none) (then (return hsp)))
+    (let (w gi) (find_generic (read c) hsp))
+    (if (eq32 gi none) (then (return none)))
+    (let (w g) (dbuf_get (field c generics) gi))
+    (let (w ie) (get g is_enum))
+    (if ie (then (return none)))
+    (return (gen_resolve (inout c) e hsp gi 0 arg_off nargs has_exp exp_v))))
+
+; (struct (Name P...) [linear] (field T)...) or (enum (Name P...) [linear]
+; (Variant T...)...): checks the shape and the field types with the
+; parameters abstract, and records the template.
+(fn decl_generic (params (inout c Comp) (w d U32) (w is_enum Bool)) (ret Bool)
+  (body
+    (let (w none) (none_id))
+    (let (w len) (sexp_list_len (read c) d))
+    (let (w s1) (sexp_list_get (read c) d 1))
+    (let (w n1) (sexp_list_len (read c) s1))
+    (if (lt32 n1 2)
+      (then (err_at (inout c) s1 "expected (Name T ...): a generic type needs at least one type parameter") (return false)))
+    (let (w nm) (sexp_list_get (read c) s1 0))
+    (let (w name) (check_name (inout c) nm))
+    (if (get c has_err) (then (return false)))
+    (if (notb (ensure_fresh (inout c) nm name)) (then (return false)))
+    (var j U32 1)
+    (while (lt32 j n1)
+      (let (w pj) (sexp_list_get (read c) s1 j))
+      (let (w pn) (check_name (inout c) pj))
+      (if (get c has_err) (then (return false)))
+      (var q U32 1)
+      (while (lt32 q j)
+        (let (w pq) (sexp_atom_span (read c) (sexp_list_get (read c) s1 q)))
+        (if (span_eq (read c) pq pn)
+          (then (err_at (inout c) pj "duplicate type parameter") (return false)))
+        (assign q (add32 q 1)))
+      (assign j (add32 j 1)))
+    (var start U32 2)
+    (var linear Bool false)
+    (if (sexp_atom_is (read c) (sexp_list_get (read c) d 2) "linear")
+      (then (assign linear true) (assign start 3)))
+    (if (ge32 start len)
+      (then
+        (if is_enum
+          (then (err_at (inout c) d "enum must have at least one variant"))
+          (else (err_at (inout c) d "struct must have at least one field")))
+        (return false)))
+    ; Shapes, and fresh distinct variant / field names.
+    (var i U32 start)
+    (while (lt32 i len)
+      (let (w ks) (sexp_list_get (read c) d i))
+      (var kok Bool false)
+      (if (sexp_is_list (read c) ks)
+        (then
+          (let (w kl) (sexp_list_len (read c) ks))
+          (if is_enum (then (assign kok (gt32 kl 0))) (else (assign kok (eq32 kl 2))))))
+      (if (notb kok)
+        (then
+          (if is_enum
+            (then (err_at (inout c) ks "expected variant (VariantName T1 T2 ...)"))
+            (else (err_at (inout c) ks "expected field (name T)")))
+          (return false)))
+      (let (w k0) (sexp_list_get (read c) ks 0))
+      (let (w kn) (check_name (inout c) k0))
+      (if (get c has_err) (then (return false)))
+      (if is_enum
+        (then (if (notb (ensure_fresh (inout c) k0 kn)) (then (return false)))))
+      (var q U32 start)
+      (while (lt32 q i)
+        (let (w kq) (sexp_head_span (read c) (sexp_list_get (read c) d q)))
+        (if (span_eq (read c) kq kn)
+          (then
+            (if is_enum
+              (then (err_at (inout c) k0 "duplicate variant in enum"))
+              (else (err_at (inout c) ks "duplicate field")))
+            (return false)))
+        (assign q (add32 q 1)))
+      (assign i (add32 i 1)))
+    ; Recorded before its fields are checked, so (List T) inside List is
+    ; reported at instantiation as an infinite type.
+    (let (w gi) (dbuf_len (field c generics)))
+    (let (w gd) (GenericDef name d (sub32 n1 1) is_enum linear start))
+    (dbuf_push (field c generics) gd)
+    (var ctx Ctx (ctx_empty))
+    (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
+    (assign j 1)
+    (while (lt32 j n1)
+      (let (w psp) (sexp_atom_span (read c) (sexp_list_get (read c) s1 j)))
+      (assign ctx (ctx_bind (inout c) ctx psp vtype))
+      (assign j (add32 j 1)))
+    (set! c gen_validating true)
+    (var ok Bool true)
+    (assign i start)
+    (while (lt32 i len)
+      (let (w ks) (sexp_list_get (read c) d i))
+      (let (w kl) (sexp_list_len (read c) ks))
+      (var f U32 1)
+      (while (lt32 f kl)
+        (let (w ts) (sexp_list_get (read c) ks f))
+        (let (w _t) (elab_check_type (inout c) ctx ts))
+        (if (get c has_err) (then (assign ok false) (break)))
+        (assign f (add32 f 1)))
+      (if (notb ok) (then (break)))
+      (assign i (add32 i 1)))
+    (set! c gen_validating false)
+    (if (notb ok) (then (let (w _) (dbuf_pop (field c generics))) (return false)))
+    (return true)))

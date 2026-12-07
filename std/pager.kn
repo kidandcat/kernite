@@ -201,15 +201,11 @@
   (dirty_ids (DynBuf U32))
   (dirty_data (DynBuf U8)))
 
-(enum ResPager linear
-  (OkPager Pager)
-  (ErrPager ErrCode))
-
-(fn res_pager_free (params (1 r ResPager)) (ret Unit)
+(fn res_pager_free (params (1 r (Res Pager))) (ret Unit)
   (body
     (match r
-      ((OkPager p) (pager_close p))
-      ((ErrPager _)))))
+      ((Ok p) (pager_close p))
+      ((Err _)))))
 
 (fn pager_close (params (1 p Pager)) (ret Unit)
   (body
@@ -236,11 +232,11 @@
     (let (w sy) (io_fsync wf))
     (return sy)))
 
-(fn pager_open_buf (params (read path (DynBuf U8))) (ret ResPager)
+(fn pager_open_buf (params (read path (DynBuf U8))) (ret (Res Pager))
   (body
     (let (w plen) (dbuf_len path))
     (let (w empty_p) (eq32 plen 0))
-    (if empty_p (then (let (1 r) (ErrPager ErrInvalid)) (return r)) (else))
+    (if empty_p (then (return (Err ErrInvalid))) (else))
     (let (1 wal_path) (buf_clone (read path)))
     (buf_push_str (inout wal_path) "-wal")
     (let (1 db_f) (io_open_rw path))
@@ -250,8 +246,7 @@
       (then
         (io_close db_f)
         (dbuf_free wal_path)
-        (let (1 r) (ErrPager ErrIo))
-        (return r))
+        (return (Err ErrIo)))
       (else))
     (let (1 wal_f) (io_open_rw wal_path))
     (let (w wal_ok) (io_is_valid wal_f))
@@ -261,8 +256,7 @@
         (io_close wal_f)
         (io_close db_f)
         (dbuf_free wal_path)
-        (let (1 r) (ErrPager ErrIo))
-        (return r))
+        (return (Err ErrIo)))
       (else))
     (let (w err_sz) 4294967295)
     (let (w db_sz) (io_file_size db_f))
@@ -275,8 +269,7 @@
         (io_close wal_f)
         (io_close db_f)
         (dbuf_free wal_path)
-        (let (1 r) (ErrPager ErrIo))
-        (return r))
+        (return (Err ErrIo)))
       (else))
 
     (var page_count U32 1)
@@ -308,8 +301,7 @@
             (io_close wal_f)
             (io_close db_f)
             (dbuf_free wal_path)
-            (let (1 r) (ErrPager ErrIo))
-            (return r))
+            (return (Err ErrIo)))
           (else)))
       (else
         (let (w small_db) (lt32 db_sz 4096))
@@ -319,8 +311,7 @@
             (io_close wal_f)
             (io_close db_f)
             (dbuf_free wal_path)
-            (let (1 r) (ErrPager ErrSyntax))
-            (return r))
+            (return (Err ErrSyntax)))
           (else))
         (let (w s0) (io_seek db_f 0))
         (let (1 p0) (dbuf_new U8 4096))
@@ -343,8 +334,7 @@
             (io_close wal_f)
             (io_close db_f)
             (dbuf_free wal_path)
-            (let (1 r) (ErrPager ErrSyntax))
-            (return r)))
+            (return (Err ErrSyntax))))
 
         ; Recover committed frames from WAL if header is valid
         (var need_fresh_wal Bool false)
@@ -376,8 +366,7 @@
                 (io_close wal_f)
                 (io_close db_f)
                 (dbuf_free wal_path)
-                (let (1 r) (ErrPager ErrIo))
-                (return r))
+                (return (Err ErrIo)))
               (else)))
           (else
             ; Scan 4120-byte WAL frames starting at byte 32
@@ -441,8 +430,8 @@
             (var has_wal_p0 Bool false)
             (var p0_fidx U32 0)
             (match op0
-              (NoneU32)
-              ((SomeU32 fi) (assign has_wal_p0 true) (assign p0_fidx fi)))
+              (None)
+              ((Some fi) (assign has_wal_p0 true) (assign p0_fidx fi)))
             (if has_wal_p0
               (then
                 (let (w off0) (mul32 p0_fidx 4120))
@@ -475,10 +464,9 @@
         chk_seq salt frame_cnt widx
         false page_count m0 m1 m2
         dids ddata))
-    (let (1 r) (OkPager p))
-    (return r)))
+    (return (Ok p))))
 
-(fn pager_open_str (params (w path Str)) (ret ResPager)
+(fn pager_open_str (params (w path Str)) (ret (Res Pager))
   (body
     (let (1 b) (buf_from_str path))
     (let (1 r) (pager_open_buf (read b)))
@@ -559,7 +547,7 @@
     (set! p tx_meta2 m2)
     (return OkUnit)))
 
-(fn pager_find_dirty_slot (params (read dirty_ids (DynBuf U32)) (w page_id U32)) (ret OptU32)
+(fn pager_find_dirty_slot (params (read dirty_ids (DynBuf U32)) (w page_id U32)) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len dirty_ids))
     (var i U32 0)
@@ -568,26 +556,25 @@
       (if done (then (break)) (else))
       (let (w id) (dbuf_get dirty_ids i))
       (let (w eq) (eq32 id page_id))
-      (if eq (then (let (w r) (SomeU32 i)) (return r)) (else))
+      (if eq (then (return (Some i))) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (return NoneU32)))
+    (return None)))
 
-(fn pager_alloc_page (params (inout p Pager)) (ret ResU32)
+(fn pager_alloc_page (params (inout p Pager)) (ret (Res U32))
   (body
     (let (w in_t) (get p in_tx))
     (let (w no_t) (notb in_t))
-    (if no_t (then (let (w r) (ErrU32 ErrInvalid)) (return r)) (else))
+    (if no_t (then (return (Err ErrInvalid))) (else))
     (let (w pid) (get p tx_page_count))
     (let (w ov) (ge32 pid 1048575))
-    (if ov (then (let (w r) (ErrU32 ErrOverflow)) (return r)) (else))
+    (if ov (then (return (Err ErrOverflow))) (else))
     (let (w npc) (add32 pid 1))
     (set! p tx_page_count npc)
     (dbuf_push (field p dirty_ids) pid)
     (let (w z) (u32_to_u8 0))
     (buf_push_repeat (inout (field p dirty_data)) z 4096)
-    (let (w r) (OkU32 pid))
-    (return r)))
+    (return (Ok pid))))
 
 (fn pager_read_page (params (inout p Pager) (w page_id U32) (inout out (DynBuf U8))) (ret ResUnit)
   (body
@@ -600,8 +587,8 @@
       (then
         (let (w dslot_opt) (pager_find_dirty_slot (read (field p dirty_ids)) page_id))
         (match dslot_opt
-          (NoneU32)
-          ((SomeU32 slot)
+          (None)
+          ((Some slot)
             (let (w off) (mul32 slot 4096))
             (let (w sp) (StrSpan off 4096))
             (buf_push_span (inout out) (read (field p dirty_data)) sp)
@@ -611,8 +598,8 @@
     (var in_wal Bool false)
     (var w_fidx U32 0)
     (match w_opt
-      (NoneU32)
-      ((SomeU32 fi) (assign in_wal true) (assign w_fidx fi)))
+      (None)
+      ((Some fi) (assign in_wal true) (assign w_fidx fi)))
     (if in_wal
       (then
         (let (w foff0) (mul32 w_fidx 4120))
@@ -648,11 +635,11 @@
     (if oob (then (let (w r) (ErrUnit ErrOutOfBounds)) (return r)) (else))
     (let (w dslot_opt) (pager_find_dirty_slot (read (field p dirty_ids)) page_id))
     (match dslot_opt
-      (NoneU32
+      (None
         (dbuf_push (field p dirty_ids) page_id)
         (buf_push_buf (inout (field p dirty_data)) (read data))
         (return OkUnit))
-      ((SomeU32 slot)
+      ((Some slot)
         (let (w base) (mul32 slot 4096))
         (var i U32 0)
         (while true

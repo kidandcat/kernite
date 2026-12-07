@@ -46,7 +46,10 @@
       (let (w v) (dbuf_get (field c variants) i))
       (let (w vn) (get v name))
       (let (w eq) (span_eq (read c) vn name_sp))
-      (if eq (then (return i)) (else))
+      (let (w vinst) (get v inst))
+      (let (w vis) (notb vinst))
+      (let (w hit) (andb eq vis))
+      (if hit (then (return i)) (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
     (let (w none) (none_id))
@@ -76,6 +79,9 @@
     (let (w st) (find_struct (read c) name_sp))
     (let (w en) (find_enum (read c) name_sp))
     (let (w va) (find_variant (read c) name_sp))
+    (let (w gt) (find_generic (read c) name_sp))
+    (let (w gv) (find_gvariant (read c) name_sp))
+    (let (w b6) (orb (ne32 gt none) (ne32 gv none)))
     (let (w b1) (ne32 g none))
     (let (w b2) (ne32 f none))
     (let (w b3) (ne32 st none))
@@ -84,7 +90,8 @@
     (let (w c12) (orb b1 b2))
     (let (w c34) (orb b3 b4))
     (let (w c14) (orb c12 c34))
-    (let (w dup) (orb c14 b5))
+    (let (w dup0) (orb c14 b5))
+    (let (w dup) (orb dup0 b6))
     (if dup
       (then
         (let (w nd) (dbuf_get (field c sexps) sexp_id))
@@ -613,7 +620,7 @@
       (SkAtom (let (w r) (elab_infer_atom (inout c) ctx e a)) (return r))
       (SkList (let (w empty) (eq32 b 0)) (if empty
           (then (err_at (inout c) e "empty expression '()'") (let (w r) (InferRes 0 0)) (return r))
-          (else)) (let (w head) (sexp_list_get (read c) e 0)) (let (w is_S) (sexp_atom_is (read c) head "S")) (if is_S
+          (else)) (let (w head) (sexp_list_get (read c) e 0)) (let (w hsp) (sexp_atom_span (read c) head)) (if (ne32 hsp (none_id)) (then (let (w gi) (find_generic (read c) hsp)) (if (ne32 gi (none_id)) (then (return (elab_gen_app (inout c) ctx e gi)))))) (let (w is_S) (sexp_atom_is (read c) head "S")) (if is_S
           (then
             (let (w aok) (elab_check_arity (inout c) e 1))
             (let (w na) (notb aok))
@@ -1088,6 +1095,18 @@
         (let (w r) (InferRes et vtype))
         (return r))
       (else))
+    (let (w ggi) (find_generic (read c) sp))
+    (if (ne32 ggi none)
+      (then
+        (let (w es) (err_at_start (inout c) e))
+        (if es
+          (then
+            (let (w g) (dbuf_get (field c generics) ggi))
+            (err_append_str (inout c) "generic type '")
+            (err_append_span (inout c) sp)
+            (err_append_str (inout c) "' needs type arguments: ")
+            (err_append_sexp (inout c) (sexp_list_get (read c) (get g sexp) 1))))
+        (return (InferRes 0 0))))
     (let (w fi) (find_fn (read c) sp))
     (let (w in_fn) (ne32 fi none))
     (if in_fn

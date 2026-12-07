@@ -29,10 +29,6 @@
   (ch_bytes (DynBuf U8))
   (preferred_cs U32))
 
-(enum ResTlsClientPending linear
-  (OkTlsClientPending TlsClientPending)
-  (ErrTlsClientPending ErrCode))
-
 (struct TlsServerPending linear
   (sock Socket)
   (cs U32)
@@ -44,10 +40,6 @@
   (s_ap_key (DynBuf U8))
   (s_ap_iv (DynBuf U8))
   (h_sf (DynBuf U8)))
-
-(enum ResTlsServerPending linear
-  (OkTlsServerPending TlsServerPending)
-  (ErrTlsServerPending ErrCode))
 
 (struct TlsConn linear
   (sock Socket)
@@ -62,10 +54,6 @@
   (recv_seq_lo U32)
   (closed Bool))
 
-(enum ResTlsConn linear
-  (OkTlsConn TlsConn)
-  (ErrTlsConn ErrCode))
-
 (fn tls_client_pending_free (params (1 p TlsClientPending)) (ret Unit)
   (body
     (unpack p (sock c_priv ch_bytes _cs))
@@ -73,11 +61,11 @@
     (dbuf_free c_priv)
     (tcp_close sock)))
 
-(fn res_tls_client_pending_free (params (1 r ResTlsClientPending)) (ret Unit)
+(fn res_tls_client_pending_free (params (1 r (Res TlsClientPending))) (ret Unit)
   (body
     (match r
-      ((OkTlsClientPending p) (tls_client_pending_free p))
-      ((ErrTlsClientPending _)))))
+      ((Ok p) (tls_client_pending_free p))
+      ((Err _)))))
 
 (fn tls_server_pending_free (params (1 p TlsServerPending)) (ret Unit)
   (body
@@ -92,11 +80,11 @@
     (dbuf_free c_hs_ts)
     (tcp_close sock)))
 
-(fn res_tls_server_pending_free (params (1 r ResTlsServerPending)) (ret Unit)
+(fn res_tls_server_pending_free (params (1 r (Res TlsServerPending))) (ret Unit)
   (body
     (match r
-      ((OkTlsServerPending p) (tls_server_pending_free p))
-      ((ErrTlsServerPending _)))))
+      ((Ok p) (tls_server_pending_free p))
+      ((Err _)))))
 
 (fn tls_close (params (1 c TlsConn)) (ret Unit)
   (body
@@ -107,11 +95,11 @@
     (dbuf_free sk)
     (tcp_close sock)))
 
-(fn res_tls_conn_free (params (1 r ResTlsConn)) (ret Unit)
+(fn res_tls_conn_free (params (1 r (Res TlsConn))) (ret Unit)
   (body
     (match r
-      ((OkTlsConn c) (tls_close c))
-      ((ErrTlsConn _)))))
+      ((Ok c) (tls_close c))
+      ((Err _)))))
 
 (fn tls_conn_cipher_suite (params (read c TlsConn)) (ret U32)
   (body
@@ -426,12 +414,12 @@
     (dbuf_free aad)
     (return res)))
 
-(fn tls13_record_decrypt (params (w cs U32) (read key (DynBuf U8)) (read iv12 (DynBuf U8)) (w seq_hi U32) (w seq_lo U32) (read hdr5 (DynBuf U8)) (read body_ct (DynBuf U8)) (inout pt_out (DynBuf U8))) (ret ResU8)
+(fn tls13_record_decrypt (params (w cs U32) (read key (DynBuf U8)) (read iv12 (DynBuf U8)) (w seq_hi U32) (w seq_lo U32) (read hdr5 (DynBuf U8)) (read body_ct (DynBuf U8)) (inout pt_out (DynBuf U8))) (ret (Res U8))
   (body
     (let (w hl) (dbuf_len hdr5))
     (let (w bl) (dbuf_len body_ct))
     (let (w bh) (ne32 hl 5))
-    (if bh (then (let (w e) (ErrU8 ErrSyntax)) (return e)) (else))
+    (if bh (then (return (Err ErrSyntax))) (else))
     (let (w h0) (dbuf_get hdr5 0))
     (let (w h1) (dbuf_get hdr5 1))
     (let (w h2) (dbuf_get hdr5 2))
@@ -447,7 +435,7 @@
     (let (w e3) (orb small big))
     (let (w e12) (orb e1 e2))
     (let (w bad_hdr) (orb e12 e3))
-    (if bad_hdr (then (let (w e) (ErrU8 ErrSyntax)) (return e)) (else))
+    (if bad_hdr (then (return (Err ErrSyntax))) (else))
     (let (w exp_kl) (tls13_key_len cs))
     (let (w kl) (dbuf_len key))
     (let (w il) (dbuf_len iv12))
@@ -456,7 +444,7 @@
     (let (w bi) (ne32 il 12))
     (let (w kb1) (orb bcs bk))
     (let (w bad_k) (orb kb1 bi))
-    (if bad_k (then (let (w e) (ErrU8 ErrInvalid)) (return e)) (else))
+    (if bad_k (then (return (Err ErrInvalid))) (else))
 
     (let (w ct_len) (sub32 bl 16))
     (let (1 ct) (dbuf_new U8 ct_len))
@@ -481,8 +469,7 @@
     (if nok
       (then
         (dbuf_free inner)
-        (let (w e) (ErrU8 ErrInvalid))
-        (return e))
+        (return (Err ErrInvalid)))
       (else))
     (var pos U32 ct_len)
     (var found Bool false)
@@ -504,15 +491,13 @@
     (if no_ct
       (then
         (dbuf_free inner)
-        (let (w e) (ErrU8 ErrSyntax))
-        (return e))
+        (return (Err ErrSyntax)))
       (else))
     (dbuf_clear pt_out)
     (let (w sp_pt) (StrSpan 0 pos))
     (buf_push_span (inout pt_out) (read inner) sp_pt)
     (dbuf_free inner)
-    (let (w r) (OkU8 ctype))
-    (return r)))
+    (return (Ok ctype))))
 
 ; ---- Minimal ASN.1 DER X.509 v3 Ed25519 Certificate Codec --------------------
 
@@ -934,8 +919,8 @@
       (var ctype U8 0)
       (var dok Bool false)
       (match dr
-        ((ErrU8 e) (assign out_err e) (assign dok false))
-        ((OkU8 ct) (assign ctype ct) (assign dok true)))
+        ((Err e) (assign out_err e) (assign dok false))
+        ((Ok ct) (assign ctype ct) (assign dok true)))
       (let (w dbad) (notb dok))
       (if dbad (then (assign failed true) (break)) (else))
       (let (w rslo2) (add32 rslo 1))
@@ -971,12 +956,12 @@
 
 ; ---- Client & Server Handshake State Machine -------------------------------
 
-(fn tls_client_start (params (1 sock Socket) (w sni Str) (w preferred_cs U32)) (ret ResTlsClientPending)
+(fn tls_client_start (params (1 sock Socket) (w sni Str) (w preferred_cs U32)) (ret (Res TlsClientPending))
   (body
     (let (w kl) (tls13_key_len preferred_cs))
     (let (w bad_cs) (eq32 kl 0))
     (if bad_cs
-      (then (tcp_close sock) (let (1 e) (ErrTlsClientPending ErrInvalid)) (return e))
+      (then (tcp_close sock) (return (Err ErrInvalid)))
       (else))
     (let (1 c_rand) (dbuf_new U8 32))
     (let (1 c_priv) (dbuf_new U8 32))
@@ -989,7 +974,7 @@
     (if badr
       (then
         (dbuf_free c_priv) (dbuf_free c_rand) (tcp_close sock)
-        (let (1 e) (ErrTlsClientPending ErrIo)) (return e))
+        (return (Err ErrIo)))
       (else))
     (let (1 c_pub) (dbuf_new U8 32))
     (let (w rxp) (x25519_base (read c_priv) (inout c_pub)))
@@ -998,7 +983,7 @@
     (if xbad
       (then
         (dbuf_free c_pub) (dbuf_free c_priv) (dbuf_free c_rand) (tcp_close sock)
-        (let (1 e) (ErrTlsClientPending ErrInvalid)) (return e))
+        (return (Err ErrInvalid)))
       (else))
 
     (let (1 exts) (dbuf_new U8 128))
@@ -1054,13 +1039,12 @@
     (if sbad
       (then
         (dbuf_free ch_msg) (dbuf_free c_priv) (tcp_close sock)
-        (let (1 e) (ErrTlsClientPending ErrIo)) (return e))
+        (return (Err ErrIo)))
       (else))
     (let (1 pend) (TlsClientPending sock c_priv ch_msg preferred_cs))
-    (let (1 ok) (OkTlsClientPending pend))
-    (return ok)))
+    (return (Ok pend))))
 
-(fn tls_server_respond (params (1 sock Socket) (read server_ed_seed32 (DynBuf U8)) (w preferred_cs U32)) (ret ResTlsServerPending)
+(fn tls_server_respond (params (1 sock Socket) (read server_ed_seed32 (DynBuf U8)) (w preferred_cs U32)) (ret (Res TlsServerPending))
   (body
     (let (w skl) (tls13_key_len preferred_cs))
     (let (w sl) (dbuf_len server_ed_seed32))
@@ -1068,7 +1052,7 @@
     (let (w b2) (ne32 sl 32))
     (let (w bad_arg) (orb b1 b2))
     (if bad_arg
-      (then (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrInvalid)) (return e))
+      (then (tcp_close sock) (return (Err ErrInvalid)))
       (else))
 
     (let (1 hdr5) (dbuf_new U8 5))
@@ -1084,7 +1068,7 @@
     (let (w nr_ok) (notb rok))
     (let (w rbad) (orb nr_ok small_ch))
     (if rbad
-      (then (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e))
+      (then (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (let (w htype) (dbuf_get ch_rec 0))
     (let (w hlen) (tls_read_be24 (read ch_rec) 1))
@@ -1093,12 +1077,12 @@
     (let (w nl) (ne32 htot ch_len))
     (let (w bad_hs) (orb nch nl))
     (if bad_hs
-      (then (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e))
+      (then (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
 
     (let (w pos) 38)
     (let (w sid_oob) (ge32 pos ch_len))
-    (if sid_oob (then (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e)) (else))
+    (if sid_oob (then (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax))) (else))
     (let (w sid_b) (dbuf_get ch_rec pos))
     (let (w sid_l) (u8_to_u32 sid_b))
     (let (w sid_start) (add32 pos 1))
@@ -1107,7 +1091,7 @@
     (let (w big_sid) (gt32 sid_l 32))
     (let (w oob_sid) (gt32 csl_end ch_len))
     (let (w bad_sid) (orb big_sid oob_sid))
-    (if bad_sid (then (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e)) (else))
+    (if bad_sid (then (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax))) (else))
     (let (1 sid_echo) (dbuf_new U8 32))
     (let (w sp_sid) (StrSpan sid_start sid_l))
     (buf_push_span (inout sid_echo) (read ch_rec) sp_sid)
@@ -1118,7 +1102,7 @@
     (let (w cs_end) (add32 csl_end cs_bytes_l))
     (let (w oob_cs) (gt32 cs_end ch_len))
     (let (w bad_cs_len) (orb cs_odd oob_cs))
-    (if bad_cs_len (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e)) (else))
+    (if bad_cs_len (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax))) (else))
     (var has_pref Bool false)
     (var has_alt U32 0)
     (var csi U32 csl_end)
@@ -1143,22 +1127,22 @@
       (then)
       (else
         (let (w no_alt) (eq32 has_alt 0))
-        (if no_alt (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrInvalid)) (return e)) (else))
+        (if no_alt (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrInvalid))) (else))
         (assign chosen_cs has_alt)))
 
     (let (w comp_end) (add32 cs_end 1))
     (let (w oob_comp) (gt32 comp_end ch_len))
-    (if oob_comp (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e)) (else))
+    (if oob_comp (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax))) (else))
     (let (w comp_lb) (dbuf_get ch_rec cs_end))
     (let (w comp_l) (u8_to_u32 comp_lb))
     (let (w ext_l_off) (add32 comp_end comp_l))
     (let (w ext_start) (add32 ext_l_off 2))
     (let (w oob_extl) (gt32 ext_start ch_len))
-    (if oob_extl (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e)) (else))
+    (if oob_extl (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax))) (else))
     (let (w ext_l) (tls_read_be16 (read ch_rec) ext_l_off))
     (let (w ext_end) (add32 ext_start ext_l))
     (let (w bad_exte) (ne32 ext_end ch_len))
-    (if bad_exte (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (let (1 e) (ErrTlsServerPending ErrSyntax)) (return e)) (else))
+    (if bad_exte (then (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock) (return (Err ErrSyntax))) (else))
 
     (var has_tls13 Bool false)
     (var has_ed_sig Bool false)
@@ -1270,7 +1254,7 @@
     (if bad_ch
       (then
         (dbuf_free c_pub) (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock)
-        (let (1 e) (ErrTlsServerPending ErrInvalid)) (return e))
+        (return (Err ErrInvalid)))
       (else))
 
     (let (1 s_rand) (dbuf_new U8 32))
@@ -1297,7 +1281,7 @@
     (if s_bad
       (then
         (dbuf_free shared) (dbuf_free s_pub) (dbuf_free s_rand) (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock)
-        (let (1 e) (ErrTlsServerPending ErrInvalid)) (return e))
+        (return (Err ErrInvalid)))
       (else))
 
     (let (1 sh_body) (dbuf_new U8 128))
@@ -1324,7 +1308,7 @@
     (if sh_bad
       (then
         (dbuf_free sh_msg) (dbuf_free shared) (dbuf_free ch_rec) (tcp_close sock)
-        (let (1 e) (ErrTlsServerPending ErrIo)) (return e))
+        (return (Err ErrIo)))
       (else))
 
     (let (1 tr) (dbuf_new U8 1024))
@@ -1371,8 +1355,7 @@
         (dbuf_free s_hs_iv) (dbuf_free s_hs_key) (dbuf_free c_hs_iv) (dbuf_free c_hs_key)
         (dbuf_free s_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs) (dbuf_free tr)
         (tcp_close sock)
-        (let (1 e) (ErrTlsServerPending ErrInvalid))
-        (return e))
+        (return (Err ErrInvalid)))
       (else))
 
     (let (1 s_seq) (dbuf_new U32 2))
@@ -1488,22 +1471,19 @@
         (dbuf_free c_ap_iv) (dbuf_free c_ap_key)
         (dbuf_free c_hs_iv) (dbuf_free c_hs_key) (dbuf_free c_hs_ts)
         (tcp_close sock)
-        (let (1 e) (ErrTlsServerPending ErrIo))
-        (return e))
+        (return (Err ErrIo)))
       (else
         (let (1 sp) (TlsServerPending sock chosen_cs c_hs_ts c_hs_key c_hs_iv c_ap_key c_ap_iv s_ap_key s_ap_iv h_sf))
-        (let (1 ok) (OkTlsServerPending sp))
-        (return ok)))))
+        (return (Ok sp))))))
 
-(fn tls_client_finish (params (1 pend TlsClientPending) (read expected_server_ed_pk32 (DynBuf U8))) (ret ResTlsConn)
+(fn tls_client_finish (params (1 pend TlsClientPending) (read expected_server_ed_pk32 (DynBuf U8))) (ret (Res TlsConn))
   (body
     (let (w pkl) (dbuf_len expected_server_ed_pk32))
     (let (w bad_pk) (ne32 pkl 32))
     (if bad_pk
       (then
         (tls_client_pending_free pend)
-        (let (1 e) (ErrTlsConn ErrInvalid))
-        (return e))
+        (return (Err ErrInvalid)))
       (else))
     (unpack pend (sock c_priv ch_msg _pref_cs))
     (let (1 tr) (dbuf_new U8 1024))
@@ -1523,7 +1503,7 @@
     (let (w nr_ok) (notb rok))
     (let (w rbad) (orb nr_ok small_sh))
     (if rbad
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (let (1 e) (ErrTlsConn ErrSyntax)) (return e))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (let (w shtype) (dbuf_get sh_rec 0))
     (let (w sh_hlen) (tls_read_be24 (read sh_rec) 1))
@@ -1532,7 +1512,7 @@
     (let (w nshl) (ne32 sh_tot sh_len))
     (let (w bad_sh_h) (orb nsht nshl))
     (if bad_sh_h
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (let (1 e) (ErrTlsConn ErrSyntax)) (return e))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
 
     ; Parse ServerHello
@@ -1547,7 +1527,7 @@
     (let (w oob_sh) (gt32 ext_s sh_len))
     (let (w bad_sh_f) (orb big_sid oob_sh))
     (if bad_sh_f
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (let (1 e) (ErrTlsConn ErrSyntax)) (return e))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (let (w chosen_cs) (tls_read_be16 (read sh_rec) cs_off))
     (let (w cs_kl) (tls13_key_len chosen_cs))
@@ -1557,7 +1537,7 @@
     (let (w bad_exte) (ne32 ext_e sh_len))
     (let (w bad_sh_tail) (orb bad_cs bad_exte))
     (if bad_sh_tail
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (let (1 e) (ErrTlsConn ErrSyntax)) (return e))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (var has_v13 Bool false)
     (var has_ks Bool false)
@@ -1611,7 +1591,7 @@
     (let (w sh_valid) (andb shv1 has_ks))
     (let (w bad_sh_v) (notb sh_valid))
     (if bad_sh_v
-      (then (dbuf_free s_pub) (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (let (1 e) (ErrTlsConn ErrInvalid)) (return e))
+      (then (dbuf_free s_pub) (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrInvalid)))
       (else))
 
     (buf_push_buf (inout tr) (read sh_rec))
@@ -1626,7 +1606,7 @@
     (let (w xok) (andb rsh_ok nz_sh))
     (let (w xbad) (notb xok))
     (if xbad
-      (then (dbuf_free shared) (dbuf_free tr) (tcp_close sock) (let (1 e) (ErrTlsConn ErrInvalid)) (return e))
+      (then (dbuf_free shared) (dbuf_free tr) (tcp_close sock) (return (Err ErrInvalid)))
       (else))
 
     (let (1 h_sh) (dbuf_new U8 32))
@@ -1662,8 +1642,7 @@
         (dbuf_free s_hs_iv) (dbuf_free s_hs_key) (dbuf_free c_hs_iv) (dbuf_free c_hs_key)
         (dbuf_free s_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs) (dbuf_free tr)
         (tcp_close sock)
-        (let (1 e) (ErrTlsConn ErrInvalid))
-        (return e))
+        (return (Err ErrInvalid)))
       (else))
 
     (let (1 rseq) (dbuf_new U32 2))
@@ -1830,8 +1809,7 @@
       (then
         (dbuf_free h_sf) (dbuf_free c_hs_iv) (dbuf_free c_hs_key) (dbuf_free c_hs_ts) (dbuf_free hs)
         (tcp_close sock)
-        (let (1 e) (ErrTlsConn ErrInvalid))
-        (return e))
+        (return (Err ErrInvalid)))
       (else))
 
     ; Send Client Finished
@@ -1879,14 +1857,12 @@
         (dbuf_free s_ap_iv) (dbuf_free s_ap_key)
         (dbuf_free c_ap_iv) (dbuf_free c_ap_key)
         (tcp_close sock)
-        (let (1 e) (ErrTlsConn ErrIo))
-        (return e))
+        (return (Err ErrIo)))
       (else
         (let (1 conn) (TlsConn sock chosen_cs c_ap_key c_ap_iv s_ap_key s_ap_iv 0 0 0 0 false))
-        (let (1 ok) (OkTlsConn conn))
-        (return ok)))))
+        (return (Ok conn))))))
 
-(fn tls_server_finish (params (1 pend TlsServerPending)) (ret ResTlsConn)
+(fn tls_server_finish (params (1 pend TlsServerPending)) (ret (Res TlsConn))
   (body
     (unpack pend (sock cs c_hs_ts c_hs_key c_hs_iv c_ap_key c_ap_iv s_ap_key s_ap_iv h_sf))
     (let (1 rseq) (dbuf_new U32 2))
@@ -1931,23 +1907,21 @@
         (dbuf_free s_ap_iv) (dbuf_free s_ap_key)
         (dbuf_free c_ap_iv) (dbuf_free c_ap_key)
         (tcp_close sock)
-        (let (1 e) (ErrTlsConn ErrInvalid))
-        (return e))
+        (return (Err ErrInvalid)))
       (else
         (let (1 conn) (TlsConn sock cs s_ap_key s_ap_iv c_ap_key c_ap_iv 0 0 0 0 false))
-        (let (1 res) (OkTlsConn conn))
-        (return res)))))
+        (return (Ok conn))))))
 
-(fn tls_client_connect_ed25519 (params (w host Str) (w port U32) (w sni Str) (w preferred_cs U32) (read expected_server_ed_pk32 (DynBuf U8))) (ret ResTlsConn)
+(fn tls_client_connect_ed25519 (params (w host Str) (w port U32) (w sni Str) (w preferred_cs U32) (read expected_server_ed_pk32 (DynBuf U8))) (ret (Res TlsConn))
   (body
     (let (1 sr) (tcp_connect_str host port))
     (match sr
-      ((ErrSocket ec) (let (1 e) (ErrTlsConn ec)) (return e))
-      ((OkSocket sock)
+      ((Err ec) (return (Err ec)))
+      ((Ok sock)
         (let (1 pr) (tls_client_start sock sni preferred_cs))
         (match pr
-          ((ErrTlsClientPending ec) (let (1 e) (ErrTlsConn ec)) (return e))
-          ((OkTlsClientPending pend)
+          ((Err ec) (return (Err ec)))
+          ((Ok pend)
             (let (1 cr) (tls_client_finish pend (read expected_server_ed_pk32)))
             (return cr)))))))
 
@@ -2033,10 +2007,10 @@
     (set! c closed true)
     (return r)))
 
-(fn tls_recv_app_data (params (inout c TlsConn) (inout out (DynBuf U8))) (ret ResBool)
+(fn tls_recv_app_data (params (inout c TlsConn) (inout out (DynBuf U8))) (ret (Res Bool))
   (body
     (let (w is_cl) (get c closed))
-    (if is_cl (then (let (w r) (OkBool false)) (return r)) (else))
+    (if is_cl (then (return (Ok false))) (else))
     (let (1 hdr5) (dbuf_new U8 5))
     (let (1 rec_b) (dbuf_new U8 512))
     (let (1 pt_b) (dbuf_new U8 512))
@@ -2063,8 +2037,8 @@
       (var ctype U8 0)
       (var dok Bool false)
       (match dr
-        ((ErrU8 e) (assign out_err e) (assign dok false))
-        ((OkU8 ct) (assign ctype ct) (assign dok true)))
+        ((Err e) (assign out_err e) (assign dok false))
+        ((Ok ct) (assign ctype ct) (assign dok true)))
       (let (w dbad) (notb dok))
       (if dbad (then (assign ret_mode 0) (break)) (else))
       (let (w rlo2) (add32 rlo 1))
@@ -2109,8 +2083,7 @@
     (dbuf_free rec_b)
     (dbuf_free hdr5)
     (let (w is_data) (eq32 ret_mode 1))
-    (if is_data (then (let (w r) (OkBool true)) (return r)) (else))
+    (if is_data (then (return (Ok true))) (else))
     (let (w is_eof) (eq32 ret_mode 2))
-    (if is_eof (then (let (w r) (OkBool false)) (return r)) (else))
-    (let (w e) (ErrBool out_err))
-    (return e)))
+    (if is_eof (then (return (Ok false))) (else))
+    (return (Err out_err))))
