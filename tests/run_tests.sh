@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=53
+TOTAL=54
 
 check_no_runtime() {
     local cfile="$1"
@@ -4688,5 +4688,106 @@ assert_fails fn_linear_env_var "$FCLO
 $(int_main '(let (1 b) (dbuf_new U32 4)) (var cl (Clo (DynBuf U32)) (Clo b pl))')" "var holds an integer (U8 U16 U32 U64 I32 I64), Bool, Str, a Fn, or a non-linear struct/enum"
 assert_fails fn_unknown_value "$(int_main '(let (w f) incc)')" "incc"
 echo "  [53/$TOTAL] ok: first_class_fns (Fn pointers, fn names as values, indirect calls with modes and exclusivity, closures with explicit (linear) environment, logic rejects Fn application)"
+
+# 54. lsp: `kernc lsp` speaks the Language Server Protocol on stdin/stdout:
+#     diagnostics (the check --json ones) on open/change, hover with the doc
+#     comment + signature, go to definition (also into imports and enum
+#     variants), whole-document formatting with fmt, UTF-16 or UTF-8 columns.
+lsp_msg() { printf 'Content-Length: %d\r\n\r\n%s' "$(printf '%s' "$1" | wc -c | tr -d ' ')" "$1"; }
+LSP_DIR="$OUT_DIR/lsp dir"
+mkdir -p "$LSP_DIR"
+printf '%s\n' '; Adds one.' '(fn inc (params (w x U32)) (ret U32) (body (return (add32 x 1))))' '(enum Shape (Circle U32) (Dot))' > "$LSP_DIR/lib.kn"
+LSP_URI="file://${LSP_DIR// /%20}/main.kn"
+LSP_LIB_URI="file://${LSP_DIR// /%20}/lib.kn"
+LSP_FMT_URI="file://${LSP_DIR// /%20}/messy.kn"
+LSP_MAIN='(import \"lib.kn\")\n; Doubles.\n(fn dbl (params (w x U32)) (ret U32) (body (return (add32 x x))))\n(fn main (params) (ret U32) (body (let (w t) \"é😀\") (let (w s) Dot) (return (inc (dbl 1)))))\n'
+LSP_BAD='(import \"lib.kn\")\n; Doubles.\n(fn dbl (params (w x U32)) (ret U32) (body (return (add32 x x))))\n(fn main (params) (ret U32) (body (let (w t) \"é😀\") (return (incc 1))))\n'
+LSP_MESSY='(fn  two (params)\n      (ret U32)   (body (return 2)))  \n'
+{
+    lsp_msg '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16"]}}}}'
+    lsp_msg '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\",\"languageId\":\"kernite\",\"version\":1,\"text\":\"$LSP_MAIN\"}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":77}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":82}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":78}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":66}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":83}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":33}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"options\":{\"tabSize\":2,\"insertSpaces\":true}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_FMT_URI\",\"languageId\":\"kernite\",\"version\":1,\"text\":\"$LSP_MESSY\"}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_FMT_URI\"},\"options\":{\"tabSize\":2,\"insertSpaces\":true}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\",\"version\":2},\"contentChanges\":[{\"text\":\"$LSP_BAD\"}]}}"
+    lsp_msg '{"jsonrpc":"2.0","id":10,"method":"workspace/symbol","params":{"query":""}}'
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"}}}"
+    lsp_msg '{"jsonrpc":"2.0","id":11,"method":"shutdown"}'
+    lsp_msg '{"jsonrpc":"2.0","method":"exit"}'
+} > "$OUT_DIR/lsp_in.bin"
+set +e
+"$KERNC" lsp < "$OUT_DIR/lsp_in.bin" > "$OUT_DIR/lsp_out.bin"
+lsp_rc=$?
+set -e
+if [ "$lsp_rc" -ne 0 ]; then
+    echo "FAIL: kernc lsp should exit 0 after shutdown + exit (rc=$lsp_rc)" >&2
+    exit 1
+fi
+for want in '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1,"save":true},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}' \
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$LSP_URI\",\"diagnostics\":[]}}" \
+            '{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```kernite\n; Adds one.\n(fn inc (params (w x U32)) (ret U32))\n```"}}}' \
+            '{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```kernite\n; Doubles.\n(fn dbl (params (w x U32)) (ret U32))\n```"}}}' \
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"uri\":\"$LSP_LIB_URI\",\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":7}}}}" \
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"uri\":\"$LSP_LIB_URI\",\"range\":{\"start\":{\"line\":2,\"character\":26},\"end\":{\"line\":2,\"character\":29}}}}" \
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"uri\":\"$LSP_URI\",\"range\":{\"start\":{\"line\":2,\"character\":4},\"end\":{\"line\":2,\"character\":7}}}}" \
+            '{"jsonrpc":"2.0","id":7,"result":null}' \
+            '{"jsonrpc":"2.0","id":8,"result":[]}' \
+            '{"jsonrpc":"2.0","id":9,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":0}},"newText":"(fn two (params)\n  (ret U32) (body (return 2)))\n"}]}' \
+            '"diagnostics":[{"range":{"start":{"line":3,"character":60},"end":{"line":3,"character":68}},"severity":1,"source":"kernc","code":"E0201","message":"unknown function or operation '"'incc'"'; did you mean '"'inc'"'?\n  in fn '"'main'"'\nhint: ' \
+            '{"jsonrpc":"2.0","id":10,"error":{"code":-32601,' \
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$LSP_URI\",\"diagnostics\":[]}}Content-Length: 39" \
+            '{"jsonrpc":"2.0","id":11,"result":null}'; do
+    if ! grep -Fq -- "$want" "$OUT_DIR/lsp_out.bin"; then
+        echo "FAIL: kernc lsp output should contain: $want" >&2
+        tr '\r' '~' < "$OUT_DIR/lsp_out.bin" >&2
+        exit 1
+    fi
+done
+# Every message is framed with the exact byte length of its body.
+if command -v python3 >/dev/null && ! python3 - "$OUT_DIR/lsp_out.bin" 2>/dev/null <<'PY'
+import sys, json
+data = open(sys.argv[1], 'rb').read()
+n = 0
+while data:
+    head, sep, rest = data.partition(b'\r\n\r\n')
+    assert sep and head.startswith(b'Content-Length: ')
+    size = int(head[16:])
+    json.loads(rest[:size].decode('utf-8'))
+    data = rest[size:]
+    n += 1
+assert n == 15, n
+PY
+then
+    echo "FAIL: kernc lsp output is not 15 well-framed JSON messages" >&2
+    exit 1
+fi
+# UTF-8 columns when the client offers them; no shutdown before the end of
+# input -> exit code 1.
+{
+    lsp_msg '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-8","utf-16"]}}}}'
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\",\"languageId\":\"kernite\",\"version\":1,\"text\":\"$LSP_MAIN\"}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"$LSP_URI\"},\"position\":{\"line\":3,\"character\":81}}}"
+} > "$OUT_DIR/lsp_in8.bin"
+set +e
+"$KERNC" lsp < "$OUT_DIR/lsp_in8.bin" > "$OUT_DIR/lsp_out8.bin"
+lsp_rc=$?
+set -e
+if [ "$lsp_rc" -ne 1 ] || ! grep -Fq '"positionEncoding":"utf-8"' "$OUT_DIR/lsp_out8.bin" || ! grep -Fq '; Adds one.' "$OUT_DIR/lsp_out8.bin"; then
+    echo "FAIL: kernc lsp with utf-8 positions (rc=$lsp_rc):" >&2
+    tr '\r' '~' < "$OUT_DIR/lsp_out8.bin" >&2
+    exit 1
+fi
+# The same diagnostic from the command line: an unknown fn nested in return,
+# if, var or assign is named (it used to be reported as an ANF error).
+assert_fails unknown_nested_return "$(int_main '(return (incc 1))')" "unknown function or operation 'incc'"
+assert_fails unknown_nested_assign "$(int_main '(var x U32 0) (assign x (dbll 2)) (return x)')" "unknown function or operation 'dbll'"
+echo "  [54/$TOTAL] ok: lsp (kernc lsp: diagnostics, hover with doc + signature, definition into imports and variants, formatting, UTF-16/UTF-8 positions)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

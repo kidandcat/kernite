@@ -1,0 +1,969 @@
+; ---- kernc lsp: a Language Server over stdin/stdout -------------------------
+; One process serves one editor session (JSON-RPC 2.0 with the LSP
+; "Content-Length: N" framing). It reuses the compiler itself:
+;   diagnostics   compile_program + the --json diagnostics (diag_json), on every
+;                 didOpen/didChange/didSave of a document, imports read from disk
+;   hover         the declaration under the cursor as `kernc doc` prints it
+;                 (doc comment + signature without body)
+;   definition    where that declaration (or enum variant) is, also in imports
+;   formatting    fmt_source, with the same "same forms" safety check as fmt
+; Documents are synced whole (textDocumentSync 1). Positions are UTF-16 code
+; units unless the client offers "utf-8" in general.positionEncodings.
+
+(struct LspServer linear
+  (uris (DynBuf U8))
+  (uoff (DynBuf U32))
+  (texts (DynBuf U8))
+  (toff (DynBuf U32))
+  (utf8 Bool)
+  (shut Bool))
+
+(struct LspHit (decl U32) (name U32))
+
+; ---- JSON reading: just enough for LSP messages ----------------------------
+; Byte i of b, or 0 past the end (so a missing value never reads out of range).
+(fn lsp_at (params (read b (DynBuf U8)) (w i U32)) (ret U8)
+  (body
+    (if (ge32 i (dbuf_len b)) (then (return '\0')))
+    (return (dbuf_get b i))))
+
+(fn lsp_ws (params (read b (DynBuf U8)) (w i0 U32)) (ret U32)
+  (body
+    (var i U32 i0)
+    (while (lt32 i (dbuf_len b))
+      (let (w ch) (dbuf_get b i))
+      (if (notb (orb (orb (eq8 ch ' ') (eq8 ch '\t')) (orb (eq8 ch '\n') (eq8 ch '\r')))) (then (break)))
+      (assign i (add32 i 1)))
+    (return i)))
+
+; End (exclusive) of the JSON string that starts at b[i0] == '"', or none.
+(fn lsp_skip_str (params (read b (DynBuf U8)) (w i0 U32)) (ret U32)
+  (body
+    (var i U32 (add32 i0 1))
+    (while (lt32 i (dbuf_len b))
+      (let (w ch) (dbuf_get b i))
+      (if (eq8 ch '\\') (then (assign i (add32 i 2)) (continue)))
+      (if (eq8 ch '"') (then (return (add32 i 1))))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
+; End (exclusive) of the JSON value that starts at b[i0], or none.
+(fn lsp_skip (params (read b (DynBuf U8)) (w i0 U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len b))
+    (if (ge32 i0 n) (then (return (none_id))))
+    (let (w ch0) (dbuf_get b i0))
+    (if (eq8 ch0 '"') (then (return (lsp_skip_str (read b) i0))))
+    (if (orb (eq8 ch0 '{') (eq8 ch0 '['))
+      (then
+        (var depth U32 0)
+        (var i U32 i0)
+        (while (lt32 i n)
+          (let (w ch) (dbuf_get b i))
+          (if (eq8 ch '"')
+            (then
+              (let (w e) (lsp_skip_str (read b) i))
+              (if (eq32 e (none_id)) (then (return e)))
+              (assign i e)
+              (continue)))
+          (if (orb (eq8 ch '{') (eq8 ch '[')) (then (assign depth (add32 depth 1))))
+          (if (orb (eq8 ch '}') (eq8 ch ']'))
+            (then
+              (assign depth (sub32 depth 1))
+              (if (eq32 depth 0) (then (return (add32 i 1))))))
+          (assign i (add32 i 1)))
+        (return (none_id))))
+    (var j U32 i0)
+    (while (lt32 j n)
+      (let (w cj) (dbuf_get b j))
+      (if (orb (orb (eq8 cj ',') (eq8 cj '}')) (orb (eq8 cj ']') (le8 cj ' '))) (then (break)))
+      (assign j (add32 j 1)))
+    (return j)))
+
+; True if the JSON string at b[i] is exactly s (no escapes in s).
+(fn lsp_raw_is (params (read b (DynBuf U8)) (w i U32) (w s Str)) (ret Bool)
+  (body
+    (if (ne8 (lsp_at (read b) i) '"') (then (return false)))
+    (let (w n) (str_len s))
+    (var k U32 0)
+    (while (lt32 k n)
+      (if (ne8 (lsp_at (read b) (add32 (add32 i 1) k)) (str_get s k)) (then (return false)))
+      (assign k (add32 k 1)))
+    (return (eq8 (lsp_at (read b) (add32 (add32 i 1) n)) '"'))))
+
+; Index of the value of `key` in the JSON object at b[obj], or none.
+(fn lsp_key (params (read b (DynBuf U8)) (w obj U32) (w key Str)) (ret U32)
+  (body
+    (if (ne8 (lsp_at (read b) obj) '{') (then (return (none_id))))
+    (var i U32 (lsp_ws (read b) (add32 obj 1)))
+    (while (eq8 (lsp_at (read b) i) '"')
+      (let (w ke) (lsp_skip_str (read b) i))
+      (if (eq32 ke (none_id)) (then (return ke)))
+      (let (w colon) (lsp_ws (read b) ke))
+      (if (ne8 (lsp_at (read b) colon) ':') (then (return (none_id))))
+      (let (w v) (lsp_ws (read b) (add32 colon 1)))
+      (if (lsp_raw_is (read b) i key) (then (return v)))
+      (let (w ve) (lsp_skip (read b) v))
+      (if (eq32 ve (none_id)) (then (return ve)))
+      (let (w nx) (lsp_ws (read b) ve))
+      (if (ne8 (lsp_at (read b) nx) ',') (then (return (none_id))))
+      (assign i (lsp_ws (read b) (add32 nx 1))))
+    (return (none_id))))
+
+; First element of the JSON array at b[i] / the element after the one at b[i]; none at the end.
+(fn lsp_arr_first (params (read b (DynBuf U8)) (w i U32)) (ret U32)
+  (body
+    (if (ne8 (lsp_at (read b) i) '[') (then (return (none_id))))
+    (let (w j) (lsp_ws (read b) (add32 i 1)))
+    (if (eq8 (lsp_at (read b) j) ']') (then (return (none_id))))
+    (return j)))
+
+(fn lsp_arr_next (params (read b (DynBuf U8)) (w i U32)) (ret U32)
+  (body
+    (let (w e) (lsp_skip (read b) i))
+    (if (eq32 e (none_id)) (then (return e)))
+    (let (w j) (lsp_ws (read b) e))
+    (if (ne8 (lsp_at (read b) j) ',') (then (return (none_id))))
+    (return (lsp_ws (read b) (add32 j 1)))))
+
+; The non-negative JSON number at b[i], or none.
+(fn lsp_u32 (params (read b (DynBuf U8)) (w i0 U32)) (ret U32)
+  (body
+    (var i U32 i0)
+    (var v U32 0)
+    (var any Bool false)
+    (while true
+      (let (w ch) (lsp_at (read b) i))
+      (if (orb (lt8 ch '0') (gt8 ch '9')) (then (break)))
+      (assign v (add32 (mul32 v 10) (sub32 (u8_to_u32 ch) 48)))
+      (assign any true)
+      (assign i (add32 i 1)))
+    (if any (then (return v)))
+    (return (none_id))))
+
+; Hex digit value, or 16.
+(fn lsp_hexval (params (w ch U8)) (ret U32)
+  (body
+    (let (w x) (u8_to_u32 ch))
+    (if (andb (ge32 x 48) (le32 x 57)) (then (return (sub32 x 48))))
+    (if (andb (ge32 x 65) (le32 x 70)) (then (return (sub32 x 55))))
+    (if (andb (ge32 x 97) (le32 x 102)) (then (return (sub32 x 87))))
+    (return 16)))
+
+(fn lsp_hex4 (params (read b (DynBuf U8)) (w i U32)) (ret U32)
+  (body
+    (var v U32 0)
+    (var k U32 0)
+    (while (lt32 k 4)
+      (let (w h) (lsp_hexval (lsp_at (read b) (add32 i k))))
+      (if (ge32 h 16) (then (return (none_id))))
+      (assign v (or32 (shl32 v 4) h))
+      (assign k (add32 k 1)))
+    (return v)))
+
+(fn lsp_push_utf8 (params (inout out (DynBuf U8)) (w cp U32)) (ret Unit)
+  (body
+    (if (lt32 cp 128) (then (dbuf_push out (u32_to_u8 cp)) (return)))
+    (if (lt32 cp 2048)
+      (then
+        (dbuf_push out (u32_to_u8 (or32 192 (shr32 cp 6))))
+        (dbuf_push out (u32_to_u8 (or32 128 (and32 cp 63))))
+        (return)))
+    (if (lt32 cp 65536)
+      (then
+        (dbuf_push out (u32_to_u8 (or32 224 (shr32 cp 12))))
+        (dbuf_push out (u32_to_u8 (or32 128 (and32 (shr32 cp 6) 63))))
+        (dbuf_push out (u32_to_u8 (or32 128 (and32 cp 63))))
+        (return)))
+    (dbuf_push out (u32_to_u8 (or32 240 (and32 (shr32 cp 18) 7))))
+    (dbuf_push out (u32_to_u8 (or32 128 (and32 (shr32 cp 12) 63))))
+    (dbuf_push out (u32_to_u8 (or32 128 (and32 (shr32 cp 6) 63))))
+    (dbuf_push out (u32_to_u8 (or32 128 (and32 cp 63))))))
+
+; Appends the decoded JSON string at b[i0] to out; false if it is not a string.
+(fn lsp_str_to (params (read b (DynBuf U8)) (w i0 U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (if (ne8 (lsp_at (read b) i0) '"') (then (return false)))
+    (let (w n) (dbuf_len b))
+    (var i U32 (add32 i0 1))
+    (while (lt32 i n)
+      (let (w ch) (dbuf_get b i))
+      (if (eq8 ch '"') (then (return true)))
+      (if (ne8 ch '\\') (then (dbuf_push out ch) (assign i (add32 i 1)) (continue)))
+      (let (w e) (lsp_at (read b) (add32 i 1)))
+      (assign i (add32 i 2))
+      (if (eq8 e 'n') (then (dbuf_push out '\n') (continue)))
+      (if (eq8 e 't') (then (dbuf_push out '\t') (continue)))
+      (if (eq8 e 'r') (then (dbuf_push out '\r') (continue)))
+      (if (eq8 e 'b') (then (dbuf_push out (u32_to_u8 8)) (continue)))
+      (if (eq8 e 'f') (then (dbuf_push out (u32_to_u8 12)) (continue)))
+      (if (eq8 e 'u')
+        (then
+          (var cp U32 (lsp_hex4 (read b) i))
+          (if (eq32 cp (none_id)) (then (return false)))
+          (assign i (add32 i 4))
+          ; a surrogate pair \uD8xx\uDCxx is one code point
+          (if (andb (ge32 cp 55296) (lt32 cp 56320))
+            (then
+              (if (andb (eq8 (lsp_at (read b) i) '\\') (eq8 (lsp_at (read b) (add32 i 1)) 'u'))
+                (then
+                  (let (w lo) (lsp_hex4 (read b) (add32 i 2)))
+                  (if (andb (ge32 lo 56320) (lt32 lo 57344))
+                    (then
+                      (assign cp (add32 65536 (add32 (shl32 (sub32 cp 55296) 10) (sub32 lo 56320))))
+                      (assign i (add32 i 6))))))))
+          (lsp_push_utf8 (inout out) cp)
+          (continue)))
+      (dbuf_push out e))
+    (return false)))
+
+; Copies the raw JSON value at b[i] (e.g. a request id) to out; null if absent.
+(fn lsp_push_raw (params (read b (DynBuf U8)) (w i U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w e) (lsp_skip (read b) i))
+    (if (eq32 e (none_id)) (then (buf_push_str (inout out) "null") (return)))
+    (var k U32 i)
+    (while (lt32 k e)
+      (dbuf_push out (dbuf_get b k))
+      (assign k (add32 k 1)))))
+
+; ---- Framing ----------------------------------------------------------------
+; "content-length: " compared without case; the value is digits after the colon.
+(fn lsp_header_len (params (read line (DynBuf U8))) (ret U32)
+  (body
+    (let (w want) "content-length:")
+    (let (w n) (str_len want))
+    (if (lt32 (dbuf_len line) n) (then (return (none_id))))
+    (var k U32 0)
+    (while (lt32 k n)
+      (var ch U8 (dbuf_get line k))
+      (if (andb (ge8 ch 'A') (le8 ch 'Z')) (then (assign ch (add8 ch 32))))
+      (if (ne8 ch (str_get want k)) (then (return (none_id))))
+      (assign k (add32 k 1)))
+    (return (lsp_u32 (read line) (lsp_ws (read line) n)))))
+
+; Reads one message body into `body`. 0: ok, 1: end of input, 2: bad header.
+(fn lsp_read_msg (params (inout body (DynBuf U8))) (ret U32)
+  (body
+    (var st U32 0)
+    (var len U32 (none_id))
+    (var eof Bool false)
+    (let (1 line) (dbuf_new U8 64))
+    (while true
+      (dbuf_clear line)
+      (while true
+        (let (w ch) (io_read_stdin_byte))
+        (if (eq32 ch 256) (then (assign eof true) (break)))
+        (if (eq32 ch 10) (then (break)))
+        (if (ne32 ch 13) (then (dbuf_push line (u32_to_u8 ch)))))
+      (if eof (then (assign st 1) (break)))
+      (if (eq32 (dbuf_len line) 0) (then (break)))
+      (let (w hl) (lsp_header_len (read line)))
+      (if (ne32 hl (none_id)) (then (assign len hl))))
+    (dbuf_free line)
+    (if (ne32 st 0) (then (return st)))
+    (if (eq32 len (none_id)) (then (return 2)))
+    (var k U32 0)
+    (while (lt32 k len)
+      (let (w cb) (io_read_stdin_byte))
+      (if (eq32 cb 256) (then (return 1)))
+      (dbuf_push body (u32_to_u8 cb))
+      (assign k (add32 k 1)))
+    (return 0)))
+
+(fn lsp_send (params (read msg (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 h) (dbuf_new U8 32))
+    (buf_push_str (inout h) "Content-Length: ")
+    (buf_push_u32 (inout h) (dbuf_len msg))
+    (buf_push_str (inout h) "\r\n\r\n")
+    (io_print_stdout h)
+    (io_print_stdout msg)
+    (io_flush_stdout)
+    (dbuf_free h)))
+
+; ---- URIs and positions -----------------------------------------------------
+(fn lsp_has_prefix (params (read b (DynBuf U8)) (w s Str)) (ret Bool)
+  (body
+    (let (w n) (str_len s))
+    (if (lt32 (dbuf_len b) n) (then (return false)))
+    (var k U32 0)
+    (while (lt32 k n)
+      (if (ne8 (dbuf_get b k) (str_get s k)) (then (return false)))
+      (assign k (add32 k 1)))
+    (return true)))
+
+; file:///a%20b/x.kn -> /a b/x.kn (anything else is taken as a path).
+(fn lsp_uri_to_path (params (read uri (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var i U32 0)
+    (if (lsp_has_prefix (read uri) "file://") (then (assign i 7)))
+    (let (w n) (dbuf_len uri))
+    (while (lt32 i n)
+      (let (w ch) (dbuf_get uri i))
+      (if (eq8 ch '%')
+        (then
+          (let (w hi) (lsp_hexval (lsp_at (read uri) (add32 i 1))))
+          (let (w lo) (lsp_hexval (lsp_at (read uri) (add32 i 2))))
+          (if (andb (lt32 hi 16) (lt32 lo 16))
+            (then
+              (dbuf_push out (u32_to_u8 (or32 (shl32 hi 4) lo)))
+              (assign i (add32 i 3))
+              (continue)))))
+      (dbuf_push out ch)
+      (assign i (add32 i 1)))))
+
+(fn lsp_path_to_uri (params (read path (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_str (inout out) "file://")
+    (let (w hex) "0123456789ABCDEF")
+    (var i U32 0)
+    (while (lt32 i (dbuf_len path))
+      (let (w ch) (dbuf_get path i))
+      (let (w alnum) (orb (orb (andb (ge8 ch 'a') (le8 ch 'z')) (andb (ge8 ch 'A') (le8 ch 'Z'))) (andb (ge8 ch '0') (le8 ch '9'))))
+      (let (w mark) (orb (orb (eq8 ch '-') (eq8 ch '.')) (orb (orb (eq8 ch '_') (eq8 ch '~')) (eq8 ch '/'))))
+      (if (orb alnum mark)
+        (then (dbuf_push out ch))
+        (else
+          (let (w x) (u8_to_u32 ch))
+          (dbuf_push out '%')
+          (dbuf_push out (str_get hex (shr32 x 4)))
+          (dbuf_push out (str_get hex (and32 x 15)))))
+      (assign i (add32 i 1)))))
+
+; Byte offset where 0-based line ln starts (len if past the end).
+(fn lsp_line_off (params (read t (DynBuf U8)) (w ln U32)) (ret U32)
+  (body
+    (return (src_line_start (read t) (add32 ln 1)))))
+
+(fn lsp_utf8_len (params (w ch U8)) (ret U32)
+  (body
+    (let (w x) (u8_to_u32 ch))
+    (if (lt32 x 224) (then (if (lt32 x 192) (then (return 1))) (return 2)))
+    (if (lt32 x 240) (then (return 3)))
+    (return 4)))
+
+(fn lsp_dec (params (w x U32)) (ret U32)
+  (body
+    (if (eq32 x 0) (then (return 0)))
+    (return (sub32 x 1))))
+
+; 0-based byte column bc of line ln -> LSP column (UTF-16 units unless utf8).
+(fn lsp_col_out (params (read t (DynBuf U8)) (w ln U32) (w bc U32) (w utf8 Bool)) (ret U32)
+  (body
+    (if utf8 (then (return bc)))
+    (let (w s) (lsp_line_off (read t) ln))
+    (let (w stop) (add32 s bc))
+    (var i U32 s)
+    (var u U32 0)
+    (while (lt32 i stop)
+      (let (w ch) (lsp_at (read t) i))
+      (if (orb (eq8 ch '\n') (ge32 i (dbuf_len t))) (then (break)))
+      (let (w wd) (lsp_utf8_len ch))
+      (if (eq32 wd 4) (then (assign u (add32 u 2))) (else (assign u (add32 u 1))))
+      (assign i (add32 i wd)))
+    (if (lt32 i stop) (then (assign u (add32 u (sub32 stop i)))))
+    (return u)))
+
+; LSP column uc of line ln -> 0-based byte column.
+(fn lsp_col_in (params (read t (DynBuf U8)) (w ln U32) (w uc U32) (w utf8 Bool)) (ret U32)
+  (body
+    (if utf8 (then (return uc)))
+    (let (w s) (lsp_line_off (read t) ln))
+    (var i U32 s)
+    (var u U32 0)
+    (while (lt32 u uc)
+      (let (w ch) (lsp_at (read t) i))
+      (if (orb (eq8 ch '\n') (ge32 i (dbuf_len t))) (then (break)))
+      (let (w wd) (lsp_utf8_len ch))
+      (if (eq32 wd 4) (then (assign u (add32 u 2))) (else (assign u (add32 u 1))))
+      (assign i (add32 i wd)))
+    (return (sub32 i s))))
+
+(fn lsp_push_pos (params (inout out (DynBuf U8)) (w ln U32) (w ch U32)) (ret Unit)
+  (body
+    (buf_push_str (inout out) "{\"line\":")
+    (buf_push_u32 (inout out) ln)
+    (buf_push_str (inout out) ",\"character\":")
+    (buf_push_u32 (inout out) ch)
+    (dbuf_push out '}')))
+
+(fn lsp_push_range (params (inout out (DynBuf U8)) (w l1 U32) (w c1 U32) (w l2 U32) (w c2 U32)) (ret Unit)
+  (body
+    (buf_push_str (inout out) "{\"start\":")
+    (lsp_push_pos (inout out) l1 c1)
+    (buf_push_str (inout out) ",\"end\":")
+    (lsp_push_pos (inout out) l2 c2)
+    (dbuf_push out '}')))
+
+; ---- Open documents -----------------------------------------------------------
+; Document k: uri bytes uris[uoff[2k] ..+uoff[2k+1]], text texts[toff[2k] ..+toff[2k+1]].
+; A closed document keeps its slot with an empty uri.
+(fn lsp_doc_find (params (read s LspServer) (read uri (DynBuf U8))) (ret U32)
+  (body
+    (let (w nd) (div32 (dbuf_len (field s uoff)) 2))
+    (let (w ul) (dbuf_len uri))
+    (var k U32 0)
+    (while (lt32 k nd)
+      (let (w off) (dbuf_get (field s uoff) (mul32 k 2)))
+      (let (w kl) (dbuf_get (field s uoff) (add32 (mul32 k 2) 1)))
+      (if (andb (eq32 kl ul) (gt32 ul 0))
+        (then
+          (var same Bool true)
+          (var j U32 0)
+          (while (lt32 j ul)
+            (if (ne8 (dbuf_get (field s uris) (add32 off j)) (dbuf_get uri j)) (then (assign same false) (break)))
+            (assign j (add32 j 1)))
+          (if same (then (return k)))))
+      (assign k (add32 k 1)))
+    (return (none_id))))
+
+(fn lsp_doc_text (params (read s LspServer) (w k U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w off) (dbuf_get (field s toff) (mul32 k 2)))
+    (let (w kl) (dbuf_get (field s toff) (add32 (mul32 k 2) 1)))
+    (var j U32 0)
+    (while (lt32 j kl)
+      (dbuf_push out (dbuf_get (field s texts) (add32 off j)))
+      (assign j (add32 j 1)))))
+
+; Stores the text of document k, compacting the other texts behind it.
+(fn lsp_doc_set_text (params (inout s LspServer) (w k U32) (read text (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 tmp) (dbuf_new U8 (add32 (dbuf_len (field s texts)) (dbuf_len text))))
+    (let (w nd) (div32 (dbuf_len (field s toff)) 2))
+    (var d U32 0)
+    (while (lt32 d nd)
+      (if (ne32 d k)
+        (then
+          (let (w off) (dbuf_get (field s toff) (mul32 d 2)))
+          (let (w kl) (dbuf_get (field s toff) (add32 (mul32 d 2) 1)))
+          (dbuf_set (field s toff) (mul32 d 2) (dbuf_len tmp))
+          (var j U32 0)
+          (while (lt32 j kl)
+            (dbuf_push tmp (dbuf_get (field s texts) (add32 off j)))
+            (assign j (add32 j 1)))))
+      (assign d (add32 d 1)))
+    (dbuf_set (field s toff) (mul32 k 2) (dbuf_len tmp))
+    (dbuf_set (field s toff) (add32 (mul32 k 2) 1) (dbuf_len text))
+    (buf_push_buf (inout tmp) (read text))
+    (dbuf_clear (field s texts))
+    (buf_push_buf (inout (field s texts)) (read tmp))
+    (dbuf_free tmp)))
+
+(fn lsp_doc_put (params (inout s LspServer) (read uri (DynBuf U8)) (read text (DynBuf U8))) (ret Unit)
+  (body
+    (var k U32 (lsp_doc_find (read s) (read uri)))
+    (if (eq32 k (none_id))
+      (then
+        (assign k (div32 (dbuf_len (field s uoff)) 2))
+        (let (w ustart) (dbuf_len (field s uris)))
+        (dbuf_push (field s uoff) ustart)
+        (dbuf_push (field s uoff) (dbuf_len uri))
+        (buf_push_buf (inout (field s uris)) (read uri))
+        (dbuf_push (field s toff) 0)
+        (dbuf_push (field s toff) 0)))
+    (lsp_doc_set_text (inout s) k (read text))))
+
+(fn lsp_doc_drop (params (inout s LspServer) (w k U32)) (ret Unit)
+  (body
+    (dbuf_set (field s uoff) (add32 (mul32 k 2) 1) 0)
+    (let (1 empty) (dbuf_new U8 1))
+    (lsp_doc_set_text (inout s) k (read empty))
+    (dbuf_free empty)))
+
+; params.textDocument.uri of a request.
+(fn lsp_param_uri (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w p) (lsp_key (read b) (lsp_ws (read b) 0) "params"))
+    (return (lsp_str_to (read b) (lsp_key (read b) (lsp_key (read b) p "textDocument") "uri") (inout out)))))
+
+; ---- Diagnostics --------------------------------------------------------------
+; End of the token at byte off: a symbol, or a list up to its ')' (at most to
+; the end of the line).
+(fn lsp_tok_end (params (read t (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (var i U32 off)
+    (if (eq8 (lsp_at (read t) off) '(')
+      (then
+        (var depth U32 0)
+        (while (lt32 i (dbuf_len t))
+          (let (w ch) (dbuf_get t i))
+          (if (eq8 ch '\n') (then (break)))
+          (if (eq8 ch '(') (then (assign depth (add32 depth 1))))
+          (if (eq8 ch ')')
+            (then
+              (assign depth (sub32 depth 1))
+              (if (eq32 depth 0) (then (return (add32 i 1))))))
+          (assign i (add32 i 1)))
+        (return i)))
+    (while (lsp_is_sym (lsp_at (read t) i))
+      (assign i (add32 i 1)))
+    (return i)))
+
+; One entry of the compiler's --json diagnostics as an LSP Diagnostic. Errors in
+; an imported file are shown at the top of this document, prefixed by file:line:col.
+(fn lsp_diag_item (params (read a (DynBuf U8)) (w el U32) (read path (DynBuf U8)) (read text (DynBuf U8)) (w utf8 Bool) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w rng) (lsp_key (read a) el "range"))
+    (let (w rs) (lsp_key (read a) rng "start"))
+    (let (w re) (lsp_key (read a) rng "end"))
+    (let (w l1) (lsp_u32 (read a) (lsp_key (read a) rs "line")))
+    (let (w c1) (lsp_u32 (read a) (lsp_key (read a) rs "col")))
+    (let (w l2) (lsp_u32 (read a) (lsp_key (read a) re "line")))
+    (let (w c2) (lsp_u32 (read a) (lsp_key (read a) re "col")))
+    (let (1 file) (dbuf_new U8 128))
+    (let (w okf) (lsp_str_to (read a) (lsp_key (read a) el "file") (inout file)))
+    (let (w here) (fmt_buf_eq (read file) (read path)))
+    (let (1 msg) (dbuf_new U8 256))
+    (if (notb here)
+      (then
+        (buf_push_buf (inout msg) (read file))
+        (dbuf_push msg ':')
+        (buf_push_u32 (inout msg) l1)
+        (dbuf_push msg ':')
+        (buf_push_u32 (inout msg) c1)
+        (buf_push_str (inout msg) ": ")))
+    (let (w okm) (lsp_str_to (read a) (lsp_key (read a) el "message") (inout msg)))
+    (let (w hk) (lsp_key (read a) el "hint"))
+    (if (eq8 (lsp_at (read a) hk) '"')
+      (then
+        (buf_push_str (inout msg) "\nhint: ")
+        (let (w okh) (lsp_str_to (read a) hk (inout msg)))))
+    ; compiler positions are 1-based with an exclusive end; LSP ones 0-based
+    (var sl U32 0)
+    (var sc U32 0)
+    (var ell U32 0)
+    (var ec U32 0)
+    (if (andb here (andb (gt32 l1 0) (ne32 l1 (none_id))))
+      (then
+        (assign sl (sub32 l1 1))
+        (assign sc (lsp_col_out (read text) sl (lsp_dec c1) utf8))
+        (assign ell sl)
+        (assign ec sc)
+        (if (andb (ge32 l2 l1) (ne32 l2 (none_id)))
+          (then
+            (assign ell (sub32 l2 1))
+            (assign ec (lsp_col_out (read text) ell (lsp_dec c2) utf8))))
+        ; a point error covers the token (or the list, up to the line end) there
+        (if (andb (eq32 ell sl) (eq32 ec sc))
+          (then
+            (let (w ls) (lsp_line_off (read text) sl))
+            (let (w te) (lsp_tok_end (read text) (add32 ls (lsp_dec c1))))
+            (assign ec (lsp_col_out (read text) sl (sub32 te ls) utf8))))))
+    (buf_push_str (inout out) "{\"range\":")
+    (lsp_push_range (inout out) sl sc ell ec)
+    (buf_push_str (inout out) ",\"severity\":1,\"source\":\"kernc\",\"code\":")
+    (lsp_push_raw (read a) (lsp_key (read a) el "code") (inout out))
+    (buf_push_str (inout out) ",\"message\":")
+    (buf_push_json_buf (inout out) (read msg))
+    (dbuf_push out '}')
+    (dbuf_free msg)
+    (dbuf_free file)))
+
+; Checks `text` as the file behind `uri` (imports resolved from its directory)
+; and appends the LSP diagnostics, comma separated.
+(fn lsp_diagnostics (params (read uri (DynBuf U8)) (read text (DynBuf U8)) (w utf8 Bool) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 path) (dbuf_new U8 128))
+    (lsp_uri_to_path (read uri) (inout path))
+    (let (1 norm) (dbuf_new U8 128))
+    (path_normalize (read path) (inout norm))
+    (let (1 base) (dbuf_new U8 128))
+    (path_dirname (read norm) (inout base))
+    (let (1 c) (comp_new))
+    (let (w ip) (pool_intern_buf (inout c) (read norm)))
+    (dbuf_push (field c visited_imports) ip)
+    (let (w disp) (pool_intern_buf (inout c) (read path)))
+    (let (w ok) (compile_program (inout c) (read text) (read base) disp))
+    (if (notb ok)
+      (then
+        (diag_flush (inout c))
+        (if (eq32 (get c diag_count) 0)
+          (then
+            (let (w es) (err_start (inout c) 1048577 1))
+            (err_append_str (inout c) "internal: compilation failed without a diagnostic")
+            (diag_flush (inout c))))
+        (let (1 arr) (dbuf_new U8 (add32 (dbuf_len (field c diag_json)) 2)))
+        (dbuf_push arr '[')
+        (buf_push_buf (inout arr) (read (field c diag_json)))
+        (dbuf_push arr ']')
+        (var el U32 (lsp_arr_first (read arr) 0))
+        (var first Bool true)
+        (while (ne32 el (none_id))
+          (if (notb first) (then (dbuf_push out ',')))
+          (assign first false)
+          (lsp_diag_item (read arr) el (read path) (read text) utf8 (inout out))
+          (assign el (lsp_arr_next (read arr) el)))
+        (dbuf_free arr)))
+    (comp_free c)
+    (dbuf_free base)
+    (dbuf_free norm)
+    (dbuf_free path)))
+
+; Sends textDocument/publishDiagnostics; live = false clears them (closed file).
+(fn lsp_publish (params (read uri (DynBuf U8)) (read text (DynBuf U8)) (w utf8 Bool) (w live Bool)) (ret Unit)
+  (body
+    (let (1 out) (dbuf_new U8 512))
+    (buf_push_str (inout out) "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
+    (buf_push_json_buf (inout out) (read uri))
+    (buf_push_str (inout out) ",\"diagnostics\":[")
+    (if live (then (lsp_diagnostics (read uri) (read text) utf8 (inout out))))
+    (buf_push_str (inout out) "]}}")
+    (lsp_send (read out))
+    (dbuf_free out)))
+
+; ---- Hover and go to definition -----------------------------------------------
+(fn lsp_is_sym (params (w ch U8)) (ret Bool)
+  (body
+    (if (le8 ch ' ') (then (return false)))
+    (if (orb (orb (eq8 ch '(') (eq8 ch ')')) (orb (eq8 ch '"') (eq8 ch ';'))) (then (return false)))
+    (return (ne8 ch '\''))))
+
+; The symbol around byte column bc of line ln (empty if none).
+(fn lsp_word_at (params (read t (DynBuf U8)) (w ln U32) (w bc U32) (inout word (DynBuf U8))) (ret Unit)
+  (body
+    (let (w s) (lsp_line_off (read t) ln))
+    (var p U32 s)
+    (while (lt32 (sub32 p s) bc)
+      (let (w ch) (lsp_at (read t) p))
+      (if (orb (eq8 ch '\n') (ge32 p (dbuf_len t))) (then (break)))
+      (assign p (add32 p 1)))
+    (var a U32 p)
+    (while (andb (gt32 a s) (lsp_is_sym (lsp_at (read t) (sub32 a 1))))
+      (assign a (sub32 a 1)))
+    (var e U32 p)
+    (while (lsp_is_sym (lsp_at (read t) e))
+      (assign e (add32 e 1)))
+    (while (lt32 a e)
+      (dbuf_push word (dbuf_get t a))
+      (assign a (add32 a 1)))))
+
+(fn lsp_node_is (params (read c Comp) (w id U32) (read word (DynBuf U8))) (ret Bool)
+  (body
+    (if (eq32 id (none_id)) (then (return false)))
+    (if (notb (sexp_is_atom (read c) id)) (then (return false)))
+    (let (1 nb) (dbuf_new U8 32))
+    (sexp_show_to_buf (read c) id (inout nb))
+    (let (w same) (fmt_buf_eq (read nb) (read word)))
+    (dbuf_free nb)
+    (return same)))
+
+; The name atom of a declaration: the head of (Name P...) for generics.
+(fn lsp_decl_name (params (read c Comp) (w d U32)) (ret U32)
+  (body
+    (if (lt32 (sexp_list_len (read c) d) 2) (then (return (none_id))))
+    (let (w nm) (sexp_list_get (read c) d 1))
+    (if (sexp_is_list (read c) nm)
+      (then
+        (if (eq32 (sexp_list_len (read c) nm) 0) (then (return (none_id))))
+        (return (sexp_list_get (read c) nm 0))))
+    (return nm)))
+
+; The declaration named `word`, or the enum declaring a variant `word`.
+(fn lsp_find_def (params (read c Comp) (read forms (DynBuf U32)) (read word (DynBuf U8))) (ret LspHit)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len forms))
+      (let (w d) (dbuf_get forms i))
+      (assign i (add32 i 1))
+      (if (sig_is_decl (read c) d)
+        (then
+          (let (w nm) (lsp_decl_name (read c) d))
+          (if (lsp_node_is (read c) nm (read word)) (then (return (LspHit d nm))))
+          (if (sexp_head_is (read c) d "enum")
+            (then
+              (var k U32 2)
+              (while (lt32 k (sexp_list_len (read c) d))
+                (var v U32 (sexp_list_get (read c) d k))
+                (if (sexp_is_list (read c) v)
+                  (then (if (gt32 (sexp_list_len (read c) v) 0) (then (assign v (sexp_list_get (read c) v 0))))))
+                (if (lsp_node_is (read c) v (read word)) (then (return (LspHit d v))))
+                (assign k (add32 k 1))))))))
+    (return (LspHit (none_id) (none_id)))))
+
+; Parses the document and everything it imports into c / forms (false if the
+; document does not parse right now; the forms read so far are kept).
+(fn lsp_load (params (inout c Comp) (read path (DynBuf U8)) (read text (DynBuf U8)) (inout forms (DynBuf U32))) (ret Bool)
+  (body
+    (let (1 norm) (dbuf_new U8 128))
+    (path_normalize (read path) (inout norm))
+    (let (1 base) (dbuf_new U8 128))
+    (path_dirname (read norm) (inout base))
+    (let (w ip) (pool_intern_buf (inout c) (read norm)))
+    (dbuf_push (field c visited_imports) ip)
+    (let (w f0) (src_file_register (inout c) (pool_intern_str (inout c) "<prelude>")))
+    (let (w f1) (src_file_register (inout c) (pool_intern_buf (inout c) (read path))))
+    (let (w key) (src_content_key (inout c) (read text)))
+    (dbuf_push (field c visited_imports) key)
+    (let (1 raw) (dbuf_new U32 128))
+    (var ok Bool (parse_src (inout c) (read text) (inout raw)))
+    (if ok (then (assign ok (expand_imports (inout c) (read raw) (read base) (inout forms)))))
+    (dbuf_free raw)
+    (dbuf_free base)
+    (dbuf_free norm)
+    (return ok)))
+
+; Source of file f of c: the open text for the main file, else read from disk.
+(fn lsp_file_text (params (read c Comp) (w f U32) (read main_text (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (if (eq32 f 1) (then (buf_push_buf (inout out) (read main_text)) (return)))
+    (let (1 fp) (dbuf_new U8 128))
+    (span_push_to (read c) (inout fp) (dbuf_get (field c src_files) f))
+    (if (notb (read_file_to_buf (read fp) (inout out))) (then (dbuf_clear out)))
+    (dbuf_free fp)))
+
+; textDocument/hover (want_def false) or textDocument/definition: the result.
+(fn lsp_symbol (params (read s LspServer) (read body (DynBuf U8)) (w want_def Bool) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w utf8) (get s utf8))
+    (let (w pos) (lsp_key (read body) (lsp_key (read body) (lsp_ws (read body) 0) "params") "position"))
+    (let (w ln) (lsp_u32 (read body) (lsp_key (read body) pos "line")))
+    (let (w uc) (lsp_u32 (read body) (lsp_key (read body) pos "character")))
+    (let (1 uri) (dbuf_new U8 128))
+    (let (w oku) (lsp_param_uri (read body) (inout uri)))
+    (let (w k) (lsp_doc_find (read s) (read uri)))
+    (let (1 text) (dbuf_new U8 4096))
+    (if (ne32 k (none_id)) (then (lsp_doc_text (read s) k (inout text))))
+    (let (1 word) (dbuf_new U8 32))
+    (if (andb (ne32 k (none_id)) (andb (ne32 ln (none_id)) (ne32 uc (none_id))))
+      (then (lsp_word_at (read text) ln (lsp_col_in (read text) ln uc utf8) (inout word))))
+    (let (1 path) (dbuf_new U8 128))
+    (lsp_uri_to_path (read uri) (inout path))
+    (let (1 c) (comp_new))
+    (let (1 forms) (dbuf_new U32 256))
+    (if (gt32 (dbuf_len word) 0)
+      (then (let (w okl) (lsp_load (inout c) (read path) (read text) (inout forms)))))
+    (let (w hit) (lsp_find_def (read c) (read forms) (read word)))
+    (let (w d) (get hit decl))
+    (let (w nm) (get hit name))
+    (if (eq32 d (none_id))
+      (then (buf_push_str (inout out) "null"))
+      (else
+        (let (w nnode) (dbuf_get (field c sexps) nm))
+        (let (w nline) (get nnode line))
+        (let (w f) (shr32 nline 20))
+        (let (1 ftext) (dbuf_new U8 4096))
+        (lsp_file_text (read c) f (read text) (inout ftext))
+        (if want_def
+          (then
+            (let (1 furi) (dbuf_new U8 128))
+            (if (eq32 f 1)
+              (then (buf_push_buf (inout furi) (read uri)))
+              (else
+                (let (1 fp) (dbuf_new U8 128))
+                (span_push_to (read c) (inout fp) (dbuf_get (field c src_files) f))
+                (lsp_path_to_uri (read fp) (inout furi))
+                (dbuf_free fp)))
+            (let (w neline) (get nnode eline))
+            (let (w ncol) (get nnode col))
+            (let (w necol) (get nnode ecol))
+            (let (w l1) (lsp_dec (and32 nline 1048575)))
+            (let (w l2) (lsp_dec (and32 neline 1048575)))
+            (buf_push_str (inout out) "{\"uri\":")
+            (buf_push_json_buf (inout out) (read furi))
+            (buf_push_str (inout out) ",\"range\":")
+            (lsp_push_range (inout out) l1 (lsp_col_out (read ftext) l1 (lsp_dec ncol) utf8) l2 (lsp_col_out (read ftext) l2 (lsp_dec necol) utf8))
+            (dbuf_push out '}')
+            (dbuf_free furi))
+          (else
+            (let (1 hv) (dbuf_new U8 256))
+            (buf_push_str (inout hv) "```kernite\n")
+            (let (w dnode) (dbuf_get (field c sexps) d))
+            (let (w dline) (get dnode line))
+            (doc_comment_to (read ftext) (and32 dline 1048575) (inout hv))
+            (sig_item_to (read c) d (inout hv))
+            (buf_push_str (inout hv) "\n```")
+            (buf_push_str (inout out) "{\"contents\":{\"kind\":\"markdown\",\"value\":")
+            (buf_push_json_buf (inout out) (read hv))
+            (buf_push_str (inout out) "}}")
+            (dbuf_free hv)))
+        (dbuf_free ftext)))
+    (dbuf_free forms)
+    (comp_free c)
+    (dbuf_free path)
+    (dbuf_free word)
+    (dbuf_free text)
+    (dbuf_free uri)))
+
+; ---- Formatting -----------------------------------------------------------------
+; Appends {"line":L,"character":C} for the end of t.
+(fn lsp_push_doc_end (params (read t (DynBuf U8)) (w utf8 Bool) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var lines U32 0)
+    (var last U32 0)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len t))
+      (if (eq8 (dbuf_get t i) '\n') (then (assign lines (add32 lines 1)) (assign last (add32 i 1))))
+      (assign i (add32 i 1)))
+    (lsp_push_pos (inout out) lines (lsp_col_out (read t) lines (sub32 (dbuf_len t) last) utf8))))
+
+; textDocument/formatting: one edit replacing the whole document, [] when it is
+; already formatted, null when it does not parse.
+(fn lsp_format (params (read s LspServer) (read body (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 uri) (dbuf_new U8 128))
+    (let (w oku) (lsp_param_uri (read body) (inout uri)))
+    (let (w k) (lsp_doc_find (read s) (read uri)))
+    (dbuf_free uri)
+    (if (eq32 k (none_id)) (then (buf_push_str (inout out) "null") (return)))
+    (let (1 text) (dbuf_new U8 4096))
+    (lsp_doc_text (read s) k (inout text))
+    (let (1 c) (comp_new))
+    (let (w f0) (src_file_register (inout c) (pool_intern_str (inout c) "<document>")))
+    (let (1 fa) (dbuf_new U32 64))
+    (let (w oka) (parse_src (inout c) (read text) (inout fa)))
+    (let (1 fmtd) (dbuf_new U8 (add32 (dbuf_len text) 64)))
+    (let (1 fb) (dbuf_new U32 64))
+    (var same Bool false)
+    (if oka
+      (then
+        ; the same safety net as kernc fmt: the result must parse to the same forms
+        (fmt_source (read text) (inout fmtd))
+        (let (w f1) (src_file_register (inout c) (pool_intern_str (inout c) "<formatted>")))
+        (let (w okb) (parse_src (inout c) (read fmtd) (inout fb)))
+        (let (1 sa) (dbuf_new U8 4096))
+        (let (1 sb) (dbuf_new U8 4096))
+        (fmt_show_forms (read c) (read fa) (inout sa))
+        (fmt_show_forms (read c) (read fb) (inout sb))
+        (assign same (andb okb (fmt_buf_eq (read sa) (read sb))))
+        (dbuf_free sa)
+        (dbuf_free sb)))
+    (if (notb same)
+      (then (buf_push_str (inout out) "null"))
+      (else
+        (if (fmt_buf_eq (read text) (read fmtd))
+          (then (buf_push_str (inout out) "[]"))
+          (else
+            (buf_push_str (inout out) "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":")
+            (lsp_push_doc_end (read text) (get s utf8) (inout out))
+            (buf_push_str (inout out) "},\"newText\":")
+            (buf_push_json_buf (inout out) (read fmtd))
+            (buf_push_str (inout out) "}]")))))
+    (dbuf_free fb)
+    (dbuf_free fmtd)
+    (dbuf_free fa)
+    (comp_free c)
+    (dbuf_free text)))
+
+; ---- Dispatch -------------------------------------------------------------------
+(fn lsp_client_utf8 (params (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w caps) (lsp_key (read b) (lsp_key (read b) (lsp_ws (read b) 0) "params") "capabilities"))
+    (let (w encs) (lsp_key (read b) (lsp_key (read b) caps "general") "positionEncodings"))
+    (var el U32 (lsp_arr_first (read b) encs))
+    (while (ne32 el (none_id))
+      (if (lsp_raw_is (read b) el "utf-8") (then (return true)))
+      (assign el (lsp_arr_next (read b) el)))
+    (return false)))
+
+; 1 initialize, 2 shutdown, 3 hover, 4 definition, 5 formatting, 10 didOpen,
+; 11 didChange, 12 didSave, 13 didClose, 0 anything else.
+(fn lsp_method_code (params (read b (DynBuf U8)) (w m U32)) (ret U32)
+  (body
+    (if (lsp_raw_is (read b) m "initialize") (then (return 1)))
+    (if (lsp_raw_is (read b) m "shutdown") (then (return 2)))
+    (if (lsp_raw_is (read b) m "textDocument/hover") (then (return 3)))
+    (if (lsp_raw_is (read b) m "textDocument/definition") (then (return 4)))
+    (if (lsp_raw_is (read b) m "textDocument/formatting") (then (return 5)))
+    (if (lsp_raw_is (read b) m "textDocument/didOpen") (then (return 10)))
+    (if (lsp_raw_is (read b) m "textDocument/didChange") (then (return 11)))
+    (if (lsp_raw_is (read b) m "textDocument/didSave") (then (return 12)))
+    (if (lsp_raw_is (read b) m "textDocument/didClose") (then (return 13)))
+    (return 0)))
+
+; didOpen / didChange / didSave / didClose: update the document, publish diagnostics.
+(fn lsp_doc_event (params (inout s LspServer) (read b (DynBuf U8)) (w mc U32)) (ret Unit)
+  (body
+    (let (w p) (lsp_key (read b) (lsp_ws (read b) 0) "params"))
+    (let (1 uri) (dbuf_new U8 128))
+    (let (w oku) (lsp_param_uri (read b) (inout uri)))
+    (let (1 text) (dbuf_new U8 4096))
+    (var have Bool false)
+    (if (eq32 mc 10)
+      (then (assign have (lsp_str_to (read b) (lsp_key (read b) (lsp_key (read b) p "textDocument") "text") (inout text)))))
+    (if (eq32 mc 11)
+      (then
+        ; full sync: the last change carries the whole text
+        (var el U32 (lsp_arr_first (read b) (lsp_key (read b) p "contentChanges")))
+        (var last U32 (none_id))
+        (while (ne32 el (none_id))
+          (assign last el)
+          (assign el (lsp_arr_next (read b) el)))
+        (assign have (lsp_str_to (read b) (lsp_key (read b) last "text") (inout text)))))
+    (if (andb have (gt32 (dbuf_len uri) 0))
+      (then
+        (lsp_doc_put (inout s) (read uri) (read text))
+        (lsp_publish (read uri) (read text) (get s utf8) true)))
+    (let (w k) (lsp_doc_find (read s) (read uri)))
+    (if (andb (eq32 mc 12) (ne32 k (none_id)))
+      (then
+        (lsp_doc_text (read s) k (inout text))
+        (lsp_publish (read uri) (read text) (get s utf8) true)))
+    (if (andb (eq32 mc 13) (ne32 k (none_id)))
+      (then
+        (lsp_doc_drop (inout s) k)
+        (lsp_publish (read uri) (read text) (get s utf8) false)))
+    (dbuf_free text)
+    (dbuf_free uri)))
+
+; Handles one message; true when the client sent `exit`.
+(fn lsp_handle (params (inout s LspServer) (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w root) (lsp_ws (read b) 0))
+    (let (w m) (lsp_key (read b) root "method"))
+    (if (eq32 m (none_id)) (then (return false)))
+    (if (lsp_raw_is (read b) m "exit") (then (return true)))
+    (let (w mc) (lsp_method_code (read b) m))
+    (if (ge32 mc 10) (then (lsp_doc_event (inout s) (read b) mc) (return false)))
+    (let (w id) (lsp_key (read b) root "id"))
+    (if (eq32 id (none_id)) (then (return false)))
+    (let (1 out) (dbuf_new U8 256))
+    (buf_push_str (inout out) "{\"jsonrpc\":\"2.0\",\"id\":")
+    (lsp_push_raw (read b) id (inout out))
+    (if (eq32 mc 0)
+      (then (buf_push_str (inout out) ",\"error\":{\"code\":-32601,\"message\":\"method not supported by kernc lsp\"}}"))
+      (else
+        (buf_push_str (inout out) ",\"result\":")
+        (if (eq32 mc 1)
+          (then
+            (set! s utf8 (lsp_client_utf8 (read b)))
+            (buf_push_str (inout out) "{\"capabilities\":{\"positionEncoding\":")
+            (if (get s utf8) (then (buf_push_str (inout out) "\"utf-8\"")) (else (buf_push_str (inout out) "\"utf-16\"")))
+            (buf_push_str (inout out) ",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"kernc\"}}")))
+        (if (eq32 mc 2)
+          (then
+            (set! s shut true)
+            (buf_push_str (inout out) "null")))
+        (if (eq32 mc 3) (then (lsp_symbol (read s) (read b) false (inout out))))
+        (if (eq32 mc 4) (then (lsp_symbol (read s) (read b) true (inout out))))
+        (if (eq32 mc 5) (then (lsp_format (read s) (read b) (inout out))))
+        (dbuf_push out '}')))
+    (lsp_send (read out))
+    (dbuf_free out)
+    (return false)))
+
+; `kernc lsp`: serves until `exit` (exit code 0 after `shutdown`, else 1) or
+; the end of stdin (1).
+(fn lsp_main (params) (ret U32)
+  (body
+    (let (1 uris) (dbuf_new U8 256))
+    (let (1 uoff) (dbuf_new U32 16))
+    (let (1 texts) (dbuf_new U8 4096))
+    (let (1 toff) (dbuf_new U32 16))
+    (let (1 s) (LspServer uris uoff texts toff false false))
+    (while true
+      (let (1 msg) (dbuf_new U8 1024))
+      (let (w st) (lsp_read_msg (inout msg)))
+      (var quit Bool (ne32 st 0))
+      (if (eq32 st 0) (then (assign quit (lsp_handle (inout s) (read msg)))))
+      (dbuf_free msg)
+      (if quit (then (break))))
+    (var rc U32 1)
+    (if (get s shut) (then (assign rc 0)))
+    (unpack s (s_uris s_uoff s_texts s_toff s_utf8 s_shut))
+    (dbuf_free s_uris)
+    (dbuf_free s_uoff)
+    (dbuf_free s_texts)
+    (dbuf_free s_toff)
+    (return rc)))

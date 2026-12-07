@@ -15,12 +15,14 @@ $Q doc selfhost/kernc.kn diag_                   # like sig, plus the ; comment 
 $Q explain E0601                                 # what an error code means and the usual fix
 $Q test my_test.kn -o t.c && cc -std=c99 t.c -o t && ./t   # runs every (fn test_x (params) (ret Bool)); exit 1 if one fails
 $Q fmt -w my.kn                                  # canonical layout in place (--check: list unformatted files, exit 1)
+$Q lsp                                           # Language Server (stdin/stdout): diagnostics, hover, definition, formatting
 ./tests/run_tests.sh ./build/stage2              # full test suite
 ```
 
 * `check` reports every broken fn body in one run (up to 20). Fix them all, then re-run.
 * With `--json`, each diagnostic carries `code`, `file`, `range` (1-based `line`/`col`), `message`, `expected`/`found` (arity and type mismatches) and `hint`. The format is documented in README.md, section "Diagnostics".
 * With an MCP client, register `tools/kernc_mcp.py` (`python3 tools/kernc_mcp.py`) to get the same commands as tools: `kernc_check`, `kernc_sig`, `kernc_doc`, `kernc_explain`, `kernc_fmt`, `kernc_build`, `kernc_test`.
+* In an editor, `kernc lsp` gives the same diagnostics (codes and hints) as you type, hover with the signature and doc comment of a declaration, go to definition (also into imports) and formatting.
 * Put unit tests in a file without `main` that imports the module under test: `(fn test_x (params) (ret Bool) ...)`. `kernc test` emits a runner that prints `test_x ... ok`/`FAIL` and a summary (see `tests/unit/`).
 * Run `kernc fmt -w` on files you write. Layout is canonical (two spaces per open list, one space between tokens); line breaks stay where you put them.
 * Look up signatures with `kernc sig` instead of guessing parameter modes; it reads only the source, so it works even when the file does not type-check.

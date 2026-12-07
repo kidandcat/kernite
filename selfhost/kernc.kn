@@ -1,6 +1,7 @@
 (import "rt.kn")
 (import "fmt.kn")
 (import "generic.kn")
+(import "lsp.kn")
 
 (struct FieldTypeRes (val U32) (ct_span U32))
 
@@ -1002,7 +1003,7 @@
 
 (fn print_usage (params) (ret Unit)
   (body
-    (print_err_str "usage: kernc check [--json] <file.kn>\n       kernc build [--json] <file.kn> [-o out.c]\n       kernc sig <file.kn> [name-prefix]\n       kernc doc <file.kn> [name-prefix]\n       kernc explain <CODE|all>\n       kernc test <file.kn> [-o runner.c]\n       kernc fmt [--check | -w] <file.kn>...\n")))
+    (print_err_str "usage: kernc check [--json] <file.kn>\n       kernc build [--json] <file.kn> [-o out.c]\n       kernc sig <file.kn> [name-prefix]\n       kernc doc <file.kn> [name-prefix]\n       kernc explain <CODE|all>\n       kernc test <file.kn> [-o runner.c]\n       kernc fmt [--check | -w] <file.kn>...\n       kernc lsp   (Language Server Protocol on stdin/stdout)\n")))
 
 ; `kernc test`: every top-level `(fn test_NAME (params) (ret Bool))` of the
 ; main file becomes a test. test_prepare appends a generated `main` that runs
@@ -1160,6 +1161,13 @@
 (fn main (params) (ret U32)
   (body
     (let (w argc) (io_argc))
+    (if (ge32 argc 2)
+      (then
+        (let (1 cmd0) (dbuf_new U8 16))
+        (let (w g0) (io_argv 1 cmd0))
+        (let (w is_lsp) (buf_eq_str (read cmd0) "lsp"))
+        (dbuf_free cmd0)
+        (if is_lsp (then (return (lsp_main))))))
     (let (w _a141) (lt32 argc 3))
     (if _a141
       (then

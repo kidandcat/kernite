@@ -3062,7 +3062,7 @@
     (let (w short) (le32 n idx))
     (if short (then (return s)) (else))
     (let (w k) (sexp_list_get (read c) s idx))
-    (let (w is_call) (anf_is_call (read c) k))
+    (let (w is_call) (orb (anf_is_call (read c) k) (anf_is_unknown_call (read c) k)))
     (if is_call (then) (else (return s)))
     (let (w t) (anf_hoist (inout c) k exp))
     (let (w he) (get c has_err))
