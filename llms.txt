@@ -2,7 +2,7 @@
 
 > A verified language with no runtime (Quantitative Type Theory multiplicities 0/1/w plus mutable value semantics with read/inout borrows), written in S-expressions (nested calls are flattened to A-Normal Form by the compiler). The self-hosted compiler `qttc` compiles it to strict C99 with no GC and no reference counting, and bootstraps from a C99 seed. It is meant to be written by AI agents and to run on embedded targets.
 
-Start with AGENTS.md: it covers the rules that cause most compile errors (automatic ANF, linearity, borrow modes at call sites), the primitive table and the workflow. Use `qttc check --json` for machine-readable diagnostics, `qttc sig <file> [prefix]` for signatures with parameter modes, and `qttc explain <CODE>` for error codes.
+Start with AGENTS.md: it covers the rules that cause most compile errors (automatic ANF, linearity, borrow modes at call sites), the primitive table and the workflow. Use `qttc check --json` for machine-readable diagnostics, `qttc sig <file> [prefix]` for signatures with parameter modes, `qttc explain <CODE>` for error codes and `qttc fmt -w <file>` for the canonical layout.
 
 ## Docs
 

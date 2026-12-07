@@ -1,4 +1,5 @@
 (import "rt.qtt")
+(import "fmt.qtt")
 
 (struct FieldTypeRes (val U32) (ct_span U32))
 
@@ -934,7 +935,41 @@
 
 (fn print_usage (params) (ret Unit)
   (body
-    (print_err_str "usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc sig <file.qtt> [name-prefix]\n       qttc doc <file.qtt> [name-prefix]\n       qttc explain <CODE|all>\n")))
+    (print_err_str "usage: qttc check [--json] <file.qtt>\n       qttc build [--json] <file.qtt> [-o out.c]\n       qttc sig <file.qtt> [name-prefix]\n       qttc doc <file.qtt> [name-prefix]\n       qttc explain <CODE|all>\n       qttc fmt [--check | -w] <file.qtt>...\n")))
+
+; `qttc fmt [--check | -w] <file.qtt>...`: flags first, then one or more files.
+(fn fmt_main (params (w argc U32)) (ret U32)
+  (body
+    (var mode U32 0)
+    (var first_file U32 argc)
+    (var ai U32 2)
+    (while (lt32 ai argc)
+      (let (1 arg) (dbuf_new U8 64))
+      (let (w ga) (io_argv ai arg))
+      (let (w is_check) (buf_eq_str (read arg) "--check"))
+      (let (w is_w) (buf_eq_str (read arg) "-w"))
+      (dbuf_free arg)
+      (if (andb (eq32 first_file argc) (orb is_check is_w))
+        (then
+          (if is_check (then (assign mode 1)) (else (assign mode 2)))
+          (assign ai (add32 ai 1))
+          (continue)))
+      (if (eq32 first_file argc) (then (assign first_file ai)))
+      (assign ai (add32 ai 1)))
+    (if (ge32 first_file argc)
+      (then
+        (print_usage)
+        (return 2)))
+    (var rc U32 0)
+    (var fi U32 first_file)
+    (while (lt32 fi argc)
+      (let (1 path) (dbuf_new U8 128))
+      (let (w gp) (io_argv fi path))
+      (let (w r) (fmt_file (read path) mode))
+      (dbuf_free path)
+      (if (gt32 r rc) (then (assign rc r)))
+      (assign fi (add32 fi 1)))
+    (return rc)))
 
 ; `qttc explain E0601` prints the title and the usual fix of an error code.
 (fn explain_code (params (read code (DynBuf U8))) (ret U32)
@@ -995,6 +1030,7 @@
     (let (w is_explain) (buf_eq_str (read cmd) "explain"))
     (let (w is_sig) (buf_eq_str (read cmd) "sig"))
     (let (w is_doc) (buf_eq_str (read cmd) "doc"))
+    (let (w is_fmt) (buf_eq_str (read cmd) "fmt"))
     (let (w is_list) (orb is_sig is_doc))
     (dbuf_free cmd)
     (if is_explain
@@ -1005,6 +1041,7 @@
         (dbuf_free code)
         (return xr))
       (else))
+    (if is_fmt (then (return (fmt_main argc))))
     (let (w _a144a) (orb is_check is_build))
     (let (w _a144) (orb _a144a is_list))
     (let (w _a145) (notb _a144))
@@ -1058,11 +1095,11 @@
                   (buf_push_buf (inout filter) (read arg))
                   (assign have_filter true))
                 (else
-              (if have_in
-                (then (assign bad_args true))
-                (else
-                  (buf_push_buf (inout in_path) (read arg))
-                  (assign have_in true)))))))))
+                  (if have_in
+                    (then (assign bad_args true))
+                    (else
+                      (buf_push_buf (inout in_path) (read arg))
+                      (assign have_in true)))))))))
       (dbuf_free arg)
       (let (w ai2) (add32 ai 1))
       (assign ai ai2))
@@ -1225,6 +1262,6 @@
     (comp_free comp)
     (dbuf_free in_path)
     (dbuf_free out_path)
-        (dbuf_free filter)
+    (dbuf_free filter)
     (if wok (then (return 0)) (else))
     (return 2)))

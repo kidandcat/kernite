@@ -424,41 +424,41 @@
     (let (w vl0) (ValNode VlType 0 0 0 0))
     (dbuf_push vals vl0)
     (let (1 c) (Comp
-      pool spans err_buf out_c false
-      visited_imports
-      sexps sexp_kids
-      terms vals u32list closures elims decrs
-      gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
-      false 0 0
-      0 0 0 0 false 0 0 1
-      locals rt_env rt_types rt_names loop_scopes cnames fn_out
-      false false false false false false false false false
-      false false false false false false false false false
-      false false false false false false false false
-      false false false false
-      dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
-      tmp_u32 tmp_str
-      src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0))
+        pool spans err_buf out_c false
+        visited_imports
+        sexps sexp_kids
+        terms vals u32list closures elims decrs
+        gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
+        false 0 0
+        0 0 0 0 false 0 0 1
+        locals rt_env rt_types rt_names loop_scopes cnames fn_out
+        false false false false false false false false false
+        false false false false false false false false false
+        false false false false false false false false
+        false false false false
+        dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
+        tmp_u32 tmp_str
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
   (body
     (unpack c (
-      pool spans err_buf out_c _
-      visited_imports
-      sexps sexp_kids
-      terms vals u32list closures elims decrs
-      gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
-      _ _ _
-      _ _ _ _ _ _ _ _
-      locals rt_env rt_types rt_names loop_scopes cnames fn_out
-      _ _ _ _ _ _ _ _ _
-      _ _ _ _ _ _ _ _ _
-      _ _ _ _ _ _ _ _
-      _ _ _ _
-      dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
-      tmp_u32 tmp_str
-      src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _))
+        pool spans err_buf out_c _
+        visited_imports
+        sexps sexp_kids
+        terms vals u32list closures elims decrs
+        gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
+        _ _ _
+        _ _ _ _ _ _ _ _
+        locals rt_env rt_types rt_names loop_scopes cnames fn_out
+        _ _ _ _ _ _ _ _ _
+        _ _ _ _ _ _ _ _ _
+        _ _ _ _ _ _ _ _
+        _ _ _ _
+        dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
+        tmp_u32 tmp_str
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _))
     (dbuf_free brk_stack)
     (dbuf_free src_files)
     (dbuf_free err_exp)

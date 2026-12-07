@@ -1559,7 +1559,6 @@
     (let (w eok) (err_code_eq err ErrNone))
     (if eok (then (return OkUnit)) (else (let (w r) (ErrUnit err)) (return r)))))
 
-
 ; ---- SQL Lexer & Context ---------------------------------------------------
 
 (fn sql_ident_start (params (w ch U8)) (ret Bool)

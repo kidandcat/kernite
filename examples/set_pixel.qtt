@@ -2,11 +2,11 @@
 ; have multiplicity 0. They are checked statically and vanish from the C.
 
 (fn set_pixel
-  (params (0 n Nat)                 ; buffer size (erased)
-          (inout buf (Array n U8))  ; exclusive mutable borrow
-          (w idx Nat)               ; index
-          (0 h_ok (Lt idx n))       ; proof idx < n (erased)
-          (w val U8))
+  (params (0 n Nat) ; buffer size (erased)
+    (inout buf (Array n U8)) ; exclusive mutable borrow
+    (w idx Nat) ; index
+    (0 h_ok (Lt idx n)) ; proof idx < n (erased)
+    (w val U8))
   (ret Unit)
   (body
     (arr_set buf idx val h_ok)))
@@ -28,7 +28,7 @@
     (local fb (Array 16 U8) 0)
     ; constant index: the proof (Lt 3 16) holds by computation, so refl.
     (set_pixel 16 (inout fb) 3 refl 7)
-    (let (w ok) (set_checked 16 (inout fb) 20 9))   ; out of bounds: rejected at runtime
+    (let (w ok) (set_checked 16 (inout fb) 20 9)) ; out of bounds: rejected at runtime
     (let (w p) (arr_get fb 3 refl))
     (let (w r) (u8_to_u32 p))
     (var code U32 0)

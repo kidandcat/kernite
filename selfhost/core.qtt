@@ -1126,7 +1126,7 @@
         (let (w is1) (eq32 a 1))
         (if is0 (then (buf_push_str (inout dst) "(sym "))
           (else (if is1 (then (buf_push_str (inout dst) "(trans "))
-            (else (buf_push_str (inout dst) "(cong ")))))
+              (else (buf_push_str (inout dst) "(cong ")))))
         (show_term_to_buf (read c) b (inout names) (inout dst))
         (if is1
           (then

@@ -8,11 +8,11 @@
     (let (w none) (none_id))
     (match tg
       (VlStruct (let (w si) (find_struct (read c) a)) (let (w ok) (ne32 si none)) (if ok
-  (then (let (w sd) (dbuf_get (field c structs) si)) (let (w lin) (get sd linear)) (return lin))
-  (else (return false))))
+          (then (let (w sd) (dbuf_get (field c structs) si)) (let (w lin) (get sd linear)) (return lin))
+          (else (return false))))
       (VlEnum (let (w ei) (find_enum (read c) a)) (let (w ok) (ne32 ei none)) (if ok
-  (then (let (w ed) (dbuf_get (field c enums) ei)) (let (w lin) (get ed linear)) (return lin))
-  (else (return false))))
+          (then (let (w ed) (dbuf_get (field c enums) ei)) (let (w lin) (get ed linear)) (return lin))
+          (else (return false))))
       (VlDynBuf (return true))
       (VlFile (return true))
       (VlSocket (return true))
@@ -785,92 +785,92 @@
     (let (w a) (get nd a))
     (match k
       (SkNum (if has_exp
-  (then
-    (let (w end_nd) (dbuf_get (field c vals) exp_v))
-    (let (w etg) (get end_nd tag))
-    (match etg
-      (VlNat (let (w tm) (core_nat_term (inout c) a)) (let (1 tmp) (dbuf_new U8 16)) (buf_push_u32 (inout tmp) a) (dbuf_push tmp 'u') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
-      (VlU8 (let (w fits) (le32 a 255)) (if fits
-  (then
-    (let (w tm) (mk_term (inout c) TmLit a 0 0 0))
-    (let (1 tmp) (dbuf_new U8 24))
-    (buf_push_str (inout tmp) "(uint8_t)")
-    (buf_push_u32 (inout tmp) a)
-    (dbuf_push tmp 'u')
-    (let (w csp) (pool_intern_buf (inout c) (read tmp)))
-    (dbuf_free tmp)
-    (let (w ty) (mk_val (inout c) VlU8 0 0 0 0))
-    (let (w r) (AtomRes tm ty csp))
-    (return r))
-  (else)))
-      (_)))
-  (else)) (let (w tm) (mk_term (inout c) TmLit a 0 0 0)) (let (1 tmp) (dbuf_new U8 16)) (buf_push_u32 (inout tmp) a) (dbuf_push tmp 'u') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w ty) (mk_val (inout c) VlU32 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
+          (then
+            (let (w end_nd) (dbuf_get (field c vals) exp_v))
+            (let (w etg) (get end_nd tag))
+            (match etg
+              (VlNat (let (w tm) (core_nat_term (inout c) a)) (let (1 tmp) (dbuf_new U8 16)) (buf_push_u32 (inout tmp) a) (dbuf_push tmp 'u') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
+              (VlU8 (let (w fits) (le32 a 255)) (if fits
+                  (then
+                    (let (w tm) (mk_term (inout c) TmLit a 0 0 0))
+                    (let (1 tmp) (dbuf_new U8 24))
+                    (buf_push_str (inout tmp) "(uint8_t)")
+                    (buf_push_u32 (inout tmp) a)
+                    (dbuf_push tmp 'u')
+                    (let (w csp) (pool_intern_buf (inout c) (read tmp)))
+                    (dbuf_free tmp)
+                    (let (w ty) (mk_val (inout c) VlU8 0 0 0 0))
+                    (let (w r) (AtomRes tm ty csp))
+                    (return r))
+                  (else)))
+              (_)))
+          (else)) (let (w tm) (mk_term (inout c) TmLit a 0 0 0)) (let (1 tmp) (dbuf_new U8 16)) (buf_push_u32 (inout tmp) a) (dbuf_push tmp 'u') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w ty) (mk_val (inout c) VlU32 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
       (SkStr (set! c used_str true) (let (w sp) (dbuf_get (field c spans) a)) (let (1 tmp) (dbuf_new U8 64)) (buf_push_str (inout tmp) "(QttStr){(const uint8_t*)") (buf_push_c_escaped (inout tmp) (read (field c pool)) sp) (buf_push_str (inout tmp) ", ") (let (w _a27) (get sp len)) (buf_push_u32 (inout tmp) _a27) (buf_push_str (inout tmp) "u}") (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w tm) (mk_term (inout c) TmStrLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlStr 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
       (SkAtom (let (w is_tr) (span_eq_str (read c) a "true")) (if is_tr
-  (then
-    (let (w tm) (mk_term (inout c) TmBoolLit 1 0 0 0))
-    (let (w ty) (mk_val (inout c) VlBool 0 0 0 0))
-    (let (w csp) (pool_intern_str (inout c) "true"))
-    (let (w r) (AtomRes tm ty csp))
-    (return r))
-  (else)) (let (w is_fl) (span_eq_str (read c) a "false")) (if is_fl
-  (then
-    (let (w tm) (mk_term (inout c) TmBoolLit 0 0 0 0))
-    (let (w ty) (mk_val (inout c) VlBool 0 0 0 0))
-    (let (w csp) (pool_intern_str (inout c) "false"))
-    (let (w r) (AtomRes tm ty csp))
-    (return r))
-  (else)) (let (w is_z) (span_eq_str (read c) a "Z")) (if is_z
-  (then
-    (let (w tm) (mk_term (inout c) TmZero 0 0 0 0))
-    (let (w ty) (mk_val (inout c) VlNat 0 0 0 0))
-    (let (w csp) (pool_intern_str (inout c) "0u"))
-    (let (w r) (AtomRes tm ty csp))
-    (return r))
-  (else)) (let (w is_un) (span_eq_str (read c) a "unit")) (if is_un
-  (then
-    (let (w tm) (mk_term (inout c) TmTT 0 0 0 0))
-    (let (w ty) (mk_val (inout c) VlUnit 0 0 0 0))
-    (let (w r) (AtomRes tm ty 0))
-    (return r))
-  (else)) (let (w none) (none_id)) (let (w vi) (find_variant (read c) a)) (let (w is_var_ctor) (ne32 vi none)) (if is_var_ctor
-  (then
-    (let (w vd) (dbuf_get (field c variants) vi))
-    (let (w tlen) (get vd tlen))
-    (let (w non_empty) (ne32 tlen 0))
-    (if non_empty
-      (then
-        (err_at (inout c) s "enum variant expects arguments")
-        (let (w r) (AtomRes 0 0 0))
-        (return r))
-      (else))
-    (let (w _a28) (get vd enum_idx))
-    (let (w ed) (dbuf_get (field c enums) _a28))
-    (let (w en) (get ed name))
-    (let (w en_c) (c_ident_span (inout c) en))
-    (let (w _a29) (get vd name))
-    (let (w vn_c) (c_ident_span (inout c) _a29))
-    (let (1 tmp) (dbuf_new U8 64))
-    (dbuf_push tmp '(')
-    (span_push_to (read c) (inout tmp) en_c)
-    (buf_push_str (inout tmp) "){ .tag = ")
-    (span_push_to (read c) (inout tmp) en_c)
-    (dbuf_push tmp '_')
-    (span_push_to (read c) (inout tmp) vn_c)
-    (buf_push_str (inout tmp) " }")
-    (let (w csp) (pool_intern_buf (inout c) (read tmp)))
-    (dbuf_free tmp)
-    (let (w tm) (mk_term (inout c) TmTT 0 0 0 0))
-    (let (w ty) (mk_val (inout c) VlEnum en 0 0 0))
-    (let (w r) (AtomRes tm ty csp))
-    (return r))
-  (else)) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
+          (then
+            (let (w tm) (mk_term (inout c) TmBoolLit 1 0 0 0))
+            (let (w ty) (mk_val (inout c) VlBool 0 0 0 0))
+            (let (w csp) (pool_intern_str (inout c) "true"))
+            (let (w r) (AtomRes tm ty csp))
+            (return r))
+          (else)) (let (w is_fl) (span_eq_str (read c) a "false")) (if is_fl
+          (then
+            (let (w tm) (mk_term (inout c) TmBoolLit 0 0 0 0))
+            (let (w ty) (mk_val (inout c) VlBool 0 0 0 0))
+            (let (w csp) (pool_intern_str (inout c) "false"))
+            (let (w r) (AtomRes tm ty csp))
+            (return r))
+          (else)) (let (w is_z) (span_eq_str (read c) a "Z")) (if is_z
+          (then
+            (let (w tm) (mk_term (inout c) TmZero 0 0 0 0))
+            (let (w ty) (mk_val (inout c) VlNat 0 0 0 0))
+            (let (w csp) (pool_intern_str (inout c) "0u"))
+            (let (w r) (AtomRes tm ty csp))
+            (return r))
+          (else)) (let (w is_un) (span_eq_str (read c) a "unit")) (if is_un
+          (then
+            (let (w tm) (mk_term (inout c) TmTT 0 0 0 0))
+            (let (w ty) (mk_val (inout c) VlUnit 0 0 0 0))
+            (let (w r) (AtomRes tm ty 0))
+            (return r))
+          (else)) (let (w none) (none_id)) (let (w vi) (find_variant (read c) a)) (let (w is_var_ctor) (ne32 vi none)) (if is_var_ctor
+          (then
+            (let (w vd) (dbuf_get (field c variants) vi))
+            (let (w tlen) (get vd tlen))
+            (let (w non_empty) (ne32 tlen 0))
+            (if non_empty
+              (then
+                (err_at (inout c) s "enum variant expects arguments")
+                (let (w r) (AtomRes 0 0 0))
+                (return r))
+              (else))
+            (let (w _a28) (get vd enum_idx))
+            (let (w ed) (dbuf_get (field c enums) _a28))
+            (let (w en) (get ed name))
+            (let (w en_c) (c_ident_span (inout c) en))
+            (let (w _a29) (get vd name))
+            (let (w vn_c) (c_ident_span (inout c) _a29))
+            (let (1 tmp) (dbuf_new U8 64))
+            (dbuf_push tmp '(')
+            (span_push_to (read c) (inout tmp) en_c)
+            (buf_push_str (inout tmp) "){ .tag = ")
+            (span_push_to (read c) (inout tmp) en_c)
+            (dbuf_push tmp '_')
+            (span_push_to (read c) (inout tmp) vn_c)
+            (buf_push_str (inout tmp) " }")
+            (let (w csp) (pool_intern_buf (inout c) (read tmp)))
+            (dbuf_free tmp)
+            (let (w tm) (mk_term (inout c) TmTT 0 0 0 0))
+            (let (w ty) (mk_val (inout c) VlEnum en 0 0 0))
+            (let (w r) (AtomRes tm ty csp))
+            (return r))
+          (else)) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
       (SkList (let (w _a30) (get nd line)) (let (w _a31) (get nd col)) (let (w es) (err_start (inout c) _a30 _a31)) (if es
-  (then
-    (err_append_str (inout c) "argument '")
-    (err_append_sexp (inout c) s)
-    (err_append_str (inout c) "' is not a variable, literal or call (A-Normal Form); bind it with let first"))
-  (else)) (let (w r) (AtomRes 0 0 0)) (return r)))))
+          (then
+            (err_append_str (inout c) "argument '")
+            (err_append_sexp (inout c) s)
+            (err_append_str (inout c) "' is not a variable, literal or call (A-Normal Form); bind it with let first"))
+          (else)) (let (w r) (AtomRes 0 0 0)) (return r)))))
 
 (fn rt_typed_atom (params (inout c Comp) (w s U32) (w exp_v U32) (w u U32)) (ret AtomRes)
   (body
@@ -933,38 +933,38 @@
     (let (w itg) (get ind tag))
     (match itg
       (VlFin (if has_proof
-  (then (err_at (inout c) i_s "array index with Fin does not take a proof") (return 0))
-  (else)) (let (w exp_fin) (mk_val (inout c) VlFin n_val 0 0 0)) (let (w ok) (rt_expect (inout c) i_s exp_fin ity)) (let (w nok) (notb ok)) (if nok (then (return 0)) (else)) (let (w _a33) (get ar c_span)) (return _a33))
+          (then (err_at (inout c) i_s "array index with Fin does not take a proof") (return 0))
+          (else)) (let (w exp_fin) (mk_val (inout c) VlFin n_val 0 0 0)) (let (w ok) (rt_expect (inout c) i_s exp_fin ity)) (let (w nok) (notb ok)) (if nok (then (return 0)) (else)) (let (w _a33) (get ar c_span)) (return _a33))
       (VlNat (if has_proof
-  (then
-    (let (w d) (dbuf_len (field c rt_env)))
-    (let (w nt) (core_quote (inout c) d n_val))
-    (let (w lt_sp) (pool_intern_str (inout c) "Lt"))
-    (let (w lt_g) (mk_term (inout c) TmGlobal lt_sp 0 0 0))
-    (let (w _a34) (get ar term))
-    (let (w ap1) (mk_term (inout c) TmApp lt_g _a34 0 0))
-    (let (w lt_tm) (mk_term (inout c) TmApp ap1 nt 0 0))
-    (let (w ltv) (rt_eval (inout c) lt_tm))
-    (let (w ctx) (rt_ctx_snapshot (inout c)))
-    (let (w _) (elab_check (inout c) ctx proof_s ltv))
-    (let (w he2) (get c has_err))
-    (if he2 (then (return 0)) (else))
-    (let (w _a35) (get ar c_span))
-    (return _a35))
-  (else
-    (let (w nd) (dbuf_get (field c sexps) e))
-    (let (w _a36) (get nd line))
-    (let (w _a37) (get nd col))
-    (let (w es) (err_start (inout c) _a36 _a37))
-    (if es
-      (then
-        (err_append_str (inout c) "index '")
-        (err_append_sexp (inout c) i_s)
-        (err_append_str (inout c) "' is a Nat: supply a proof of (Lt ")
-        (err_append_sexp (inout c) i_s)
-        (err_append_str (inout c) " n) as last argument, or use a (Fin n) index"))
-      (else))
-    (return 0))))
+          (then
+            (let (w d) (dbuf_len (field c rt_env)))
+            (let (w nt) (core_quote (inout c) d n_val))
+            (let (w lt_sp) (pool_intern_str (inout c) "Lt"))
+            (let (w lt_g) (mk_term (inout c) TmGlobal lt_sp 0 0 0))
+            (let (w _a34) (get ar term))
+            (let (w ap1) (mk_term (inout c) TmApp lt_g _a34 0 0))
+            (let (w lt_tm) (mk_term (inout c) TmApp ap1 nt 0 0))
+            (let (w ltv) (rt_eval (inout c) lt_tm))
+            (let (w ctx) (rt_ctx_snapshot (inout c)))
+            (let (w _) (elab_check (inout c) ctx proof_s ltv))
+            (let (w he2) (get c has_err))
+            (if he2 (then (return 0)) (else))
+            (let (w _a35) (get ar c_span))
+            (return _a35))
+          (else
+            (let (w nd) (dbuf_get (field c sexps) e))
+            (let (w _a36) (get nd line))
+            (let (w _a37) (get nd col))
+            (let (w es) (err_start (inout c) _a36 _a37))
+            (if es
+              (then
+                (err_append_str (inout c) "index '")
+                (err_append_sexp (inout c) i_s)
+                (err_append_str (inout c) "' is a Nat: supply a proof of (Lt ")
+                (err_append_sexp (inout c) i_s)
+                (err_append_str (inout c) " n) as last argument, or use a (Fin n) index"))
+              (else))
+            (return 0))))
       (_ (err_at (inout c) i_s "array index must be (Fin n) or Nat") (return 0)))))
 
 ; "wrong number of arguments to 'f': expected N, found M" (+ expected/found for --json).
@@ -1325,4 +1325,3 @@
         (assign proto_sp psp)))
     (dbuf_free cparams)
     (return proto_sp)))
-

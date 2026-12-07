@@ -98,319 +98,319 @@
     (let (w c_0_64) (lt32 idx 32))
     (if c_0_64
       (then
-      (let (w c_0_32) (lt32 idx 16))
-      (if c_0_32
-        (then
-        (let (w c_0_16) (lt32 idx 8))
-        (if c_0_16
+        (let (w c_0_32) (lt32 idx 16))
+        (if c_0_32
           (then
-          (let (w c_0_8) (lt32 idx 4))
-          (if c_0_8
-            (then
-            (let (w c_0_4) (lt32 idx 2))
-            (if c_0_4
+            (let (w c_0_16) (lt32 idx 8))
+            (if c_0_16
               (then
-              (let (w c_0_2) (lt32 idx 1))
-              (if c_0_2
-                (then
-                (return 1116352408))
-                (else
-                (return 1899447441))))
+                (let (w c_0_8) (lt32 idx 4))
+                (if c_0_8
+                  (then
+                    (let (w c_0_4) (lt32 idx 2))
+                    (if c_0_4
+                      (then
+                        (let (w c_0_2) (lt32 idx 1))
+                        (if c_0_2
+                          (then
+                            (return 1116352408))
+                          (else
+                            (return 1899447441))))
+                      (else
+                        (let (w c_2_4) (lt32 idx 3))
+                        (if c_2_4
+                          (then
+                            (return 3049323471))
+                          (else
+                            (return 3921009573))))))
+                  (else
+                    (let (w c_4_8) (lt32 idx 6))
+                    (if c_4_8
+                      (then
+                        (let (w c_4_6) (lt32 idx 5))
+                        (if c_4_6
+                          (then
+                            (return 961987163))
+                          (else
+                            (return 1508970993))))
+                      (else
+                        (let (w c_6_8) (lt32 idx 7))
+                        (if c_6_8
+                          (then
+                            (return 2453635748))
+                          (else
+                            (return 2870763221))))))))
               (else
-              (let (w c_2_4) (lt32 idx 3))
-              (if c_2_4
-                (then
-                (return 3049323471))
-                (else
-                (return 3921009573))))))
-            (else
-            (let (w c_4_8) (lt32 idx 6))
-            (if c_4_8
-              (then
-              (let (w c_4_6) (lt32 idx 5))
-              (if c_4_6
-                (then
-                (return 961987163))
-                (else
-                (return 1508970993))))
-              (else
-              (let (w c_6_8) (lt32 idx 7))
-              (if c_6_8
-                (then
-                (return 2453635748))
-                (else
-                (return 2870763221))))))))
+                (let (w c_8_16) (lt32 idx 12))
+                (if c_8_16
+                  (then
+                    (let (w c_8_12) (lt32 idx 10))
+                    (if c_8_12
+                      (then
+                        (let (w c_8_10) (lt32 idx 9))
+                        (if c_8_10
+                          (then
+                            (return 3624381080))
+                          (else
+                            (return 310598401))))
+                      (else
+                        (let (w c_10_12) (lt32 idx 11))
+                        (if c_10_12
+                          (then
+                            (return 607225278))
+                          (else
+                            (return 1426881987))))))
+                  (else
+                    (let (w c_12_16) (lt32 idx 14))
+                    (if c_12_16
+                      (then
+                        (let (w c_12_14) (lt32 idx 13))
+                        (if c_12_14
+                          (then
+                            (return 1925078388))
+                          (else
+                            (return 2162078206))))
+                      (else
+                        (let (w c_14_16) (lt32 idx 15))
+                        (if c_14_16
+                          (then
+                            (return 2614888103))
+                          (else
+                            (return 3248222580))))))))))
           (else
-          (let (w c_8_16) (lt32 idx 12))
-          (if c_8_16
-            (then
-            (let (w c_8_12) (lt32 idx 10))
-            (if c_8_12
+            (let (w c_16_32) (lt32 idx 24))
+            (if c_16_32
               (then
-              (let (w c_8_10) (lt32 idx 9))
-              (if c_8_10
-                (then
-                (return 3624381080))
-                (else
-                (return 310598401))))
+                (let (w c_16_24) (lt32 idx 20))
+                (if c_16_24
+                  (then
+                    (let (w c_16_20) (lt32 idx 18))
+                    (if c_16_20
+                      (then
+                        (let (w c_16_18) (lt32 idx 17))
+                        (if c_16_18
+                          (then
+                            (return 3835390401))
+                          (else
+                            (return 4022224774))))
+                      (else
+                        (let (w c_18_20) (lt32 idx 19))
+                        (if c_18_20
+                          (then
+                            (return 264347078))
+                          (else
+                            (return 604807628))))))
+                  (else
+                    (let (w c_20_24) (lt32 idx 22))
+                    (if c_20_24
+                      (then
+                        (let (w c_20_22) (lt32 idx 21))
+                        (if c_20_22
+                          (then
+                            (return 770255983))
+                          (else
+                            (return 1249150122))))
+                      (else
+                        (let (w c_22_24) (lt32 idx 23))
+                        (if c_22_24
+                          (then
+                            (return 1555081692))
+                          (else
+                            (return 1996064986))))))))
               (else
-              (let (w c_10_12) (lt32 idx 11))
-              (if c_10_12
-                (then
-                (return 607225278))
-                (else
-                (return 1426881987))))))
-            (else
-            (let (w c_12_16) (lt32 idx 14))
-            (if c_12_16
-              (then
-              (let (w c_12_14) (lt32 idx 13))
-              (if c_12_14
-                (then
-                (return 1925078388))
-                (else
-                (return 2162078206))))
-              (else
-              (let (w c_14_16) (lt32 idx 15))
-              (if c_14_16
-                (then
-                (return 2614888103))
-                (else
-                (return 3248222580))))))))))
-        (else
-        (let (w c_16_32) (lt32 idx 24))
-        (if c_16_32
-          (then
-          (let (w c_16_24) (lt32 idx 20))
-          (if c_16_24
-            (then
-            (let (w c_16_20) (lt32 idx 18))
-            (if c_16_20
-              (then
-              (let (w c_16_18) (lt32 idx 17))
-              (if c_16_18
-                (then
-                (return 3835390401))
-                (else
-                (return 4022224774))))
-              (else
-              (let (w c_18_20) (lt32 idx 19))
-              (if c_18_20
-                (then
-                (return 264347078))
-                (else
-                (return 604807628))))))
-            (else
-            (let (w c_20_24) (lt32 idx 22))
-            (if c_20_24
-              (then
-              (let (w c_20_22) (lt32 idx 21))
-              (if c_20_22
-                (then
-                (return 770255983))
-                (else
-                (return 1249150122))))
-              (else
-              (let (w c_22_24) (lt32 idx 23))
-              (if c_22_24
-                (then
-                (return 1555081692))
-                (else
-                (return 1996064986))))))))
-          (else
-          (let (w c_24_32) (lt32 idx 28))
-          (if c_24_32
-            (then
-            (let (w c_24_28) (lt32 idx 26))
-            (if c_24_28
-              (then
-              (let (w c_24_26) (lt32 idx 25))
-              (if c_24_26
-                (then
-                (return 2554220882))
-                (else
-                (return 2821834349))))
-              (else
-              (let (w c_26_28) (lt32 idx 27))
-              (if c_26_28
-                (then
-                (return 2952996808))
-                (else
-                (return 3210313671))))))
-            (else
-            (let (w c_28_32) (lt32 idx 30))
-            (if c_28_32
-              (then
-              (let (w c_28_30) (lt32 idx 29))
-              (if c_28_30
-                (then
-                (return 3336571891))
-                (else
-                (return 3584528711))))
-              (else
-              (let (w c_30_32) (lt32 idx 31))
-              (if c_30_32
-                (then
-                (return 113926993))
-                (else
-                (return 338241895))))))))))))
+                (let (w c_24_32) (lt32 idx 28))
+                (if c_24_32
+                  (then
+                    (let (w c_24_28) (lt32 idx 26))
+                    (if c_24_28
+                      (then
+                        (let (w c_24_26) (lt32 idx 25))
+                        (if c_24_26
+                          (then
+                            (return 2554220882))
+                          (else
+                            (return 2821834349))))
+                      (else
+                        (let (w c_26_28) (lt32 idx 27))
+                        (if c_26_28
+                          (then
+                            (return 2952996808))
+                          (else
+                            (return 3210313671))))))
+                  (else
+                    (let (w c_28_32) (lt32 idx 30))
+                    (if c_28_32
+                      (then
+                        (let (w c_28_30) (lt32 idx 29))
+                        (if c_28_30
+                          (then
+                            (return 3336571891))
+                          (else
+                            (return 3584528711))))
+                      (else
+                        (let (w c_30_32) (lt32 idx 31))
+                        (if c_30_32
+                          (then
+                            (return 113926993))
+                          (else
+                            (return 338241895))))))))))))
       (else
-      (let (w c_32_64) (lt32 idx 48))
-      (if c_32_64
-        (then
-        (let (w c_32_48) (lt32 idx 40))
-        (if c_32_48
+        (let (w c_32_64) (lt32 idx 48))
+        (if c_32_64
           (then
-          (let (w c_32_40) (lt32 idx 36))
-          (if c_32_40
-            (then
-            (let (w c_32_36) (lt32 idx 34))
-            (if c_32_36
+            (let (w c_32_48) (lt32 idx 40))
+            (if c_32_48
               (then
-              (let (w c_32_34) (lt32 idx 33))
-              (if c_32_34
-                (then
-                (return 666307205))
-                (else
-                (return 773529912))))
+                (let (w c_32_40) (lt32 idx 36))
+                (if c_32_40
+                  (then
+                    (let (w c_32_36) (lt32 idx 34))
+                    (if c_32_36
+                      (then
+                        (let (w c_32_34) (lt32 idx 33))
+                        (if c_32_34
+                          (then
+                            (return 666307205))
+                          (else
+                            (return 773529912))))
+                      (else
+                        (let (w c_34_36) (lt32 idx 35))
+                        (if c_34_36
+                          (then
+                            (return 1294757372))
+                          (else
+                            (return 1396182291))))))
+                  (else
+                    (let (w c_36_40) (lt32 idx 38))
+                    (if c_36_40
+                      (then
+                        (let (w c_36_38) (lt32 idx 37))
+                        (if c_36_38
+                          (then
+                            (return 1695183700))
+                          (else
+                            (return 1986661051))))
+                      (else
+                        (let (w c_38_40) (lt32 idx 39))
+                        (if c_38_40
+                          (then
+                            (return 2177026350))
+                          (else
+                            (return 2456956037))))))))
               (else
-              (let (w c_34_36) (lt32 idx 35))
-              (if c_34_36
-                (then
-                (return 1294757372))
-                (else
-                (return 1396182291))))))
-            (else
-            (let (w c_36_40) (lt32 idx 38))
-            (if c_36_40
-              (then
-              (let (w c_36_38) (lt32 idx 37))
-              (if c_36_38
-                (then
-                (return 1695183700))
-                (else
-                (return 1986661051))))
-              (else
-              (let (w c_38_40) (lt32 idx 39))
-              (if c_38_40
-                (then
-                (return 2177026350))
-                (else
-                (return 2456956037))))))))
+                (let (w c_40_48) (lt32 idx 44))
+                (if c_40_48
+                  (then
+                    (let (w c_40_44) (lt32 idx 42))
+                    (if c_40_44
+                      (then
+                        (let (w c_40_42) (lt32 idx 41))
+                        (if c_40_42
+                          (then
+                            (return 2730485921))
+                          (else
+                            (return 2820302411))))
+                      (else
+                        (let (w c_42_44) (lt32 idx 43))
+                        (if c_42_44
+                          (then
+                            (return 3259730800))
+                          (else
+                            (return 3345764771))))))
+                  (else
+                    (let (w c_44_48) (lt32 idx 46))
+                    (if c_44_48
+                      (then
+                        (let (w c_44_46) (lt32 idx 45))
+                        (if c_44_46
+                          (then
+                            (return 3516065817))
+                          (else
+                            (return 3600352804))))
+                      (else
+                        (let (w c_46_48) (lt32 idx 47))
+                        (if c_46_48
+                          (then
+                            (return 4094571909))
+                          (else
+                            (return 275423344))))))))))
           (else
-          (let (w c_40_48) (lt32 idx 44))
-          (if c_40_48
-            (then
-            (let (w c_40_44) (lt32 idx 42))
-            (if c_40_44
+            (let (w c_48_64) (lt32 idx 56))
+            (if c_48_64
               (then
-              (let (w c_40_42) (lt32 idx 41))
-              (if c_40_42
-                (then
-                (return 2730485921))
-                (else
-                (return 2820302411))))
+                (let (w c_48_56) (lt32 idx 52))
+                (if c_48_56
+                  (then
+                    (let (w c_48_52) (lt32 idx 50))
+                    (if c_48_52
+                      (then
+                        (let (w c_48_50) (lt32 idx 49))
+                        (if c_48_50
+                          (then
+                            (return 430227734))
+                          (else
+                            (return 506948616))))
+                      (else
+                        (let (w c_50_52) (lt32 idx 51))
+                        (if c_50_52
+                          (then
+                            (return 659060556))
+                          (else
+                            (return 883997877))))))
+                  (else
+                    (let (w c_52_56) (lt32 idx 54))
+                    (if c_52_56
+                      (then
+                        (let (w c_52_54) (lt32 idx 53))
+                        (if c_52_54
+                          (then
+                            (return 958139571))
+                          (else
+                            (return 1322822218))))
+                      (else
+                        (let (w c_54_56) (lt32 idx 55))
+                        (if c_54_56
+                          (then
+                            (return 1537002063))
+                          (else
+                            (return 1747873779))))))))
               (else
-              (let (w c_42_44) (lt32 idx 43))
-              (if c_42_44
-                (then
-                (return 3259730800))
-                (else
-                (return 3345764771))))))
-            (else
-            (let (w c_44_48) (lt32 idx 46))
-            (if c_44_48
-              (then
-              (let (w c_44_46) (lt32 idx 45))
-              (if c_44_46
-                (then
-                (return 3516065817))
-                (else
-                (return 3600352804))))
-              (else
-              (let (w c_46_48) (lt32 idx 47))
-              (if c_46_48
-                (then
-                (return 4094571909))
-                (else
-                (return 275423344))))))))))
-        (else
-        (let (w c_48_64) (lt32 idx 56))
-        (if c_48_64
-          (then
-          (let (w c_48_56) (lt32 idx 52))
-          (if c_48_56
-            (then
-            (let (w c_48_52) (lt32 idx 50))
-            (if c_48_52
-              (then
-              (let (w c_48_50) (lt32 idx 49))
-              (if c_48_50
-                (then
-                (return 430227734))
-                (else
-                (return 506948616))))
-              (else
-              (let (w c_50_52) (lt32 idx 51))
-              (if c_50_52
-                (then
-                (return 659060556))
-                (else
-                (return 883997877))))))
-            (else
-            (let (w c_52_56) (lt32 idx 54))
-            (if c_52_56
-              (then
-              (let (w c_52_54) (lt32 idx 53))
-              (if c_52_54
-                (then
-                (return 958139571))
-                (else
-                (return 1322822218))))
-              (else
-              (let (w c_54_56) (lt32 idx 55))
-              (if c_54_56
-                (then
-                (return 1537002063))
-                (else
-                (return 1747873779))))))))
-          (else
-          (let (w c_56_64) (lt32 idx 60))
-          (if c_56_64
-            (then
-            (let (w c_56_60) (lt32 idx 58))
-            (if c_56_60
-              (then
-              (let (w c_56_58) (lt32 idx 57))
-              (if c_56_58
-                (then
-                (return 1955562222))
-                (else
-                (return 2024104815))))
-              (else
-              (let (w c_58_60) (lt32 idx 59))
-              (if c_58_60
-                (then
-                (return 2227730452))
-                (else
-                (return 2361852424))))))
-            (else
-            (let (w c_60_64) (lt32 idx 62))
-            (if c_60_64
-              (then
-              (let (w c_60_62) (lt32 idx 61))
-              (if c_60_62
-                (then
-                (return 2428436474))
-                (else
-                (return 2756734187))))
-              (else
-              (let (w c_62_64) (lt32 idx 63))
-              (if c_62_64
-                (then
-                (return 3204031479))
-                (else
-                (return 3329325298)))))))))))))))
+                (let (w c_56_64) (lt32 idx 60))
+                (if c_56_64
+                  (then
+                    (let (w c_56_60) (lt32 idx 58))
+                    (if c_56_60
+                      (then
+                        (let (w c_56_58) (lt32 idx 57))
+                        (if c_56_58
+                          (then
+                            (return 1955562222))
+                          (else
+                            (return 2024104815))))
+                      (else
+                        (let (w c_58_60) (lt32 idx 59))
+                        (if c_58_60
+                          (then
+                            (return 2227730452))
+                          (else
+                            (return 2361852424))))))
+                  (else
+                    (let (w c_60_64) (lt32 idx 62))
+                    (if c_60_64
+                      (then
+                        (let (w c_60_62) (lt32 idx 61))
+                        (if c_60_62
+                          (then
+                            (return 2428436474))
+                          (else
+                            (return 2756734187))))
+                      (else
+                        (let (w c_62_64) (lt32 idx 63))
+                        (if c_62_64
+                          (then
+                            (return 3204031479))
+                          (else
+                            (return 3329325298)))))))))))))))
 
 (fn sha256_w_get (params (read ws (Array 64 U32)) (w idx U32)) (ret U32)
   (body
@@ -569,9 +569,9 @@
   (body
     (let (1 b) (dbuf_new U8 64))
     (let (1 st) (Sha256State b
-      1779033703 3144134277 1013904242 2773480762
-      1359893119 2600822924 528734635 1541459225
-      0 0))
+        1779033703 3144134277 1013904242 2773480762
+        1359893119 2600822924 528734635 1541459225
+        0 0))
     (return st)))
 
 (fn sha256_add_len (params (inout st Sha256State) (w delta U32)) (ret Unit)
@@ -744,8 +744,8 @@
   (body
     (let (w s24) (shr32 v 24)) (let (w b0) (u32_to_u8 s24))
     (let (w s16) (shr32 v 16)) (let (w b1) (u32_to_u8 s16))
-    (let (w s8)  (shr32 v 8))  (let (w b2) (u32_to_u8 s8))
-    (let (w b3)  (u32_to_u8 v))
+    (let (w s8) (shr32 v 8)) (let (w b2) (u32_to_u8 s8))
+    (let (w b3) (u32_to_u8 v))
     (let (w n0) (u32_to_nat off))
     (let (w p1) (add32 off 1)) (let (w n1) (u32_to_nat p1))
     (let (w p2) (add32 off 2)) (let (w n2) (u32_to_nat p2))
@@ -812,7 +812,6 @@
     (dbuf_free mb)
     (dbuf_free kb)
     (return res)))
-
 
 ; ---- CSPRNG, Constant-Time Comparison & Hex Utilities (v2) ------------------
 
@@ -1121,7 +1120,7 @@
     (let (1 st) (dbuf_new U32 16))
     (let (1 ws) (dbuf_new U32 16))
     (dbuf_push st 1634760805) ; 0x61707865
-    (dbuf_push st 857760878)  ; 0x3320646e
+    (dbuf_push st 857760878) ; 0x3320646e
     (dbuf_push st 2036477234) ; 0x79622d32
     (dbuf_push st 1797285236) ; 0x6b206574
     (var i U32 0)

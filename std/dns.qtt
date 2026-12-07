@@ -105,7 +105,7 @@
   (body
     (let (w s0) (shr32 v 24)) (let (w b0) (u32_to_u8 s0)) (dbuf_push out b0)
     (let (w s1) (shr32 v 16)) (let (w b1) (u32_to_u8 s1)) (dbuf_push out b1)
-    (let (w s2) (shr32 v 8))  (let (w b2) (u32_to_u8 s2)) (dbuf_push out b2)
+    (let (w s2) (shr32 v 8)) (let (w b2) (u32_to_u8 s2)) (dbuf_push out b2)
     (let (w b3) (u32_to_u8 v)) (dbuf_push out b3)))
 
 (fn dns_read_be16 (params (read b (DynBuf U8)) (w off U32)) (ret U32)

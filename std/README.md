@@ -16,7 +16,7 @@ Standard library **100% built in pure `qtt-lang`**, with no `extern` to third-pa
 
 ---
 
-## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,853 lines)
+## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,855 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -31,11 +31,11 @@ Standard library **100% built in pure `qtt-lang`**, with no `extern` to third-pa
 | [`aes.qtt`](aes.qtt) | 782 | `result.qtt`, `str.qtt` *(zero-stdio/POSIX)* | FIPS 197 AES-128 and AES-256 (block + key expansion) and NIST SP 800-38D GHASH + AES-128/256-GCM |
 | [`curve25519.qtt`](curve25519.qtt) | 1,217 | `result.qtt`, `str.qtt`, `sha512.qtt` *(zero-stdio/POSIX)* | $\mathbb{F}_{2^{255}-19}$ arithmetic in 32 limbs, RFC 7748 X25519 and RFC 8032 Ed25519 (`EdPoint linear`) |
 | [`net.qtt`](net.qtt) | 248 | `result.qtt`, `str.qtt` (+ POSIX `Socket`) | Linear `ResSocket`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_*`) and `net_set_timeout_ms` |
-| [`http.qtt`](http.qtt) | 1,221 | `result.qtt`, `str.qtt`, `net.qtt` | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`), client/server over `Socket` |
+| [`http.qtt`](http.qtt) | 1,222 | `result.qtt`, `str.qtt`, `net.qtt` | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, `ResHttpReq`/`ResHttpResp`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`), client/server over `Socket` |
 | [`dns.qtt`](dns.qtt) | 666 | `result.qtt`, `str.qtt`, `crypto.qtt`, `net.qtt` | RFC 1035 binary codec (compression pointers and loop rejection), linear `DnsMessage` and UDP `A` resolver (`dns_query_udp_a`) |
-| [`tls.qtt`](tls.qtt) | 2,117 | `result.qtt`, `str.qtt`, `crypto.qtt`, `aes.qtt`, `curve25519.qtt`, `net.qtt` | TLS 1.3 (RFC 8446): key schedule, AEAD record layer (`0x1301` and `0x1303`), Ed25519 X.509 v3 DER codec and client/server handshake |
-| [`time.qtt`](time.qtt) | 287 | `result.qtt`, `str.qtt` (+ `<time.h>`) | Unix/monotonic clock, leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
-| [`pager.qtt`](pager.qtt) | 832 | `result.qtt`, `str.qtt`, `fs.qtt` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, crash recovery and `checkpoint` |
+| [`tls.qtt`](tls.qtt) | 2,116 | `result.qtt`, `str.qtt`, `crypto.qtt`, `aes.qtt`, `curve25519.qtt`, `net.qtt` | TLS 1.3 (RFC 8446): key schedule, AEAD record layer (`0x1301` and `0x1303`), Ed25519 X.509 v3 DER codec and client/server handshake |
+| [`time.qtt`](time.qtt) | 288 | `result.qtt`, `str.qtt` (+ `<time.h>`) | Unix/monotonic clock, leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
+| [`pager.qtt`](pager.qtt) | 833 | `result.qtt`, `str.qtt`, `fs.qtt` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, crash recovery and `checkpoint` |
 | [`db.qtt`](db.qtt) | 3,705 | `result.qtt`, `str.qtt`, `map.qtt`, `pager.qtt` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) |
 
 ---

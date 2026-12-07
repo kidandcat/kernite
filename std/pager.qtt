@@ -470,11 +470,11 @@
     (let (1 dids) (dbuf_new U32 8))
     (let (1 ddata) (dbuf_new U8 0))
     (let (1 p) (Pager
-      db_f wal_f db_path wal_path
-      page_count m0 m1 m2 cseq
-      chk_seq salt frame_cnt widx
-      false page_count m0 m1 m2
-      dids ddata))
+        db_f wal_f db_path wal_path
+        page_count m0 m1 m2 cseq
+        chk_seq salt frame_cnt widx
+        false page_count m0 m1 m2
+        dids ddata))
     (let (1 r) (OkPager p))
     (return r)))
 

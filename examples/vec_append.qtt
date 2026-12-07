@@ -6,9 +6,9 @@
 ; fin_weaken / fin_shift build indices of type (Fin (add n m)).
 (fn vappend
   (params (w n Nat) (w m Nat)
-          (read xs (Array n U32))
-          (read ys (Array m U32))
-          (inout out (Array (add n m) U32)))
+    (read xs (Array n U32))
+    (read ys (Array m U32))
+    (inout out (Array (add n m) U32)))
   (ret Unit)
   (body
     (for (i n)

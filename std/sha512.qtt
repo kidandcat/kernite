@@ -182,11 +182,11 @@
     (let (w lo) (get v lo))
     (let (w h0) (shr32 hi 24)) (let (w b0) (u32_to_u8 h0)) (dbuf_push out b0)
     (let (w h1) (shr32 hi 16)) (let (w b1) (u32_to_u8 h1)) (dbuf_push out b1)
-    (let (w h2) (shr32 hi 8))  (let (w b2) (u32_to_u8 h2)) (dbuf_push out b2)
+    (let (w h2) (shr32 hi 8)) (let (w b2) (u32_to_u8 h2)) (dbuf_push out b2)
     (let (w b3) (u32_to_u8 hi)) (dbuf_push out b3)
     (let (w l0) (shr32 lo 24)) (let (w b4) (u32_to_u8 l0)) (dbuf_push out b4)
     (let (w l1) (shr32 lo 16)) (let (w b5) (u32_to_u8 l1)) (dbuf_push out b5)
-    (let (w l2) (shr32 lo 8))  (let (w b6) (u32_to_u8 l2)) (dbuf_push out b6)
+    (let (w l2) (shr32 lo 8)) (let (w b6) (u32_to_u8 l2)) (dbuf_push out b6)
     (let (w b7) (u32_to_u8 lo)) (dbuf_push out b7)))
 
 ; ---- Digest & State Types --------------------------------------------------

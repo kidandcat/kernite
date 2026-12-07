@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=46
+TOTAL=47
 
 check_no_runtime() {
     local cfile="$1"
@@ -4353,5 +4353,53 @@ assert_fails regular_ltb \
 "(fn main (params) (ret U32) (body (let (w x) (ltb 1 2)) (return 0)))" \
 "At runtime use lt32 (U32), or if_lt to get a proof"
 echo "  [46/$TOTAL] ok: regularity (primitives take (read p)/(inout p) like user fns; add/ltb runtime hints)"
+
+# 47. fmt: `qttc fmt` makes layout canonical (indentation by open lists, one
+#     space between tokens, blank-line runs collapsed), keeps strings, chars and
+#     comments, is idempotent, and the repository sources are already canonical.
+FG="$OUT_DIR/fmt_src"
+mkdir -p "$FG"
+printf '\n\n(fn  main (params)(ret U32)\n   (body   ; entry   \n(let (w s) "a  ( b")   \n\n\n      (let (w c) %s)\n  (return   (add32 1 2) )))\n\n\n' "'('" > "$FG/messy.qtt"
+printf '(fn main (params) (ret U32)\n  (body ; entry\n    (let (w s) "a  ( b")\n\n    (let (w c) %s)\n    (return (add32 1 2))))\n' "'('" > "$FG/expected.qtt"
+"$QTTC" fmt "$FG/messy.qtt" > "$FG/out.qtt"
+if ! cmp -s "$FG/out.qtt" "$FG/expected.qtt"; then
+    echo "FAIL: qttc fmt output differs from the canonical layout" >&2
+    /usr/bin/diff "$FG/expected.qtt" "$FG/out.qtt" >&2 || true
+    exit 1
+fi
+"$QTTC" fmt "$FG/out.qtt" > "$FG/out2.qtt"
+if ! cmp -s "$FG/out.qtt" "$FG/out2.qtt"; then
+    echo "FAIL: qttc fmt is not idempotent" >&2
+    exit 1
+fi
+build_and_run fmt_out "$FG/out.qtt" 3 0
+set +e
+chk="$("$QTTC" fmt --check "$FG/messy.qtt" "$FG/expected.qtt")"
+chk_rc=$?
+set -e
+if [ "$chk_rc" -ne 1 ] || [ "$chk" != "$FG/messy.qtt" ]; then
+    echo "FAIL: qttc fmt --check should list only the unformatted file and exit 1 (rc=$chk_rc, out=$chk)" >&2
+    exit 1
+fi
+"$QTTC" fmt -w "$FG/messy.qtt"
+if ! cmp -s "$FG/messy.qtt" "$FG/expected.qtt" || ! "$QTTC" fmt --check "$FG/messy.qtt" > /dev/null; then
+    echo "FAIL: qttc fmt -w did not rewrite the file canonically" >&2
+    exit 1
+fi
+printf '(fn main (params) (ret U32)\n  (body (return 0))\n' > "$FG/broken.qtt"
+cp "$FG/broken.qtt" "$FG/broken.orig"
+set +e
+berr="$("$QTTC" fmt -w "$FG/broken.qtt" 2>&1)"
+b_rc=$?
+set -e
+if [ "$b_rc" -ne 1 ] || ! echo "$berr" | grep -Fq "error" || ! cmp -s "$FG/broken.qtt" "$FG/broken.orig"; then
+    echo "FAIL: qttc fmt must reject a file that does not parse and leave it untouched (rc=$b_rc)" >&2
+    exit 1
+fi
+if ! "$QTTC" fmt --check "$ROOT"/selfhost/*.qtt "$ROOT"/std/*.qtt "$ROOT"/examples/*.qtt; then
+    echo "FAIL: repository sources are not canonically formatted (run qttc fmt -w)" >&2
+    exit 1
+fi
+echo "  [47/$TOTAL] ok: fmt (canonical layout, strings/chars/comments kept, idempotent, --check/-w, parse errors rejected, repo is canonical)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

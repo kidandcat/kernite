@@ -3,10 +3,10 @@
 ; is never used after being reconfigured or shut down.
 
 (struct Uart linear
-  (base U32)   ; MMIO base address (simulated: we only model the registers)
-  (ctrl U32)   ; control register shadow: bit0 = enabled
+  (base U32) ; MMIO base address (simulated: we only model the registers)
+  (ctrl U32) ; control register shadow: bit0 = enabled
   (baud U32)
-  (sent U32))  ; bytes sent
+  (sent U32)) ; bytes sent
 
 (fn uart_open (params (w base U32)) (ret Uart)
   (body

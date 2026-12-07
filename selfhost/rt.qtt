@@ -26,11 +26,11 @@
     (let (w none) (none_id))
     (match tg
       (VlDynBuf (let (w ety) (get nd a)) (let (w ect) (rt_ctype (inout c) ety)) (let (w bad) (eq32 ect none)) (if bad
-  (then
-    (err_at (inout c) s "invalid DynBuf element type")
-    (let (w r) (DbufInfoRes 0 0))
-    (return r))
-  (else)) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w dbct) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w r) (DbufInfoRes ety dbct)) (return r))
+          (then
+            (err_at (inout c) s "invalid DynBuf element type")
+            (let (w r) (DbufInfoRes 0 0))
+            (return r))
+          (else)) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w dbct) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w r) (DbufInfoRes ety dbct)) (return r))
       (_ (err_at (inout c) s "expected a DynBuf") (let (w r) (DbufInfoRes 0 0)) (return r)))))
 
 (fn rt_struct_field_of (params (inout c Comp) (w s U32) (w ty U32) (w f_sexp U32)) (ret StructFieldRes)
@@ -592,21 +592,21 @@
         (let (w ttg) (get tnd tag))
         (var tok Bool false)
         (if cv1 (then (match ttg
-  (VlNat (assign tok true))
-  (_))) (else))
+              (VlNat (assign tok true))
+              (_))) (else))
         (if cv2 (then (match ttg
-  (VlU32 (assign tok true))
-  (_))) (else))
+              (VlU32 (assign tok true))
+              (_))) (else))
         (let (w _a44) (orb cv3 cv4))
         (if _a44 (then (match ttg
-  (VlFin (assign tok true))
-  (_))) (else))
+              (VlFin (assign tok true))
+              (_))) (else))
         (if cv5 (then (match ttg
-  (VlU8 (assign tok true))
-  (_))) (else))
+              (VlU8 (assign tok true))
+              (_))) (else))
         (if cv6 (then (match ttg
-  (VlU32 (assign tok true))
-  (_))) (else))
+              (VlU32 (assign tok true))
+              (_))) (else))
         (let (w ntok) (notb tok))
         (if ntok
           (then
@@ -5151,4 +5151,3 @@
     (buf_push_buf (inout (field c bodies_c)) (read fb))
     (dbuf_free fb)
     (return true)))
-

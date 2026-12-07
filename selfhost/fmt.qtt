@@ -1,0 +1,254 @@
+; Canonical source formatter behind `qttc fmt`.
+(import "sexp.qtt")
+
+; Layout rules. Line breaks are the author's choice and are kept; everything
+; else is canonical:
+;   * each line is indented two spaces per list still open at its start (a
+;     line that starts with ')' closes those lists first);
+;   * tokens on a line are separated by exactly one space, with no space after
+;     '(' or before ')'; a trailing comment gets one space before ';';
+;   * trailing whitespace is removed, runs of blank lines collapse to one and
+;     blank lines at the start and end of the file are dropped.
+; Strings, char literals and comment text are copied byte for byte.
+
+(fn fmt_is_ws (params (w b U8)) (ret Bool)
+  (body
+    (let (w s) (eq8 b ' '))
+    (let (w t) (eq8 b '\t'))
+    (let (w r) (eq8 b '\r'))
+    (return (orb (orb s t) r))))
+
+(fn fmt_copy (params (read src (DynBuf U8)) (w a U32) (w e U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var j U32 a)
+    (while (lt32 j e)
+      (dbuf_push out (dbuf_get src j))
+      (assign j (add32 j 1)))))
+
+; Copies the string literal that starts at j0 and returns the index after it.
+(fn fmt_copy_str (params (read src (DynBuf U8)) (w j0 U32) (w e U32) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (dbuf_push out '"')
+    (var j U32 (add32 j0 1))
+    (while (lt32 j e)
+      (let (w b) (dbuf_get src j))
+      (dbuf_push out b)
+      (assign j (add32 j 1))
+      (if (eq8 b '"') (then (return j)))
+      (if (andb (eq8 b '\\') (lt32 j e))
+        (then
+          (dbuf_push out (dbuf_get src j))
+          (assign j (add32 j 1)))))
+    (return j)))
+
+; Copies the char literal that starts at j0 ('x' or '\x') and returns the
+; index after it.
+(fn fmt_copy_char (params (read src (DynBuf U8)) (w j0 U32) (w e U32) (inout out (DynBuf U8))) (ret U32)
+  (body
+    (var want U32 3)
+    (let (w j1) (add32 j0 1))
+    (if (lt32 j1 e)
+      (then (if (eq8 (dbuf_get src j1) '\\') (then (assign want 4)))))
+    (var j U32 j0)
+    (var k U32 0)
+    (while (andb (lt32 k want) (lt32 j e))
+      (dbuf_push out (dbuf_get src j))
+      (assign j (add32 j 1))
+      (assign k (add32 k 1)))
+    (return j)))
+
+; Formats the bytes of a file that already parsed (so lists are balanced and
+; every string and char literal is closed on its own line).
+(fn fmt_source (params (read src (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len src))
+    (var i U32 0)
+    (var depth U32 0)
+    (var any_line Bool false)
+    (var blank Bool false)
+    (while (lt32 i n)
+      ; The current line is [i, le); [s, e) is its trimmed content.
+      (var le U32 i)
+      (while (lt32 le n)
+        (if (eq8 (dbuf_get src le) '\n') (then (break)))
+        (assign le (add32 le 1)))
+      (var s U32 i)
+      (while (lt32 s le)
+        (if (notb (fmt_is_ws (dbuf_get src s))) (then (break)))
+        (assign s (add32 s 1)))
+      (var e U32 le)
+      (while (gt32 e s)
+        (if (notb (fmt_is_ws (dbuf_get src (sub32 e 1)))) (then (break)))
+        (assign e (sub32 e 1)))
+      (assign i (add32 le 1))
+      (if (eq32 s e)
+        (then
+          (if any_line (then (assign blank true)))
+          (continue)))
+      (if blank
+        (then
+          (dbuf_push out '\n')
+          (assign blank false)))
+      (assign any_line true)
+      ; Leading ')' close their lists before the line is indented.
+      (var lead U32 0)
+      (while (lt32 (add32 s lead) e)
+        (if (ne8 (dbuf_get src (add32 s lead)) ')') (then (break)))
+        (assign lead (add32 lead 1)))
+      (var ind U32 0)
+      (if (gt32 depth lead) (then (assign ind (sub32 depth lead))))
+      (var sp U32 0)
+      (while (lt32 sp ind)
+        (dbuf_push out ' ')
+        (dbuf_push out ' ')
+        (assign sp (add32 sp 1)))
+      (var j U32 s)
+      (var first Bool true)
+      (var after_open Bool false)
+      (while (lt32 j e)
+        (let (w b) (dbuf_get src j))
+        (if (fmt_is_ws b)
+          (then
+            (assign j (add32 j 1))
+            (continue)))
+        (let (w is_open) (eq8 b '('))
+        (let (w is_close) (eq8 b ')'))
+        (let (w is_comment) (eq8 b ';'))
+        (var sep Bool (notb (orb (orb first after_open) is_close)))
+        (if is_comment (then (assign sep (notb first))))
+        (if sep (then (dbuf_push out ' ')))
+        (assign first false)
+        (assign after_open is_open)
+        (if is_comment
+          (then
+            (fmt_copy (read src) j e (inout out))
+            (assign j e)
+            (continue)))
+        (if is_open
+          (then
+            (dbuf_push out b)
+            (assign depth (add32 depth 1))
+            (assign j (add32 j 1))
+            (continue)))
+        (if is_close
+          (then
+            (dbuf_push out b)
+            (if (gt32 depth 0) (then (assign depth (sub32 depth 1))))
+            (assign j (add32 j 1))
+            (continue)))
+        (if (eq8 b '"')
+          (then
+            (assign j (fmt_copy_str (read src) j e (inout out)))
+            (continue)))
+        (if (eq8 b '\'')
+          (then
+            (assign j (fmt_copy_char (read src) j e (inout out)))
+            (continue)))
+        ; An atom or a number runs until the next delimiter.
+        (var t U32 j)
+        (while (lt32 t e)
+          (if (is_tok_delim (dbuf_get src t)) (then (break)))
+          (assign t (add32 t 1)))
+        (fmt_copy (read src) j t (inout out))
+        (assign j t))
+      (dbuf_push out '\n'))))
+
+(fn fmt_buf_eq (params (read a (DynBuf U8)) (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len a))
+    (if (ne32 n (dbuf_len b)) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (ne8 (dbuf_get a i) (dbuf_get b i)) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+(fn fmt_show_forms (params (read c Comp) (read forms (DynBuf U32)) (inout dst (DynBuf U8))) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i (dbuf_len forms))
+      (sexp_show_to_buf (read c) (dbuf_get forms i) (inout dst))
+      (dbuf_push dst '\n')
+      (assign i (add32 i 1)))))
+
+(fn fmt_print_err (params (w s Str) (read path (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 em) (dbuf_new U8 128))
+    (buf_push_str (inout em) s)
+    (buf_push_buf (inout em) (read path))
+    (dbuf_push em '\n')
+    (io_print_stderr em)
+    (dbuf_free em)))
+
+; Formats one file. mode 0 prints the result, 1 (--check) prints the path and
+; returns 1 when the file is not formatted, 2 (-w) rewrites the file in place.
+; Returns 1 when the file does not parse and 2 on I/O errors.
+(fn fmt_file (params (read path (DynBuf U8)) (w mode U32)) (ret U32)
+  (body
+    (let (1 src) (dbuf_new U8 4096))
+    (if (notb (read_file_to_buf (read path) (inout src)))
+      (then
+        (fmt_print_err "error: cannot read " (read path))
+        (dbuf_free src)
+        (return 2)))
+    (let (1 c) (comp_new))
+    (let (w _f0) (src_file_register (inout c) (pool_intern_buf (inout c) (read path))))
+    (let (1 forms_a) (dbuf_new U32 64))
+    (let (w ok_a) (parse_src (inout c) (read src) (inout forms_a)))
+    (if (notb ok_a)
+      (then
+        (diag_flush (inout c))
+        (io_print_stderr (field c diag_text))
+        (dbuf_free forms_a)
+        (comp_free c)
+        (dbuf_free src)
+        (return 1)))
+    (let (1 out) (dbuf_new U8 (add32 (dbuf_len src) 64)))
+    (fmt_source (read src) (inout out))
+    ; Safety net: the formatted file must parse to exactly the same forms.
+    (let (w _f1) (src_file_register (inout c) (pool_intern_str (inout c) "<formatted>")))
+    (let (1 forms_b) (dbuf_new U32 64))
+    (let (w ok_b) (parse_src (inout c) (read out) (inout forms_b)))
+    (let (1 show_a) (dbuf_new U8 4096))
+    (let (1 show_b) (dbuf_new U8 4096))
+    (fmt_show_forms (read c) (read forms_a) (inout show_a))
+    (fmt_show_forms (read c) (read forms_b) (inout show_b))
+    (let (w same_tree) (andb ok_b (fmt_buf_eq (read show_a) (read show_b))))
+    (dbuf_free show_a)
+    (dbuf_free show_b)
+    (dbuf_free forms_a)
+    (dbuf_free forms_b)
+    (comp_free c)
+    (if (notb same_tree)
+      (then
+        (fmt_print_err "internal error: formatting would change the meaning of " (read path))
+        (dbuf_free out)
+        (dbuf_free src)
+        (return 2)))
+    (let (w unchanged) (fmt_buf_eq (read src) (read out)))
+    (dbuf_free src)
+    (var rc U32 0)
+    (if (eq32 mode 0) (then (io_print_stdout out)))
+    (if (andb (eq32 mode 1) (notb unchanged))
+      (then
+        (let (1 pm) (dbuf_new U8 128))
+        (buf_push_buf (inout pm) (read path))
+        (dbuf_push pm '\n')
+        (io_print_stdout pm)
+        (dbuf_free pm)
+        (assign rc 1)))
+    (if (andb (eq32 mode 2) (notb unchanged))
+      (then
+        (let (1 wf) (io_open_write path))
+        (if (io_is_valid wf)
+          (then
+            (if (notb (io_write_buf wf out))
+              (then
+                (fmt_print_err "error: cannot write " (read path))
+                (assign rc 2))))
+          (else
+            (fmt_print_err "error: cannot write " (read path))
+            (assign rc 2)))
+        (io_close wf)))
+    (dbuf_free out)
+    (return rc)))
