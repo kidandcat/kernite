@@ -1,0 +1,311 @@
+; std/fs.qtt - Linear file I/O handles, high-level file helpers and pure path utilities.
+; Pure qtt-lang over minimal ISO C99 stdio primitives.
+
+(import "result.qtt")
+(import "str.qtt")
+
+(enum ResFile linear
+  (OkFile File)
+  (ErrFile ErrCode))
+
+(fn res_file_free (params (1 r ResFile)) (ret Unit)
+  (body
+    (match r
+      ((OkFile f) (io_close f))
+      ((ErrFile _)))))
+
+; ---- Linear File handles ---------------------------------------------------
+
+(fn fs_open_read_buf (params (read path (DynBuf U8))) (ret ResFile)
+  (body
+    (let (1 f) (io_open_read path))
+    (let (w ok) (io_is_valid f))
+    (if ok
+      (then (let (1 r) (OkFile f)) (return r))
+      (else (io_close f) (let (1 r) (ErrFile ErrIo)) (return r)))))
+
+(fn fs_open_read_str (params (w path Str)) (ret ResFile)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 r) (fs_open_read_buf (read pb)))
+    (dbuf_free pb)
+    (return r)))
+
+(fn fs_open_write_buf (params (read path (DynBuf U8))) (ret ResFile)
+  (body
+    (let (1 f) (io_open_write path))
+    (let (w ok) (io_is_valid f))
+    (if ok
+      (then (let (1 r) (OkFile f)) (return r))
+      (else (io_close f) (let (1 r) (ErrFile ErrIo)) (return r)))))
+
+(fn fs_open_write_str (params (w path Str)) (ret ResFile)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 r) (fs_open_write_buf (read pb)))
+    (dbuf_free pb)
+    (return r)))
+
+(fn fs_open_append_buf (params (read path (DynBuf U8))) (ret ResFile)
+  (body
+    (let (1 f) (io_open_append path))
+    (let (w ok) (io_is_valid f))
+    (if ok
+      (then (let (1 r) (OkFile f)) (return r))
+      (else (io_close f) (let (1 r) (ErrFile ErrIo)) (return r)))))
+
+(fn fs_open_append_str (params (w path Str)) (ret ResFile)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 r) (fs_open_append_buf (read pb)))
+    (dbuf_free pb)
+    (return r)))
+
+(fn fs_close (params (1 f File)) (ret Unit)
+  (body
+    (io_close f)))
+
+(fn fs_read_byte (params (inout f File)) (ret OptU8)
+  (body
+    (let (w ch) (io_read_byte f))
+    (let (w eof) (eq32 ch 256))
+    (if eof
+      (then (return NoneU8))
+      (else
+        (let (w b8) (u32_to_u8 ch))
+        (let (w r) (SomeU8 b8))
+        (return r)))))
+
+(fn fs_read_all_file (params (inout f File) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (while true
+      (let (w ch) (io_read_byte f))
+      (let (w eof) (eq32 ch 256))
+      (if eof (then (break)) (else))
+      (let (w b8) (u32_to_u8 ch))
+      (dbuf_push out b8))))
+
+(fn fs_write_file_buf (params (inout f File) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w ok) (io_write_buf f data))
+    (if ok
+      (then (return OkUnit))
+      (else (let (w r) (ErrUnit ErrIo)) (return r)))))
+
+(fn fs_write_file_str (params (inout f File) (w s Str)) (ret ResUnit)
+  (body
+    (let (1 b) (buf_from_str s))
+    (let (w ok) (io_write_buf f b))
+    (dbuf_free b)
+    (if ok
+      (then (return OkUnit))
+      (else (let (w r) (ErrUnit ErrIo)) (return r)))))
+
+; ---- High-level file operations --------------------------------------------
+
+(fn fs_read_file_buf (params (read path (DynBuf U8))) (ret ResBuf)
+  (body
+    (let (1 rf) (fs_open_read_buf (read path)))
+    (match rf
+      ((OkFile f)
+        (let (1 out) (dbuf_new U8 256))
+        (fs_read_all_file (inout f) (inout out))
+        (io_close f)
+        (let (1 res) (OkBuf out))
+        (return res))
+      ((ErrFile err)
+        (let (1 res) (ErrBuf err))
+        (return res)))))
+
+(fn fs_read_file_str (params (w path Str)) (ret ResBuf)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 res) (fs_read_file_buf (read pb)))
+    (dbuf_free pb)
+    (return res)))
+
+(fn fs_write_file_all_buf (params (read path (DynBuf U8)) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (1 wf) (fs_open_write_buf (read path)))
+    (match wf
+      ((OkFile f)
+        (let (w r) (fs_write_file_buf (inout f) (read data)))
+        (io_close f)
+        (return r))
+      ((ErrFile err)
+        (let (w r) (ErrUnit err))
+        (return r)))))
+
+(fn fs_write_file_all_str (params (w path Str) (w data Str)) (ret ResUnit)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 db) (buf_from_str data))
+    (let (w r) (fs_write_file_all_buf (read pb) (read db)))
+    (dbuf_free db)
+    (dbuf_free pb)
+    (return r)))
+
+(fn fs_append_file_buf (params (read path (DynBuf U8)) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (1 af) (fs_open_append_buf (read path)))
+    (match af
+      ((OkFile f)
+        (let (w r) (fs_write_file_buf (inout f) (read data)))
+        (io_close f)
+        (return r))
+      ((ErrFile err)
+        (let (w r) (ErrUnit err))
+        (return r)))))
+
+(fn fs_append_file_str (params (w path Str) (w data Str)) (ret ResUnit)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 db) (buf_from_str data))
+    (let (w r) (fs_append_file_buf (read pb) (read db)))
+    (dbuf_free db)
+    (dbuf_free pb)
+    (return r)))
+
+(fn fs_exists_buf (params (read path (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 f) (io_open_read path))
+    (let (w ok) (io_is_valid f))
+    (io_close f)
+    (return ok)))
+
+(fn fs_exists_str (params (w path Str)) (ret Bool)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (w ok) (fs_exists_buf (read pb)))
+    (dbuf_free pb)
+    (return ok)))
+
+(fn fs_remove_buf (params (read path (DynBuf U8))) (ret Bool)
+  (body
+    (let (w ok) (io_remove path))
+    (return ok)))
+
+(fn fs_remove_str (params (w path Str)) (ret Bool)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (w ok) (io_remove pb))
+    (dbuf_free pb)
+    (return ok)))
+
+(fn fs_copy_file_buf (params (read src_path (DynBuf U8)) (read dst_path (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (1 r) (fs_read_file_buf (read src_path)))
+    (match r
+      ((OkBuf data)
+        (let (w wres) (fs_write_file_all_buf (read dst_path) (read data)))
+        (dbuf_free data)
+        (return wres))
+      ((ErrBuf err)
+        (let (w eres) (ErrUnit err))
+        (return eres)))))
+
+; ---- Pure path utilities ---------------------------------------------------
+
+(fn fs_path_dirname (params (read path (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w n) (dbuf_len path))
+    (var last_slash U32 n)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get path i))
+      (let (w is_sl) (eq8 ch '/'))
+      (if is_sl (then (assign last_slash i)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w no_sl) (eq32 last_slash n))
+    (if no_sl (then (return)) (else))
+    (let (w at_root) (eq32 last_slash 0))
+    (if at_root (then (dbuf_push out '/') (return)) (else))
+    (let (w sp) (StrSpan 0 last_slash))
+    (buf_push_span (inout out) (read path) sp)))
+
+(fn fs_path_basename (params (read path (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w n) (dbuf_len path))
+    (var start U32 0)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get path i))
+      (let (w is_sl) (eq8 ch '/'))
+      (if is_sl
+        (then
+          (let (w nxt) (add32 i 1))
+          (assign start nxt))
+        (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w blen) (sub32 n start))
+    (let (w sp) (StrSpan start blen))
+    (buf_push_span (inout out) (read path) sp)))
+
+(fn fs_path_ext (params (read path (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w n) (dbuf_len path))
+    (var base_start U32 0)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get path i))
+      (let (w is_sl) (eq8 ch '/'))
+      (if is_sl
+        (then
+          (let (w nxt) (add32 i 1))
+          (assign base_start nxt))
+        (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (var last_dot U32 n)
+    (let (w search_start) (add32 base_start 1))
+    (assign i search_start)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get path i))
+      (let (w is_dot) (eq8 ch '.'))
+      (if is_dot (then (assign last_dot i)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w no_dot) (ge32 last_dot n))
+    (if no_dot (then (return)) (else))
+    (let (w ext_start) (add32 last_dot 1))
+    (let (w ext_len) (sub32 n ext_start))
+    (let (w sp) (StrSpan ext_start ext_len))
+    (buf_push_span (inout out) (read path) sp)))
+
+(fn fs_path_join (params (read dir (DynBuf U8)) (read name (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w dlen) (dbuf_len dir))
+    (let (w nlen) (dbuf_len name))
+    (let (w d_emp) (eq32 dlen 0))
+    (if d_emp (then (buf_push_buf (inout out) (read name)) (return)) (else))
+    (let (w n_pos) (gt32 nlen 0))
+    (if n_pos
+      (then
+        (let (w nb0) (dbuf_get name 0))
+        (let (w n_abs) (eq8 nb0 '/'))
+        (if n_abs (then (buf_push_buf (inout out) (read name)) (return)) (else)))
+      (else))
+    (buf_push_buf (inout out) (read dir))
+    (if n_pos
+      (then
+        (let (w last_i) (sub32 dlen 1))
+        (let (w last_b) (dbuf_get dir last_i))
+        (let (w has_sl) (eq8 last_b '/'))
+        (let (w no_sl) (notb has_sl))
+        (if no_sl (then (dbuf_push out '/')) (else))
+        (buf_push_buf (inout out) (read name)))
+      (else))))

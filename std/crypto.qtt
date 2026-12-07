@@ -1,0 +1,814 @@
+; std/crypto.qtt - Pure qtt-lang cryptographic primitives (SHA-256 FIPS 180-4 & HMAC-SHA-256 RFC 2104).
+; Zero extern, zero GC/RC, constant-time digest comparison, strict C99 without UB.
+
+(import "result.qtt")
+(import "str.qtt")
+
+(struct Sha256Digest
+  (h0 U32)
+  (h1 U32)
+  (h2 U32)
+  (h3 U32)
+  (h4 U32)
+  (h5 U32)
+  (h6 U32)
+  (h7 U32))
+
+(struct Sha256State linear
+  (buf (DynBuf U8))
+  (h0 U32)
+  (h1 U32)
+  (h2 U32)
+  (h3 U32)
+  (h4 U32)
+  (h5 U32)
+  (h6 U32)
+  (h7 U32)
+  (total_lo U32)
+  (total_hi U32))
+
+; ---- 32-bit bit-twiddling helpers (UB-safe) --------------------------------
+
+(fn rotr32 (params (w x U32) (w n U32)) (ret U32)
+  (body
+    (let (w nm) (mod32 n 32))
+    (let (w is0) (eq32 nm 0))
+    (if is0 (then (return x)) (else))
+    (let (w r) (shr32 x nm))
+    (let (w shl_amt) (sub32 32 nm))
+    (let (w l) (shl32 x shl_amt))
+    (let (w res) (or32 r l))
+    (return res)))
+
+(fn sha256_ch (params (w x U32) (w y U32) (w z U32)) (ret U32)
+  (body
+    (let (w xy) (and32 x y))
+    (let (w nx) (xor32 x 4294967295))
+    (let (w nxz) (and32 nx z))
+    (let (w r) (xor32 xy nxz))
+    (return r)))
+
+(fn sha256_maj (params (w x U32) (w y U32) (w z U32)) (ret U32)
+  (body
+    (let (w xy) (and32 x y))
+    (let (w xz) (and32 x z))
+    (let (w yz) (and32 y z))
+    (let (w t1) (xor32 xy xz))
+    (let (w r) (xor32 t1 yz))
+    (return r)))
+
+(fn sha256_bsig0 (params (w x U32)) (ret U32)
+  (body
+    (let (w r1) (rotr32 x 2))
+    (let (w r2) (rotr32 x 13))
+    (let (w r3) (rotr32 x 22))
+    (let (w t) (xor32 r1 r2))
+    (let (w r) (xor32 t r3))
+    (return r)))
+
+(fn sha256_bsig1 (params (w x U32)) (ret U32)
+  (body
+    (let (w r1) (rotr32 x 6))
+    (let (w r2) (rotr32 x 11))
+    (let (w r3) (rotr32 x 25))
+    (let (w t) (xor32 r1 r2))
+    (let (w r) (xor32 t r3))
+    (return r)))
+
+(fn sha256_ssig0 (params (w x U32)) (ret U32)
+  (body
+    (let (w r1) (rotr32 x 7))
+    (let (w r2) (rotr32 x 18))
+    (let (w r3) (shr32 x 3))
+    (let (w t) (xor32 r1 r2))
+    (let (w r) (xor32 t r3))
+    (return r)))
+
+(fn sha256_ssig1 (params (w x U32)) (ret U32)
+  (body
+    (let (w r1) (rotr32 x 17))
+    (let (w r2) (rotr32 x 19))
+    (let (w r3) (shr32 x 10))
+    (let (w t) (xor32 r1 r2))
+    (let (w r) (xor32 t r3))
+    (return r)))
+
+(fn sha256_k (params (w idx U32)) (ret U32)
+  (body
+    (let (w c_0_64) (lt32 idx 32))
+    (if c_0_64
+      (then
+      (let (w c_0_32) (lt32 idx 16))
+      (if c_0_32
+        (then
+        (let (w c_0_16) (lt32 idx 8))
+        (if c_0_16
+          (then
+          (let (w c_0_8) (lt32 idx 4))
+          (if c_0_8
+            (then
+            (let (w c_0_4) (lt32 idx 2))
+            (if c_0_4
+              (then
+              (let (w c_0_2) (lt32 idx 1))
+              (if c_0_2
+                (then
+                (return 1116352408))
+                (else
+                (return 1899447441))))
+              (else
+              (let (w c_2_4) (lt32 idx 3))
+              (if c_2_4
+                (then
+                (return 3049323471))
+                (else
+                (return 3921009573))))))
+            (else
+            (let (w c_4_8) (lt32 idx 6))
+            (if c_4_8
+              (then
+              (let (w c_4_6) (lt32 idx 5))
+              (if c_4_6
+                (then
+                (return 961987163))
+                (else
+                (return 1508970993))))
+              (else
+              (let (w c_6_8) (lt32 idx 7))
+              (if c_6_8
+                (then
+                (return 2453635748))
+                (else
+                (return 2870763221))))))))
+          (else
+          (let (w c_8_16) (lt32 idx 12))
+          (if c_8_16
+            (then
+            (let (w c_8_12) (lt32 idx 10))
+            (if c_8_12
+              (then
+              (let (w c_8_10) (lt32 idx 9))
+              (if c_8_10
+                (then
+                (return 3624381080))
+                (else
+                (return 310598401))))
+              (else
+              (let (w c_10_12) (lt32 idx 11))
+              (if c_10_12
+                (then
+                (return 607225278))
+                (else
+                (return 1426881987))))))
+            (else
+            (let (w c_12_16) (lt32 idx 14))
+            (if c_12_16
+              (then
+              (let (w c_12_14) (lt32 idx 13))
+              (if c_12_14
+                (then
+                (return 1925078388))
+                (else
+                (return 2162078206))))
+              (else
+              (let (w c_14_16) (lt32 idx 15))
+              (if c_14_16
+                (then
+                (return 2614888103))
+                (else
+                (return 3248222580))))))))))
+        (else
+        (let (w c_16_32) (lt32 idx 24))
+        (if c_16_32
+          (then
+          (let (w c_16_24) (lt32 idx 20))
+          (if c_16_24
+            (then
+            (let (w c_16_20) (lt32 idx 18))
+            (if c_16_20
+              (then
+              (let (w c_16_18) (lt32 idx 17))
+              (if c_16_18
+                (then
+                (return 3835390401))
+                (else
+                (return 4022224774))))
+              (else
+              (let (w c_18_20) (lt32 idx 19))
+              (if c_18_20
+                (then
+                (return 264347078))
+                (else
+                (return 604807628))))))
+            (else
+            (let (w c_20_24) (lt32 idx 22))
+            (if c_20_24
+              (then
+              (let (w c_20_22) (lt32 idx 21))
+              (if c_20_22
+                (then
+                (return 770255983))
+                (else
+                (return 1249150122))))
+              (else
+              (let (w c_22_24) (lt32 idx 23))
+              (if c_22_24
+                (then
+                (return 1555081692))
+                (else
+                (return 1996064986))))))))
+          (else
+          (let (w c_24_32) (lt32 idx 28))
+          (if c_24_32
+            (then
+            (let (w c_24_28) (lt32 idx 26))
+            (if c_24_28
+              (then
+              (let (w c_24_26) (lt32 idx 25))
+              (if c_24_26
+                (then
+                (return 2554220882))
+                (else
+                (return 2821834349))))
+              (else
+              (let (w c_26_28) (lt32 idx 27))
+              (if c_26_28
+                (then
+                (return 2952996808))
+                (else
+                (return 3210313671))))))
+            (else
+            (let (w c_28_32) (lt32 idx 30))
+            (if c_28_32
+              (then
+              (let (w c_28_30) (lt32 idx 29))
+              (if c_28_30
+                (then
+                (return 3336571891))
+                (else
+                (return 3584528711))))
+              (else
+              (let (w c_30_32) (lt32 idx 31))
+              (if c_30_32
+                (then
+                (return 113926993))
+                (else
+                (return 338241895))))))))))))
+      (else
+      (let (w c_32_64) (lt32 idx 48))
+      (if c_32_64
+        (then
+        (let (w c_32_48) (lt32 idx 40))
+        (if c_32_48
+          (then
+          (let (w c_32_40) (lt32 idx 36))
+          (if c_32_40
+            (then
+            (let (w c_32_36) (lt32 idx 34))
+            (if c_32_36
+              (then
+              (let (w c_32_34) (lt32 idx 33))
+              (if c_32_34
+                (then
+                (return 666307205))
+                (else
+                (return 773529912))))
+              (else
+              (let (w c_34_36) (lt32 idx 35))
+              (if c_34_36
+                (then
+                (return 1294757372))
+                (else
+                (return 1396182291))))))
+            (else
+            (let (w c_36_40) (lt32 idx 38))
+            (if c_36_40
+              (then
+              (let (w c_36_38) (lt32 idx 37))
+              (if c_36_38
+                (then
+                (return 1695183700))
+                (else
+                (return 1986661051))))
+              (else
+              (let (w c_38_40) (lt32 idx 39))
+              (if c_38_40
+                (then
+                (return 2177026350))
+                (else
+                (return 2456956037))))))))
+          (else
+          (let (w c_40_48) (lt32 idx 44))
+          (if c_40_48
+            (then
+            (let (w c_40_44) (lt32 idx 42))
+            (if c_40_44
+              (then
+              (let (w c_40_42) (lt32 idx 41))
+              (if c_40_42
+                (then
+                (return 2730485921))
+                (else
+                (return 2820302411))))
+              (else
+              (let (w c_42_44) (lt32 idx 43))
+              (if c_42_44
+                (then
+                (return 3259730800))
+                (else
+                (return 3345764771))))))
+            (else
+            (let (w c_44_48) (lt32 idx 46))
+            (if c_44_48
+              (then
+              (let (w c_44_46) (lt32 idx 45))
+              (if c_44_46
+                (then
+                (return 3516065817))
+                (else
+                (return 3600352804))))
+              (else
+              (let (w c_46_48) (lt32 idx 47))
+              (if c_46_48
+                (then
+                (return 4094571909))
+                (else
+                (return 275423344))))))))))
+        (else
+        (let (w c_48_64) (lt32 idx 56))
+        (if c_48_64
+          (then
+          (let (w c_48_56) (lt32 idx 52))
+          (if c_48_56
+            (then
+            (let (w c_48_52) (lt32 idx 50))
+            (if c_48_52
+              (then
+              (let (w c_48_50) (lt32 idx 49))
+              (if c_48_50
+                (then
+                (return 430227734))
+                (else
+                (return 506948616))))
+              (else
+              (let (w c_50_52) (lt32 idx 51))
+              (if c_50_52
+                (then
+                (return 659060556))
+                (else
+                (return 883997877))))))
+            (else
+            (let (w c_52_56) (lt32 idx 54))
+            (if c_52_56
+              (then
+              (let (w c_52_54) (lt32 idx 53))
+              (if c_52_54
+                (then
+                (return 958139571))
+                (else
+                (return 1322822218))))
+              (else
+              (let (w c_54_56) (lt32 idx 55))
+              (if c_54_56
+                (then
+                (return 1537002063))
+                (else
+                (return 1747873779))))))))
+          (else
+          (let (w c_56_64) (lt32 idx 60))
+          (if c_56_64
+            (then
+            (let (w c_56_60) (lt32 idx 58))
+            (if c_56_60
+              (then
+              (let (w c_56_58) (lt32 idx 57))
+              (if c_56_58
+                (then
+                (return 1955562222))
+                (else
+                (return 2024104815))))
+              (else
+              (let (w c_58_60) (lt32 idx 59))
+              (if c_58_60
+                (then
+                (return 2227730452))
+                (else
+                (return 2361852424))))))
+            (else
+            (let (w c_60_64) (lt32 idx 62))
+            (if c_60_64
+              (then
+              (let (w c_60_62) (lt32 idx 61))
+              (if c_60_62
+                (then
+                (return 2428436474))
+                (else
+                (return 2756734187))))
+              (else
+              (let (w c_62_64) (lt32 idx 63))
+              (if c_62_64
+                (then
+                (return 3204031479))
+                (else
+                (return 3329325298)))))))))))))))
+
+(fn sha256_w_get (params (read ws (Array 64 U32)) (w idx U32)) (ret U32)
+  (body
+    (let (w n) (u32_to_nat idx))
+    (if_lt (h n 64)
+      (then (let (w v) (arr_get ws n h)) (return v))
+      (else (return 0)))))
+
+(fn sha256_w_set (params (inout ws (Array 64 U32)) (w idx U32) (w val U32)) (ret Unit)
+  (body
+    (let (w n) (u32_to_nat idx))
+    (if_lt (h n 64)
+      (then (arr_set ws n val h))
+      (else))))
+
+(fn sha256_buf_push_be32 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (let (w s24) (shr32 v 24))
+    (let (w b0) (u32_to_u8 s24))
+    (let (w s16) (shr32 v 16))
+    (let (w b1) (u32_to_u8 s16))
+    (let (w s8) (shr32 v 8))
+    (let (w b2) (u32_to_u8 s8))
+    (let (w b3) (u32_to_u8 v))
+    (dbuf_push out b0)
+    (dbuf_push out b1)
+    (dbuf_push out b2)
+    (dbuf_push out b3)))
+
+(fn sha256_compress_arr (params (inout st Sha256State) (read blk (Array 64 U8))) (ret Unit)
+  (body
+    (local ws (Array 64 U32) 0)
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i 16))
+      (if done (then (break)) (else))
+      (let (w base) (mul32 i 4))
+      (let (w p0) base)
+      (let (w p1) (add32 base 1))
+      (let (w p2) (add32 base 2))
+      (let (w p3) (add32 base 3))
+      (let (w n0) (u32_to_nat p0))
+      (let (w n1) (u32_to_nat p1))
+      (let (w n2) (u32_to_nat p2))
+      (let (w n3) (u32_to_nat p3))
+      (var b0 U32 0)
+      (var b1 U32 0)
+      (var b2 U32 0)
+      (var b3 U32 0)
+      (if_lt (h n0 64) (then (let (w x) (arr_get blk n0 h)) (let (w x32) (u8_to_u32 x)) (assign b0 x32)) (else))
+      (if_lt (h n1 64) (then (let (w x) (arr_get blk n1 h)) (let (w x32) (u8_to_u32 x)) (assign b1 x32)) (else))
+      (if_lt (h n2 64) (then (let (w x) (arr_get blk n2 h)) (let (w x32) (u8_to_u32 x)) (assign b2 x32)) (else))
+      (if_lt (h n3 64) (then (let (w x) (arr_get blk n3 h)) (let (w x32) (u8_to_u32 x)) (assign b3 x32)) (else))
+      (let (w w0) (shl32 b0 24))
+      (let (w w1) (shl32 b1 16))
+      (let (w w2) (shl32 b2 8))
+      (let (w o1) (or32 w0 w1))
+      (let (w o2) (or32 o1 w2))
+      (let (w word) (or32 o2 b3))
+      (sha256_w_set (inout ws) i word)
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (var t U32 16)
+    (while true
+      (let (w done) (ge32 t 64))
+      (if done (then (break)) (else))
+      (let (w tm2) (sub32 t 2))
+      (let (w tm7) (sub32 t 7))
+      (let (w tm15) (sub32 t 15))
+      (let (w tm16) (sub32 t 16))
+      (let (w wt2) (sha256_w_get (read ws) tm2))
+      (let (w wt7) (sha256_w_get (read ws) tm7))
+      (let (w wt15) (sha256_w_get (read ws) tm15))
+      (let (w wt16) (sha256_w_get (read ws) tm16))
+      (let (w s1) (sha256_ssig1 wt2))
+      (let (w s0) (sha256_ssig0 wt15))
+      (let (w a1) (add32 s1 wt7))
+      (let (w a2) (add32 a1 s0))
+      (let (w a3) (add32 a2 wt16))
+      (sha256_w_set (inout ws) t a3)
+      (let (w t2) (add32 t 1))
+      (assign t t2))
+    (let (w st_h0) (get st h0))
+    (let (w st_h1) (get st h1))
+    (let (w st_h2) (get st h2))
+    (let (w st_h3) (get st h3))
+    (let (w st_h4) (get st h4))
+    (let (w st_h5) (get st h5))
+    (let (w st_h6) (get st h6))
+    (let (w st_h7) (get st h7))
+    (var a U32 st_h0)
+    (var b U32 st_h1)
+    (var c U32 st_h2)
+    (var d U32 st_h3)
+    (var e U32 st_h4)
+    (var f U32 st_h5)
+    (var g U32 st_h6)
+    (var h U32 st_h7)
+    (assign t 0)
+    (while true
+      (let (w done) (ge32 t 64))
+      (if done (then (break)) (else))
+      (let (w bs1) (sha256_bsig1 e))
+      (let (w chv) (sha256_ch e f g))
+      (let (w kt) (sha256_k t))
+      (let (w wt) (sha256_w_get (read ws) t))
+      (let (w t1_a) (add32 h bs1))
+      (let (w t1_b) (add32 t1_a chv))
+      (let (w t1_c) (add32 t1_b kt))
+      (let (w temp1) (add32 t1_c wt))
+      (let (w bs0) (sha256_bsig0 a))
+      (let (w mjv) (sha256_maj a b c))
+      (let (w temp2) (add32 bs0 mjv))
+      (assign h g)
+      (assign g f)
+      (assign f e)
+      (let (w ne) (add32 d temp1))
+      (assign e ne)
+      (assign d c)
+      (assign c b)
+      (assign b a)
+      (let (w na) (add32 temp1 temp2))
+      (assign a na)
+      (let (w t2) (add32 t 1))
+      (assign t t2))
+    (let (w nh0) (add32 st_h0 a))
+    (let (w nh1) (add32 st_h1 b))
+    (let (w nh2) (add32 st_h2 c))
+    (let (w nh3) (add32 st_h3 d))
+    (let (w nh4) (add32 st_h4 e))
+    (let (w nh5) (add32 st_h5 f))
+    (let (w nh6) (add32 st_h6 g))
+    (let (w nh7) (add32 st_h7 h))
+    (set! st h0 nh0)
+    (set! st h1 nh1)
+    (set! st h2 nh2)
+    (set! st h3 nh3)
+    (set! st h4 nh4)
+    (set! st h5 nh5)
+    (set! st h6 nh6)
+    (set! st h7 nh7)))
+
+(fn sha256_compress_self (params (inout st Sha256State)) (ret Unit)
+  (body
+    (local blk (Array 64 U8) 0)
+    (for (i 64)
+      (let (w i32) (fin_to_u32 i))
+      (let (w ch) (dbuf_get (field st buf) i32))
+      (arr_set blk i ch))
+    (dbuf_clear (field st buf))
+    (sha256_compress_arr (inout st) (read blk))))
+
+; ---- Public SHA-256 API ----------------------------------------------------
+
+(fn sha256_init (params) (ret Sha256State)
+  (body
+    (let (1 b) (dbuf_new U8 64))
+    (let (1 st) (Sha256State b
+      1779033703 3144134277 1013904242 2773480762
+      1359893119 2600822924 528734635 1541459225
+      0 0))
+    (return st)))
+
+(fn sha256_add_len (params (inout st Sha256State) (w delta U32)) (ret Unit)
+  (body
+    (let (w lo0) (get st total_lo))
+    (let (w lo1) (add32 lo0 delta))
+    (set! st total_lo lo1)
+    (let (w wrapped) (lt32 lo1 lo0))
+    (if wrapped
+      (then
+        (let (w hi0) (get st total_hi))
+        (let (w hi1) (add32 hi0 1))
+        (set! st total_hi hi1))
+      (else))))
+
+(fn sha256_update_byte (params (inout st Sha256State) (w b U8)) (ret Unit)
+  (body
+    (dbuf_push (field st buf) b)
+    (sha256_add_len (inout st) 1)
+    (let (w n) (dbuf_len (field st buf)))
+    (let (w full) (eq32 n 64))
+    (if full (then (sha256_compress_self (inout st))) (else))))
+
+(fn sha256_update_buf (params (inout st Sha256State) (read data (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len data))
+    (var i U32 0)
+    (while true
+      (let (w cur_buf) (dbuf_len (field st buf)))
+      (let (w buf_emp) (eq32 cur_buf 0))
+      (let (w rem) (sub32 n i))
+      (let (w has_blk) (ge32 rem 64))
+      (let (w fast) (andb buf_emp has_blk))
+      (if fast
+        (then
+          (local blk (Array 64 U8) 0)
+          (for (k 64)
+            (let (w k32) (fin_to_u32 k))
+            (let (w pos) (add32 i k32))
+            (let (w ch) (dbuf_get data pos))
+            (arr_set blk k ch))
+          (sha256_compress_arr (inout st) (read blk))
+          (sha256_add_len (inout st) 64)
+          (let (w i2) (add32 i 64))
+          (assign i i2))
+        (else
+          (let (w done) (ge32 i n))
+          (if done (then (break)) (else))
+          (let (w ch) (dbuf_get data i))
+          (sha256_update_byte (inout st) ch)
+          (let (w i2) (add32 i 1))
+          (assign i i2))))))
+
+(fn sha256_update_str (params (inout st Sha256State) (w s Str)) (ret Unit)
+  (body
+    (let (w n) (str_len s))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch) (str_get s i))
+      (sha256_update_byte (inout st) ch)
+      (let (w i2) (add32 i 1))
+      (assign i i2))))
+
+(fn sha256_final (params (1 st Sha256State)) (ret Sha256Digest)
+  (body
+    (let (w total_lo) (get st total_lo))
+    (let (w total_hi) (get st total_hi))
+    (let (w top3) (shr32 total_lo 29))
+    (let (w hi_sh) (shl32 total_hi 3))
+    (let (w bit_hi) (or32 hi_sh top3))
+    (let (w bit_lo) (shl32 total_lo 3))
+    (let (w pad80) (u32_to_u8 128))
+    (dbuf_push (field st buf) pad80)
+    (let (w n1) (dbuf_len (field st buf)))
+    (let (w full1) (eq32 n1 64))
+    (if full1 (then (sha256_compress_self (inout st))) (else))
+    (let (w n2) (dbuf_len (field st buf)))
+    (let (w gt56) (gt32 n2 56))
+    (if gt56
+      (then
+        (while true
+          (let (w cur) (dbuf_len (field st buf)))
+          (let (w done) (ge32 cur 64))
+          (if done (then (break)) (else))
+          (dbuf_push (field st buf) 0))
+        (sha256_compress_self (inout st)))
+      (else))
+    (while true
+      (let (w cur) (dbuf_len (field st buf)))
+      (let (w done) (ge32 cur 56))
+      (if done (then (break)) (else))
+      (dbuf_push (field st buf) 0))
+    (sha256_buf_push_be32 (inout (field st buf)) bit_hi)
+    (sha256_buf_push_be32 (inout (field st buf)) bit_lo)
+    (sha256_compress_self (inout st))
+    (let (w d0) (get st h0))
+    (let (w d1) (get st h1))
+    (let (w d2) (get st h2))
+    (let (w d3) (get st h3))
+    (let (w d4) (get st h4))
+    (let (w d5) (get st h5))
+    (let (w d6) (get st h6))
+    (let (w d7) (get st h7))
+    (unpack st (buf _ _ _ _ _ _ _ _ _ _))
+    (dbuf_free buf)
+    (let (w dig) (Sha256Digest d0 d1 d2 d3 d4 d5 d6 d7))
+    (return dig)))
+
+(fn sha256_buf (params (read data (DynBuf U8))) (ret Sha256Digest)
+  (body
+    (let (1 st) (sha256_init))
+    (sha256_update_buf (inout st) (read data))
+    (let (w d) (sha256_final st))
+    (return d)))
+
+(fn sha256_str (params (w s Str)) (ret Sha256Digest)
+  (body
+    (let (1 st) (sha256_init))
+    (sha256_update_str (inout st) s)
+    (let (w d) (sha256_final st))
+    (return d)))
+
+(fn sha256_digest_eq (params (w a Sha256Digest) (w b Sha256Digest)) (ret Bool)
+  (body
+    (let (w a0) (get a h0)) (let (w b0) (get b h0)) (let (w x0) (xor32 a0 b0))
+    (let (w a1) (get a h1)) (let (w b1) (get b h1)) (let (w x1) (xor32 a1 b1))
+    (let (w a2) (get a h2)) (let (w b2) (get b h2)) (let (w x2) (xor32 a2 b2))
+    (let (w a3) (get a h3)) (let (w b3) (get b h3)) (let (w x3) (xor32 a3 b3))
+    (let (w a4) (get a h4)) (let (w b4) (get b h4)) (let (w x4) (xor32 a4 b4))
+    (let (w a5) (get a h5)) (let (w b5) (get b h5)) (let (w x5) (xor32 a5 b5))
+    (let (w a6) (get a h6)) (let (w b6) (get b h6)) (let (w x6) (xor32 a6 b6))
+    (let (w a7) (get a h7)) (let (w b7) (get b h7)) (let (w x7) (xor32 a7 b7))
+    (let (w o01) (or32 x0 x1))
+    (let (w o23) (or32 x2 x3))
+    (let (w o45) (or32 x4 x5))
+    (let (w o67) (or32 x6 x7))
+    (let (w o03) (or32 o01 o23))
+    (let (w o47) (or32 o45 o67))
+    (let (w acc) (or32 o03 o47))
+    (let (w r) (eq32 acc 0))
+    (return r)))
+
+(fn sha256_digest_to_bytes (params (w d Sha256Digest) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w h0) (get d h0)) (sha256_buf_push_be32 (inout out) h0)
+    (let (w h1) (get d h1)) (sha256_buf_push_be32 (inout out) h1)
+    (let (w h2) (get d h2)) (sha256_buf_push_be32 (inout out) h2)
+    (let (w h3) (get d h3)) (sha256_buf_push_be32 (inout out) h3)
+    (let (w h4) (get d h4)) (sha256_buf_push_be32 (inout out) h4)
+    (let (w h5) (get d h5)) (sha256_buf_push_be32 (inout out) h5)
+    (let (w h6) (get d h6)) (sha256_buf_push_be32 (inout out) h6)
+    (let (w h7) (get d h7)) (sha256_buf_push_be32 (inout out) h7)))
+
+(fn sha256_digest_to_hex (params (w d Sha256Digest) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w h0) (get d h0)) (buf_push_hex_u32_pad8 (inout out) h0)
+    (let (w h1) (get d h1)) (buf_push_hex_u32_pad8 (inout out) h1)
+    (let (w h2) (get d h2)) (buf_push_hex_u32_pad8 (inout out) h2)
+    (let (w h3) (get d h3)) (buf_push_hex_u32_pad8 (inout out) h3)
+    (let (w h4) (get d h4)) (buf_push_hex_u32_pad8 (inout out) h4)
+    (let (w h5) (get d h5)) (buf_push_hex_u32_pad8 (inout out) h5)
+    (let (w h6) (get d h6)) (buf_push_hex_u32_pad8 (inout out) h6)
+    (let (w h7) (get d h7)) (buf_push_hex_u32_pad8 (inout out) h7)))
+
+; ---- Public HMAC-SHA-256 API (RFC 2104) ------------------------------------
+
+(fn hmac_set_be32_arr (params (inout arr (Array 64 U8)) (w off U32) (w v U32)) (ret Unit)
+  (body
+    (let (w s24) (shr32 v 24)) (let (w b0) (u32_to_u8 s24))
+    (let (w s16) (shr32 v 16)) (let (w b1) (u32_to_u8 s16))
+    (let (w s8)  (shr32 v 8))  (let (w b2) (u32_to_u8 s8))
+    (let (w b3)  (u32_to_u8 v))
+    (let (w n0) (u32_to_nat off))
+    (let (w p1) (add32 off 1)) (let (w n1) (u32_to_nat p1))
+    (let (w p2) (add32 off 2)) (let (w n2) (u32_to_nat p2))
+    (let (w p3) (add32 off 3)) (let (w n3) (u32_to_nat p3))
+    (if_lt (h n0 64) (then (arr_set arr n0 b0 h)) (else))
+    (if_lt (h n1 64) (then (arr_set arr n1 b1 h)) (else))
+    (if_lt (h n2 64) (then (arr_set arr n2 b2 h)) (else))
+    (if_lt (h n3 64) (then (arr_set arr n3 b3 h)) (else))))
+
+(fn hmac_sha256_buf (params (read key (DynBuf U8)) (read msg (DynBuf U8))) (ret Sha256Digest)
+  (body
+    (local k0 (Array 64 U8) 0)
+    (let (w klen) (dbuf_len key))
+    (let (w big) (gt32 klen 64))
+    (if big
+      (then
+        (let (w kd) (sha256_buf (read key)))
+        (let (w kh0) (get kd h0)) (hmac_set_be32_arr (inout k0) 0 kh0)
+        (let (w kh1) (get kd h1)) (hmac_set_be32_arr (inout k0) 4 kh1)
+        (let (w kh2) (get kd h2)) (hmac_set_be32_arr (inout k0) 8 kh2)
+        (let (w kh3) (get kd h3)) (hmac_set_be32_arr (inout k0) 12 kh3)
+        (let (w kh4) (get kd h4)) (hmac_set_be32_arr (inout k0) 16 kh4)
+        (let (w kh5) (get kd h5)) (hmac_set_be32_arr (inout k0) 20 kh5)
+        (let (w kh6) (get kd h6)) (hmac_set_be32_arr (inout k0) 24 kh6)
+        (let (w kh7) (get kd h7)) (hmac_set_be32_arr (inout k0) 28 kh7))
+      (else
+        (var i U32 0)
+        (while true
+          (let (w done) (ge32 i klen))
+          (if done (then (break)) (else))
+          (let (w kb) (dbuf_get key i))
+          (let (w in) (u32_to_nat i))
+          (if_lt (h in 64) (then (arr_set k0 in kb h)) (else))
+          (let (w i2) (add32 i 1))
+          (assign i i2))))
+    (let (1 inner) (sha256_init))
+    (for (i 64)
+      (let (w kb) (arr_get k0 i))
+      (let (w kb32) (u8_to_u32 kb))
+      (let (w ix) (xor32 kb32 54))
+      (let (w ib) (u32_to_u8 ix))
+      (sha256_update_byte (inout inner) ib))
+    (sha256_update_buf (inout inner) (read msg))
+    (let (w ih) (sha256_final inner))
+    (let (1 ibytes) (dbuf_new U8 32))
+    (sha256_digest_to_bytes ih (inout ibytes))
+    (let (1 outer) (sha256_init))
+    (for (i 64)
+      (let (w kb) (arr_get k0 i))
+      (let (w kb32) (u8_to_u32 kb))
+      (let (w ox) (xor32 kb32 92))
+      (let (w ob) (u32_to_u8 ox))
+      (sha256_update_byte (inout outer) ob))
+    (sha256_update_buf (inout outer) (read ibytes))
+    (dbuf_free ibytes)
+    (let (w res) (sha256_final outer))
+    (return res)))
+
+(fn hmac_sha256_str (params (w key Str) (w msg Str)) (ret Sha256Digest)
+  (body
+    (let (1 kb) (buf_from_str key))
+    (let (1 mb) (buf_from_str msg))
+    (let (w res) (hmac_sha256_buf (read kb) (read mb)))
+    (dbuf_free mb)
+    (dbuf_free kb)
+    (return res)))

@@ -1,0 +1,1458 @@
+; std/json.qtt - RFC 8259 JSON parser, arena-based DOM builder/accessor and serializer.
+; Pure qtt-lang, zero GC/RC, linear JsonDoc arena with deterministic cleanup.
+
+(import "result.qtt")
+(import "str.qtt")
+
+(enum JsonKind
+  (JkNull)
+  (JkBool)
+  (JkNum)
+  (JkStr)
+  (JkArr)
+  (JkObj))
+
+(struct JsonNode
+  (kind JsonKind)
+  (a U32)
+  (b U32)
+  (c U32))
+
+(struct JsonElem
+  (val U32)
+  (next U32))
+
+(struct JsonPair
+  (key_off U32)
+  (key_len U32)
+  (val U32)
+  (next U32))
+
+(struct JsonDoc linear
+  (pool (DynBuf U8))
+  (nodes (DynBuf JsonNode))
+  (elems (DynBuf JsonElem))
+  (pairs (DynBuf JsonPair))
+  (root U32))
+
+(enum ResJson linear
+  (OkJson JsonDoc)
+  (ErrJson ErrCode U32))
+
+(struct JsonParser
+  (pos U32)
+  (len U32)
+  (depth U32)
+  (has_err Bool)
+  (err ErrCode)
+  (err_pos U32))
+
+(fn json_none_id (params) (ret U32)
+  (body (return 4294967295)))
+
+(fn json_max_depth (params) (ret U32)
+  (body (return 128)))
+
+; ---- Document lifecycle ----------------------------------------------------
+
+(fn json_doc_new (params) (ret JsonDoc)
+  (body
+    (let (1 pool) (dbuf_new U8 256))
+    (let (1 nodes) (dbuf_new JsonNode 32))
+    (let (1 elems) (dbuf_new JsonElem 32))
+    (let (1 pairs) (dbuf_new JsonPair 32))
+    (let (w n0) (JsonNode JkNull 0 0 0))
+    (dbuf_push nodes n0)
+    (let (1 doc) (JsonDoc pool nodes elems pairs 0))
+    (return doc)))
+
+(fn json_doc_free (params (1 doc JsonDoc)) (ret Unit)
+  (body
+    (unpack doc (pool nodes elems pairs _))
+    (dbuf_free pool)
+    (dbuf_free nodes)
+    (dbuf_free elems)
+    (dbuf_free pairs)))
+
+(fn res_json_free (params (1 r ResJson)) (ret Unit)
+  (body
+    (match r
+      ((OkJson doc) (json_doc_free doc))
+      ((ErrJson _ _)))))
+
+(fn json_doc_root (params (read doc JsonDoc)) (ret U32)
+  (body
+    (let (w r) (get doc root))
+    (return r)))
+
+(fn json_doc_set_root (params (inout doc JsonDoc) (w root_id U32)) (ret Unit)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w ok) (lt32 root_id n))
+    (if ok (then (set! doc root root_id)) (else))))
+
+; ---- Node constructors -----------------------------------------------------
+
+(fn json_push_node (params (inout doc JsonDoc) (w nd JsonNode)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field doc nodes)))
+    (dbuf_push (field doc nodes) nd)
+    (return id)))
+
+(fn json_new_null (params (inout doc JsonDoc)) (ret U32)
+  (body
+    (let (w nd) (JsonNode JkNull 0 0 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_bool (params (inout doc JsonDoc) (w v Bool)) (ret U32)
+  (body
+    (var bv U32 0)
+    (if v (then (assign bv 1)) (else))
+    (let (w nd) (JsonNode JkBool bv 0 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_u32 (params (inout doc JsonDoc) (w n U32)) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field doc pool)))
+    (buf_push_u32 (inout (field doc pool)) n)
+    (let (w end_off) (dbuf_len (field doc pool)))
+    (let (w slen) (sub32 end_off off))
+    (let (w nd) (JsonNode JkNum off slen 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_sint (params (inout doc JsonDoc) (w x SInt)) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field doc pool)))
+    (buf_push_sint (inout (field doc pool)) x)
+    (let (w end_off) (dbuf_len (field doc pool)))
+    (let (w slen) (sub32 end_off off))
+    (let (w nd) (JsonNode JkNum off slen 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_num_str (params (inout doc JsonDoc) (w s Str)) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field doc pool)))
+    (let (w slen) (str_len s))
+    (let (w empty) (eq32 slen 0))
+    (if empty
+      (then
+        (dbuf_push (field doc pool) '0')
+        (let (w nd) (JsonNode JkNum off 1 0))
+        (let (w id) (json_push_node (inout doc) nd))
+        (return id))
+      (else
+        (buf_push_str (inout (field doc pool)) s)
+        (let (w nd) (JsonNode JkNum off slen 0))
+        (let (w id) (json_push_node (inout doc) nd))
+        (return id)))))
+
+(fn json_new_str (params (inout doc JsonDoc) (w s Str)) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field doc pool)))
+    (let (w slen) (str_len s))
+    (buf_push_str (inout (field doc pool)) s)
+    (let (w nd) (JsonNode JkStr off slen 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_str_buf (params (inout doc JsonDoc) (read s (DynBuf U8))) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field doc pool)))
+    (let (w slen) (dbuf_len s))
+    (buf_push_buf (inout (field doc pool)) (read s))
+    (let (w nd) (JsonNode JkStr off slen 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_arr (params (inout doc JsonDoc)) (ret U32)
+  (body
+    (let (w none) (json_none_id))
+    (let (w nd) (JsonNode JkArr none none 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_new_obj (params (inout doc JsonDoc)) (ret U32)
+  (body
+    (let (w none) (json_none_id))
+    (let (w nd) (JsonNode JkObj none none 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn json_arr_push (params (inout doc JsonDoc) (w arr_id U32) (w val_id U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w bad1) (ge32 arr_id n))
+    (let (w bad2) (ge32 val_id n))
+    (let (w bad) (orb bad1 bad2))
+    (if bad (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) arr_id))
+    (let (w k) (get nd kind))
+    (var is_arr Bool false)
+    (match k
+      (JkArr (assign is_arr true))
+      (_))
+    (let (w narr) (notb is_arr))
+    (if narr (then (return false)) (else))
+    (let (w none) (json_none_id))
+    (let (w eidx) (dbuf_len (field doc elems)))
+    (let (w el) (JsonElem val_id none))
+    (dbuf_push (field doc elems) el)
+    (let (w head) (get nd a))
+    (let (w tail) (get nd b))
+    (let (w alen) (get nd c))
+    (let (w is_emp) (eq32 alen 0))
+    (if is_emp
+      (then
+        (let (w nd2) (JsonNode JkArr eidx eidx 1))
+        (dbuf_set (field doc nodes) arr_id nd2))
+      (else
+        (let (w old_t) (dbuf_get (field doc elems) tail))
+        (let (w tv) (get old_t val))
+        (let (w nt) (JsonElem tv eidx))
+        (dbuf_set (field doc elems) tail nt)
+        (let (w nlen) (add32 alen 1))
+        (let (w nd2) (JsonNode JkArr head eidx nlen))
+        (dbuf_set (field doc nodes) arr_id nd2)))
+    (return true)))
+
+(fn json_obj_set_pool_span (params (inout doc JsonDoc) (w obj_id U32) (w key_sp StrSpan) (w val_id U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w bad1) (ge32 obj_id n))
+    (let (w bad2) (ge32 val_id n))
+    (let (w bad) (orb bad1 bad2))
+    (if bad (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) obj_id))
+    (let (w k) (get nd kind))
+    (var is_obj Bool false)
+    (match k
+      (JkObj (assign is_obj true))
+      (_))
+    (let (w nobj) (notb is_obj))
+    (if nobj (then (return false)) (else))
+    (let (w none) (json_none_id))
+    (let (w head) (get nd a))
+    (let (w tail) (get nd b))
+    (let (w olen) (get nd c))
+    (var cur U32 head)
+    (while true
+      (let (w at_end) (eq32 cur none))
+      (if at_end (then (break)) (else))
+      (let (w pr) (dbuf_get (field doc pairs) cur))
+      (let (w pk_off) (get pr key_off))
+      (let (w pk_len) (get pr key_len))
+      (let (w psp) (StrSpan pk_off pk_len))
+      (let (w eq) (span_eq (read (field doc pool)) psp (read (field doc pool)) key_sp))
+      (if eq
+        (then
+          (let (w nxt) (get pr next))
+          (let (w pr2) (JsonPair pk_off pk_len val_id nxt))
+          (dbuf_set (field doc pairs) cur pr2)
+          (return true))
+        (else))
+      (let (w nxt) (get pr next))
+      (assign cur nxt))
+    (let (w koff) (get key_sp off))
+    (let (w klen) (get key_sp len))
+    (let (w pidx) (dbuf_len (field doc pairs)))
+    (let (w np) (JsonPair koff klen val_id none))
+    (dbuf_push (field doc pairs) np)
+    (let (w is_emp) (eq32 olen 0))
+    (if is_emp
+      (then
+        (let (w nd2) (JsonNode JkObj pidx pidx 1))
+        (dbuf_set (field doc nodes) obj_id nd2))
+      (else
+        (let (w old_t) (dbuf_get (field doc pairs) tail))
+        (let (w tk_off) (get old_t key_off))
+        (let (w tk_len) (get old_t key_len))
+        (let (w tv) (get old_t val))
+        (let (w nt) (JsonPair tk_off tk_len tv pidx))
+        (dbuf_set (field doc pairs) tail nt)
+        (let (w nlen) (add32 olen 1))
+        (let (w nd2) (JsonNode JkObj head pidx nlen))
+        (dbuf_set (field doc nodes) obj_id nd2)))
+    (return true)))
+
+(fn json_obj_set_str (params (inout doc JsonDoc) (w obj_id U32) (w key Str) (w val_id U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w bad1) (ge32 obj_id n))
+    (let (w bad2) (ge32 val_id n))
+    (let (w bad) (orb bad1 bad2))
+    (if bad (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) obj_id))
+    (let (w k) (get nd kind))
+    (var is_obj Bool false)
+    (match k
+      (JkObj (assign is_obj true))
+      (_))
+    (let (w nobj) (notb is_obj))
+    (if nobj (then (return false)) (else))
+    (let (w none) (json_none_id))
+    (let (w head) (get nd a))
+    (let (w tail) (get nd b))
+    (let (w olen) (get nd c))
+    (var cur U32 head)
+    (while true
+      (let (w at_end) (eq32 cur none))
+      (if at_end (then (break)) (else))
+      (let (w pr) (dbuf_get (field doc pairs) cur))
+      (let (w pk_off) (get pr key_off))
+      (let (w pk_len) (get pr key_len))
+      (let (w psp) (StrSpan pk_off pk_len))
+      (let (w eq) (span_eq_str (read (field doc pool)) psp key))
+      (if eq
+        (then
+          (let (w nxt) (get pr next))
+          (let (w pr2) (JsonPair pk_off pk_len val_id nxt))
+          (dbuf_set (field doc pairs) cur pr2)
+          (return true))
+        (else))
+      (let (w nxt) (get pr next))
+      (assign cur nxt))
+    (let (w koff) (dbuf_len (field doc pool)))
+    (let (w klen) (str_len key))
+    (buf_push_str (inout (field doc pool)) key)
+    (let (w pidx) (dbuf_len (field doc pairs)))
+    (let (w np) (JsonPair koff klen val_id none))
+    (dbuf_push (field doc pairs) np)
+    (let (w is_emp) (eq32 olen 0))
+    (if is_emp
+      (then
+        (let (w nd2) (JsonNode JkObj pidx pidx 1))
+        (dbuf_set (field doc nodes) obj_id nd2))
+      (else
+        (let (w old_t) (dbuf_get (field doc pairs) tail))
+        (let (w tk_off) (get old_t key_off))
+        (let (w tk_len) (get old_t key_len))
+        (let (w tv) (get old_t val))
+        (let (w nt) (JsonPair tk_off tk_len tv pidx))
+        (dbuf_set (field doc pairs) tail nt)
+        (let (w nlen) (add32 olen 1))
+        (let (w nd2) (JsonNode JkObj head pidx nlen))
+        (dbuf_set (field doc nodes) obj_id nd2)))
+    (return true)))
+
+(fn json_obj_set_buf (params (inout doc JsonDoc) (w obj_id U32) (read key (DynBuf U8)) (w val_id U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w bad1) (ge32 obj_id n))
+    (let (w bad2) (ge32 val_id n))
+    (let (w bad) (orb bad1 bad2))
+    (if bad (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) obj_id))
+    (let (w k) (get nd kind))
+    (var is_obj Bool false)
+    (match k
+      (JkObj (assign is_obj true))
+      (_))
+    (let (w nobj) (notb is_obj))
+    (if nobj (then (return false)) (else))
+    (let (w none) (json_none_id))
+    (let (w head) (get nd a))
+    (let (w tail) (get nd b))
+    (let (w olen) (get nd c))
+    (let (w klen) (dbuf_len key))
+    (let (w ksp) (StrSpan 0 klen))
+    (var cur U32 head)
+    (while true
+      (let (w at_end) (eq32 cur none))
+      (if at_end (then (break)) (else))
+      (let (w pr) (dbuf_get (field doc pairs) cur))
+      (let (w pk_off) (get pr key_off))
+      (let (w pk_len) (get pr key_len))
+      (let (w psp) (StrSpan pk_off pk_len))
+      (let (w eq) (span_eq (read (field doc pool)) psp (read key) ksp))
+      (if eq
+        (then
+          (let (w nxt) (get pr next))
+          (let (w pr2) (JsonPair pk_off pk_len val_id nxt))
+          (dbuf_set (field doc pairs) cur pr2)
+          (return true))
+        (else))
+      (let (w nxt) (get pr next))
+      (assign cur nxt))
+    (let (w koff) (dbuf_len (field doc pool)))
+    (buf_push_buf (inout (field doc pool)) (read key))
+    (let (w pidx) (dbuf_len (field doc pairs)))
+    (let (w np) (JsonPair koff klen val_id none))
+    (dbuf_push (field doc pairs) np)
+    (let (w is_emp) (eq32 olen 0))
+    (if is_emp
+      (then
+        (let (w nd2) (JsonNode JkObj pidx pidx 1))
+        (dbuf_set (field doc nodes) obj_id nd2))
+      (else
+        (let (w old_t) (dbuf_get (field doc pairs) tail))
+        (let (w tk_off) (get old_t key_off))
+        (let (w tk_len) (get old_t key_len))
+        (let (w tv) (get old_t val))
+        (let (w nt) (JsonPair tk_off tk_len tv pidx))
+        (dbuf_set (field doc pairs) tail nt)
+        (let (w nlen) (add32 olen 1))
+        (let (w nd2) (JsonNode JkObj head pidx nlen))
+        (dbuf_set (field doc nodes) obj_id nd2)))
+    (return true)))
+
+; ---- Accessors -------------------------------------------------------------
+
+(fn json_kind (params (read doc JsonDoc) (w id U32)) (ret JsonKind)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return JkNull)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (return k)))
+
+(fn json_is_null (params (read doc JsonDoc) (w id U32)) (ret Bool)
+  (body
+    (let (w k) (json_kind (read doc) id))
+    (match k (JkNull (return true)) (_ (return false)))))
+
+(fn json_is_bool (params (read doc JsonDoc) (w id U32)) (ret Bool)
+  (body
+    (let (w k) (json_kind (read doc) id))
+    (match k (JkBool (return true)) (_ (return false)))))
+
+(fn json_is_num (params (read doc JsonDoc) (w id U32)) (ret Bool)
+  (body
+    (let (w k) (json_kind (read doc) id))
+    (match k (JkNum (return true)) (_ (return false)))))
+
+(fn json_is_str (params (read doc JsonDoc) (w id U32)) (ret Bool)
+  (body
+    (let (w k) (json_kind (read doc) id))
+    (match k (JkStr (return true)) (_ (return false)))))
+
+(fn json_is_arr (params (read doc JsonDoc) (w id U32)) (ret Bool)
+  (body
+    (let (w k) (json_kind (read doc) id))
+    (match k (JkArr (return true)) (_ (return false)))))
+
+(fn json_is_obj (params (read doc JsonDoc) (w id U32)) (ret Bool)
+  (body
+    (let (w k) (json_kind (read doc) id))
+    (match k (JkObj (return true)) (_ (return false)))))
+
+(fn json_as_bool (params (read doc JsonDoc) (w id U32)) (ret OptBool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return NoneBool)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkBool
+        (let (w a) (get nd a))
+        (let (w b) (ne32 a 0))
+        (let (w r) (SomeBool b))
+        (return r))
+      (_ (return NoneBool)))))
+
+(fn json_as_u32 (params (read doc JsonDoc) (w id U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkNum
+        (let (w off) (get nd a))
+        (let (w len) (get nd b))
+        (let (w sp) (StrSpan off len))
+        (let (w ru) (span_parse_u32 (read (field doc pool)) sp))
+        (match ru
+          ((OkU32 v) (let (w r) (SomeU32 v)) (return r))
+          ((ErrU32 _) (return NoneU32))))
+      (_ (return NoneU32)))))
+
+(fn json_as_sint (params (read doc JsonDoc) (w id U32)) (ret OptSInt)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return NoneSInt)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkNum
+        (let (w off) (get nd a))
+        (let (w len) (get nd b))
+        (let (w sp) (StrSpan off len))
+        (let (w rs) (span_parse_sint (read (field doc pool)) sp))
+        (match rs
+          ((OkSInt v) (let (w r) (SomeSInt v)) (return r))
+          ((ErrSInt _) (return NoneSInt))))
+      (_ (return NoneSInt)))))
+
+(fn json_num_push (params (read doc JsonDoc) (w id U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkNum
+        (let (w off) (get nd a))
+        (let (w len) (get nd b))
+        (let (w sp) (StrSpan off len))
+        (buf_push_span (inout out) (read (field doc pool)) sp)
+        (return true))
+      (_ (return false)))))
+
+(fn json_str_eq (params (read doc JsonDoc) (w id U32) (w s Str)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkStr
+        (let (w off) (get nd a))
+        (let (w len) (get nd b))
+        (let (w sp) (StrSpan off len))
+        (let (w r) (span_eq_str (read (field doc pool)) sp s))
+        (return r))
+      (_ (return false)))))
+
+(fn json_str_push (params (read doc JsonDoc) (w id U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return false)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkStr
+        (let (w off) (get nd a))
+        (let (w len) (get nd b))
+        (let (w sp) (StrSpan off len))
+        (buf_push_span (inout out) (read (field doc pool)) sp)
+        (return true))
+      (_ (return false)))))
+
+(fn json_arr_len (params (read doc JsonDoc) (w id U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return 0)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkArr (let (w len) (get nd c)) (return len))
+      (_ (return 0)))))
+
+(fn json_arr_get (params (read doc JsonDoc) (w id U32) (w idx U32)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (var is_arr Bool false)
+    (match k (JkArr (assign is_arr true)) (_))
+    (let (w narr) (notb is_arr))
+    (if narr (then (return NoneU32)) (else))
+    (let (w len) (get nd c))
+    (let (w bad_i) (ge32 idx len))
+    (if bad_i (then (return NoneU32)) (else))
+    (let (w none) (json_none_id))
+    (let (w cur0) (get nd a))
+    (var cur U32 cur0)
+    (var step U32 0)
+    (while true
+      (let (w at_end) (eq32 cur none))
+      (if at_end (then (break)) (else))
+      (let (w el) (dbuf_get (field doc elems) cur))
+      (let (w found) (eq32 step idx))
+      (if found
+        (then
+          (let (w v) (get el val))
+          (let (w r) (SomeU32 v))
+          (return r))
+        (else))
+      (let (w nxt) (get el next))
+      (assign cur nxt)
+      (let (w s2) (add32 step 1))
+      (assign step s2))
+    (return NoneU32)))
+
+(fn json_obj_len (params (read doc JsonDoc) (w id U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return 0)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (match k
+      (JkObj (let (w len) (get nd c)) (return len))
+      (_ (return 0)))))
+
+(fn json_obj_get_str (params (read doc JsonDoc) (w id U32) (w key Str)) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (var is_obj Bool false)
+    (match k (JkObj (assign is_obj true)) (_))
+    (let (w nobj) (notb is_obj))
+    (if nobj (then (return NoneU32)) (else))
+    (let (w none) (json_none_id))
+    (let (w cur0) (get nd a))
+    (var cur U32 cur0)
+    (while true
+      (let (w at_end) (eq32 cur none))
+      (if at_end (then (break)) (else))
+      (let (w pr) (dbuf_get (field doc pairs) cur))
+      (let (w koff) (get pr key_off))
+      (let (w klen) (get pr key_len))
+      (let (w sp) (StrSpan koff klen))
+      (let (w eq) (span_eq_str (read (field doc pool)) sp key))
+      (if eq
+        (then
+          (let (w v) (get pr val))
+          (let (w r) (SomeU32 v))
+          (return r))
+        (else))
+      (let (w nxt) (get pr next))
+      (assign cur nxt))
+    (return NoneU32)))
+
+(fn json_obj_get_buf (params (read doc JsonDoc) (w id U32) (read key (DynBuf U8))) (ret OptU32)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (return NoneU32)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (var is_obj Bool false)
+    (match k (JkObj (assign is_obj true)) (_))
+    (let (w nobj) (notb is_obj))
+    (if nobj (then (return NoneU32)) (else))
+    (let (w none) (json_none_id))
+    (let (w bk_len) (dbuf_len key))
+    (let (w bsp) (StrSpan 0 bk_len))
+    (let (w cur0) (get nd a))
+    (var cur U32 cur0)
+    (while true
+      (let (w at_end) (eq32 cur none))
+      (if at_end (then (break)) (else))
+      (let (w pr) (dbuf_get (field doc pairs) cur))
+      (let (w koff) (get pr key_off))
+      (let (w klen) (get pr key_len))
+      (let (w sp) (StrSpan koff klen))
+      (let (w eq) (span_eq (read (field doc pool)) sp (read key) bsp))
+      (if eq
+        (then
+          (let (w v) (get pr val))
+          (let (w r) (SomeU32 v))
+          (return r))
+        (else))
+      (let (w nxt) (get pr next))
+      (assign cur nxt))
+    (return NoneU32)))
+
+; ---- RFC 8259 Parser -------------------------------------------------------
+
+(fn jp_fail (params (inout p JsonParser) (w code ErrCode) (w at U32)) (ret Unit)
+  (body
+    (let (w already) (get p has_err))
+    (if already (then (return)) (else))
+    (set! p has_err true)
+    (set! p err code)
+    (set! p err_pos at)))
+
+(fn jp_skip_ws (params (read src (DynBuf U8)) (inout p JsonParser)) (ret Unit)
+  (body
+    (let (w len) (get p len))
+    (let (w pos0) (get p pos))
+    (var pos U32 pos0)
+    (while true
+      (let (w done) (ge32 pos len))
+      (if done (then (break)) (else))
+      (let (w ch) (dbuf_get src pos))
+      (let (w is_ws) (byte_is_space ch))
+      (let (w nws) (notb is_ws))
+      (if nws (then (break)) (else))
+      (let (w p2) (add32 pos 1))
+      (assign pos p2))
+    (set! p pos pos)))
+
+(fn jp_parse_hex4 (params (read src (DynBuf U8)) (inout p JsonParser)) (ret U32)
+  (body
+    (let (w pos0) (get p pos))
+    (let (w len) (get p len))
+    (let (w rem) (sub32 len pos0))
+    (let (w bad) (lt32 rem 4))
+    (if bad
+      (then (jp_fail (inout p) ErrSyntax pos0) (return 0))
+      (else))
+    (var acc U32 0)
+    (var k U32 0)
+    (while true
+      (let (w done) (ge32 k 4))
+      (if done (then (break)) (else))
+      (let (w idx) (add32 pos0 k))
+      (let (w ch) (dbuf_get src idx))
+      (let (w hv) (byte_hex_val ch))
+      (var dv U32 0)
+      (var ok Bool false)
+      (match hv
+        ((SomeU8 v8)
+          (assign ok true)
+          (let (w v32) (u8_to_u32 v8))
+          (assign dv v32))
+        (NoneU8))
+      (let (w nok) (notb ok))
+      (if nok
+        (then (jp_fail (inout p) ErrSyntax idx) (return 0))
+        (else))
+      (let (w s1) (shl32 acc 4))
+      (let (w s2) (or32 s1 dv))
+      (assign acc s2)
+      (let (w k2) (add32 k 1))
+      (assign k k2))
+    (let (w p4) (add32 pos0 4))
+    (set! p pos p4)
+    (return acc)))
+
+(fn jp_push_utf8 (params (inout pool (DynBuf U8)) (w cp U32)) (ret Unit)
+  (body
+    (let (w le7f) (le32 cp 127))
+    (if le7f
+      (then
+        (let (w b0) (u32_to_u8 cp))
+        (dbuf_push pool b0)
+        (return))
+      (else))
+    (let (w le7ff) (le32 cp 2047))
+    (if le7ff
+      (then
+        (let (w t0) (shr32 cp 6))
+        (let (w t1) (or32 192 t0))
+        (let (w b0) (u32_to_u8 t1))
+        (let (w t2) (and32 cp 63))
+        (let (w t3) (or32 128 t2))
+        (let (w b1) (u32_to_u8 t3))
+        (dbuf_push pool b0)
+        (dbuf_push pool b1)
+        (return))
+      (else))
+    (let (w leffff) (le32 cp 65535))
+    (if leffff
+      (then
+        (let (w t0) (shr32 cp 12))
+        (let (w t1) (or32 224 t0))
+        (let (w b0) (u32_to_u8 t1))
+        (let (w t2) (shr32 cp 6))
+        (let (w t3) (and32 t2 63))
+        (let (w t4) (or32 128 t3))
+        (let (w b1) (u32_to_u8 t4))
+        (let (w t5) (and32 cp 63))
+        (let (w t6) (or32 128 t5))
+        (let (w b2) (u32_to_u8 t6))
+        (dbuf_push pool b0)
+        (dbuf_push pool b1)
+        (dbuf_push pool b2)
+        (return))
+      (else))
+    (let (w t0) (shr32 cp 18))
+    (let (w t1) (and32 t0 7))
+    (let (w t2) (or32 240 t1))
+    (let (w b0) (u32_to_u8 t2))
+    (let (w t3) (shr32 cp 12))
+    (let (w t4) (and32 t3 63))
+    (let (w t5) (or32 128 t4))
+    (let (w b1) (u32_to_u8 t5))
+    (let (w t6) (shr32 cp 6))
+    (let (w t7) (and32 t6 63))
+    (let (w t8) (or32 128 t7))
+    (let (w b2) (u32_to_u8 t8))
+    (let (w t9) (and32 cp 63))
+    (let (w t10) (or32 128 t9))
+    (let (w b3) (u32_to_u8 t10))
+    (dbuf_push pool b0)
+    (dbuf_push pool b1)
+    (dbuf_push pool b2)
+    (dbuf_push pool b3)))
+
+(fn jp_parse_raw_string (params (read src (DynBuf U8)) (inout p JsonParser) (inout doc JsonDoc)) (ret StrSpan)
+  (body
+    (let (w start_pos) (get p pos))
+    (let (w len) (get p len))
+    (let (w oob0) (ge32 start_pos len))
+    (if oob0
+      (then (jp_fail (inout p) ErrSyntax start_pos) (let (w z) (StrSpan 0 0)) (return z))
+      (else))
+    (let (w q0) (dbuf_get src start_pos))
+    (let (w not_q) (ne8 q0 '"'))
+    (if not_q
+      (then (jp_fail (inout p) ErrSyntax start_pos) (let (w z) (StrSpan 0 0)) (return z))
+      (else))
+    (let (w pos1) (add32 start_pos 1))
+    (set! p pos pos1)
+    (let (w out_off) (dbuf_len (field doc pool)))
+    (while true
+      (let (w pos) (get p pos))
+      (let (w eof) (ge32 pos len))
+      (if eof
+        (then (jp_fail (inout p) ErrSyntax start_pos) (let (w z) (StrSpan 0 0)) (return z))
+        (else))
+      (let (w ch) (dbuf_get src pos))
+      (let (w is_end) (eq8 ch '"'))
+      (if is_end
+        (then
+          (let (w pn) (add32 pos 1))
+          (set! p pos pn)
+          (let (w out_end) (dbuf_len (field doc pool)))
+          (let (w out_len) (sub32 out_end out_off))
+          (let (w sp) (StrSpan out_off out_len))
+          (return sp))
+        (else))
+      (let (w ch32) (u8_to_u32 ch))
+      (let (w is_ctrl) (lt32 ch32 32))
+      (if is_ctrl
+        (then (jp_fail (inout p) ErrSyntax pos) (let (w z) (StrSpan 0 0)) (return z))
+        (else))
+      (let (w is_bs) (eq8 ch '\\'))
+      (if is_bs
+        (then
+          (let (w epos) (add32 pos 1))
+          (let (w eof2) (ge32 epos len))
+          (if eof2
+            (then (jp_fail (inout p) ErrSyntax pos) (let (w z) (StrSpan 0 0)) (return z))
+            (else))
+          (let (w ech) (dbuf_get src epos))
+          (let (w apos) (add32 epos 1))
+          (set! p pos apos)
+          (let (w e1) (eq8 ech '"'))
+          (let (w e2) (eq8 ech '\\'))
+          (let (w e3) (eq8 ech '/'))
+          (let (w e4) (eq8 ech 'b'))
+          (let (w e5) (eq8 ech 'f'))
+          (let (w e6) (eq8 ech 'n'))
+          (let (w e7) (eq8 ech 'r'))
+          (let (w e8) (eq8 ech 't'))
+          (let (w e9) (eq8 ech 'u'))
+          (if e1 (then (dbuf_push (field doc pool) '"'))
+          (else (if e2 (then (dbuf_push (field doc pool) '\\'))
+          (else (if e3 (then (dbuf_push (field doc pool) '/'))
+          (else (if e4 (then (let (w b8) (u32_to_u8 8)) (dbuf_push (field doc pool) b8))
+          (else (if e5 (then (let (w b12) (u32_to_u8 12)) (dbuf_push (field doc pool) b12))
+          (else (if e6 (then (dbuf_push (field doc pool) '\n'))
+          (else (if e7 (then (dbuf_push (field doc pool) '\r'))
+          (else (if e8 (then (dbuf_push (field doc pool) '\t'))
+          (else (if e9
+            (then
+              (let (w u1) (jp_parse_hex4 (read src) (inout p)))
+              (let (w he) (get p has_err))
+              (if he (then (let (w z) (StrSpan 0 0)) (return z)) (else))
+              (let (w hi_lo) (ge32 u1 55296))
+              (let (w hi_hi) (le32 u1 56319))
+              (let (w is_hi) (andb hi_lo hi_hi))
+              (if is_hi
+                (then
+                  (let (w p2) (get p pos))
+                  (let (w rem2) (sub32 len p2))
+                  (let (w need2) (lt32 rem2 2))
+                  (if need2
+                    (then (jp_fail (inout p) ErrSyntax p2) (let (w z) (StrSpan 0 0)) (return z))
+                    (else))
+                  (let (w s0) (dbuf_get src p2))
+                  (let (w p2_1) (add32 p2 1))
+                  (let (w s1) (dbuf_get src p2_1))
+                  (let (w is_bs2) (eq8 s0 '\\'))
+                  (let (w is_u2) (eq8 s1 'u'))
+                  (let (w is_bsu) (andb is_bs2 is_u2))
+                  (let (w nbsu) (notb is_bsu))
+                  (if nbsu
+                    (then (jp_fail (inout p) ErrSyntax p2) (let (w z) (StrSpan 0 0)) (return z))
+                    (else))
+                  (let (w p2_2) (add32 p2 2))
+                  (set! p pos p2_2)
+                  (let (w u2) (jp_parse_hex4 (read src) (inout p)))
+                  (let (w he2) (get p has_err))
+                  (if he2 (then (let (w z) (StrSpan 0 0)) (return z)) (else))
+                  (let (w lo_lo) (ge32 u2 56320))
+                  (let (w lo_hi) (le32 u2 57343))
+                  (let (w is_lo) (andb lo_lo lo_hi))
+                  (let (w nlo) (notb is_lo))
+                  (if nlo
+                    (then (jp_fail (inout p) ErrSyntax p2) (let (w z) (StrSpan 0 0)) (return z))
+                    (else))
+                  (let (w hi_off) (sub32 u1 55296))
+                  (let (w lo_off) (sub32 u2 56320))
+                  (let (w hi_sh) (shl32 hi_off 10))
+                  (let (w comb) (or32 hi_sh lo_off))
+                  (let (w cp) (add32 65536 comb))
+                  (jp_push_utf8 (inout (field doc pool)) cp))
+                (else
+                  (let (w lo_lo) (ge32 u1 56320))
+                  (let (w lo_hi) (le32 u1 57343))
+                  (let (w is_lone_lo) (andb lo_lo lo_hi))
+                  (if is_lone_lo
+                    (then (jp_fail (inout p) ErrSyntax epos) (let (w z) (StrSpan 0 0)) (return z))
+                    (else))
+                  (jp_push_utf8 (inout (field doc pool)) u1))))
+            (else
+              (jp_fail (inout p) ErrSyntax epos)
+              (let (w z) (StrSpan 0 0))
+              (return z))))))))))))))))))))
+        (else
+          (dbuf_push (field doc pool) ch)
+          (let (w p2) (add32 pos 1))
+          (set! p pos p2))))
+    (let (w z) (StrSpan 0 0))
+    (return z)))
+
+(fn jp_parse_lit (params (read src (DynBuf U8)) (inout p JsonParser) (w expected Str)) (ret Bool)
+  (body
+    (let (w pos0) (get p pos))
+    (let (w len) (get p len))
+    (let (w elen) (str_len expected))
+    (let (w rem) (sub32 len pos0))
+    (let (w bad) (lt32 rem elen))
+    (if bad (then (jp_fail (inout p) ErrSyntax pos0) (return false)) (else))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i elen))
+      (if done (then (break)) (else))
+      (let (w idx) (add32 pos0 i))
+      (let (w ca) (dbuf_get src idx))
+      (let (w cb) (str_get expected i))
+      (let (w diff) (ne8 ca cb))
+      (if diff (then (jp_fail (inout p) ErrSyntax idx) (return false)) (else))
+      (let (w i2) (add32 i 1))
+      (assign i i2))
+    (let (w pend) (add32 pos0 elen))
+    (set! p pos pend)
+    (return true)))
+
+(fn jp_parse_number (params (read src (DynBuf U8)) (inout p JsonParser) (inout doc JsonDoc)) (ret U32)
+  (body
+    (let (w start) (get p pos))
+    (let (w len) (get p len))
+    (var pos U32 start)
+    (let (w oob0) (ge32 pos len))
+    (if oob0 (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+    (let (w c0) (dbuf_get src pos))
+    (let (w is_neg) (eq8 c0 '-'))
+    (if is_neg
+      (then
+        (let (w p2) (add32 pos 1))
+        (assign pos p2))
+      (else))
+    (let (w oob1) (ge32 pos len))
+    (if oob1 (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+    (let (w ci) (dbuf_get src pos))
+    (let (w is_z) (eq8 ci '0'))
+    (if is_z
+      (then
+        (let (w p2) (add32 pos 1))
+        (assign pos p2)
+        (let (w has_next) (lt32 pos len))
+        (if has_next
+          (then
+            (let (w cn) (dbuf_get src pos))
+            (let (w dig_after_0) (byte_is_digit cn))
+            (if dig_after_0
+              (then (jp_fail (inout p) ErrSyntax pos) (return 0))
+              (else)))
+          (else)))
+      (else
+        (let (w lo1) (ge8 ci '1'))
+        (let (w hi9) (le8 ci '9'))
+        (let (w is_nz) (andb lo1 hi9))
+        (let (w nnz) (notb is_nz))
+        (if nnz (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+        (while true
+          (let (w eof) (ge32 pos len))
+          (if eof (then (break)) (else))
+          (let (w ch) (dbuf_get src pos))
+          (let (w is_d) (byte_is_digit ch))
+          (let (w nd) (notb is_d))
+          (if nd (then (break)) (else))
+          (let (w p2) (add32 pos 1))
+          (assign pos p2))))
+    (let (w has_frac_check) (lt32 pos len))
+    (if has_frac_check
+      (then
+        (let (w chf) (dbuf_get src pos))
+        (let (w is_dot) (eq8 chf '.'))
+        (if is_dot
+          (then
+            (let (w p2) (add32 pos 1))
+            (assign pos p2)
+            (let (w eof_f) (ge32 pos len))
+            (if eof_f (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+            (let (w f0) (dbuf_get src pos))
+            (let (w fd0) (byte_is_digit f0))
+            (let (w nfd0) (notb fd0))
+            (if nfd0 (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+            (while true
+              (let (w eof2) (ge32 pos len))
+              (if eof2 (then (break)) (else))
+              (let (w ch) (dbuf_get src pos))
+              (let (w is_d) (byte_is_digit ch))
+              (let (w nd) (notb is_d))
+              (if nd (then (break)) (else))
+              (let (w p3) (add32 pos 1))
+              (assign pos p3)))
+          (else)))
+      (else))
+    (let (w has_exp_check) (lt32 pos len))
+    (if has_exp_check
+      (then
+        (let (w che) (dbuf_get src pos))
+        (let (w is_el) (eq8 che 'e'))
+        (let (w is_eu) (eq8 che 'E'))
+        (let (w is_e) (orb is_el is_eu))
+        (if is_e
+          (then
+            (let (w p2) (add32 pos 1))
+            (assign pos p2)
+            (let (w has_sgn) (lt32 pos len))
+            (if has_sgn
+              (then
+                (let (w chs) (dbuf_get src pos))
+                (let (w sp) (eq8 chs '+'))
+                (let (w sm) (eq8 chs '-'))
+                (let (w iss) (orb sp sm))
+                (if iss
+                  (then
+                    (let (w p3) (add32 pos 1))
+                    (assign pos p3))
+                  (else)))
+              (else))
+            (let (w eof_e) (ge32 pos len))
+            (if eof_e (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+            (let (w e0) (dbuf_get src pos))
+            (let (w ed0) (byte_is_digit e0))
+            (let (w ned0) (notb ed0))
+            (if ned0 (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+            (while true
+              (let (w eof2) (ge32 pos len))
+              (if eof2 (then (break)) (else))
+              (let (w ch) (dbuf_get src pos))
+              (let (w is_d) (byte_is_digit ch))
+              (let (w nd) (notb is_d))
+              (if nd (then (break)) (else))
+              (let (w p4) (add32 pos 1))
+              (assign pos p4)))
+          (else)))
+      (else))
+    (set! p pos pos)
+    (let (w nlen) (sub32 pos start))
+    (let (w nsp) (StrSpan start nlen))
+    (let (w off) (dbuf_len (field doc pool)))
+    (buf_push_span (inout (field doc pool)) (read src) nsp)
+    (let (w nd) (JsonNode JkNum off nlen 0))
+    (let (w id) (json_push_node (inout doc) nd))
+    (return id)))
+
+(fn jp_parse_array (params (read src (DynBuf U8)) (inout p JsonParser) (inout doc JsonDoc)) (ret U32)
+  (body
+    (let (w d0) (get p depth))
+    (let (w maxd) (json_max_depth))
+    (let (w pos0) (get p pos))
+    (let (w too_deep) (ge32 d0 maxd))
+    (if too_deep (then (jp_fail (inout p) ErrOverflow pos0) (return 0)) (else))
+    (let (w d1) (add32 d0 1))
+    (set! p depth d1)
+    (let (w p1) (add32 pos0 1))
+    (set! p pos p1)
+    (let (w arr_id) (json_new_arr (inout doc)))
+    (jp_skip_ws (read src) (inout p))
+    (let (w pos) (get p pos))
+    (let (w len) (get p len))
+    (let (w eof) (ge32 pos len))
+    (if eof (then (jp_fail (inout p) ErrSyntax pos) (set! p depth d0) (return 0)) (else))
+    (let (w ch) (dbuf_get src pos))
+    (let (w is_close) (eq8 ch ']'))
+    (if is_close
+      (then
+        (let (w p2) (add32 pos 1))
+        (set! p pos p2)
+        (set! p depth d0)
+        (return arr_id))
+      (else))
+    (while true
+      (let (w vid) (jp_parse_value (read src) (inout p) (inout doc)))
+      (let (w he) (get p has_err))
+      (if he (then (set! p depth d0) (return 0)) (else))
+      (let (w _ok) (json_arr_push (inout doc) arr_id vid))
+      (jp_skip_ws (read src) (inout p))
+      (let (w cpos) (get p pos))
+      (let (w eof2) (ge32 cpos len))
+      (if eof2 (then (jp_fail (inout p) ErrSyntax cpos) (set! p depth d0) (return 0)) (else))
+      (let (w cch) (dbuf_get src cpos))
+      (let (w end_arr) (eq8 cch ']'))
+      (if end_arr
+        (then
+          (let (w p2) (add32 cpos 1))
+          (set! p pos p2)
+          (set! p depth d0)
+          (return arr_id))
+        (else))
+      (let (w is_com) (eq8 cch ','))
+      (if is_com
+        (then
+          (let (w p2) (add32 cpos 1))
+          (set! p pos p2)
+          (jp_skip_ws (read src) (inout p)))
+        (else
+          (jp_fail (inout p) ErrSyntax cpos)
+          (set! p depth d0)
+          (return 0))))
+    (set! p depth d0)
+    (return arr_id)))
+
+(fn jp_parse_object (params (read src (DynBuf U8)) (inout p JsonParser) (inout doc JsonDoc)) (ret U32)
+  (body
+    (let (w d0) (get p depth))
+    (let (w maxd) (json_max_depth))
+    (let (w pos0) (get p pos))
+    (let (w too_deep) (ge32 d0 maxd))
+    (if too_deep (then (jp_fail (inout p) ErrOverflow pos0) (return 0)) (else))
+    (let (w d1) (add32 d0 1))
+    (set! p depth d1)
+    (let (w p1) (add32 pos0 1))
+    (set! p pos p1)
+    (let (w obj_id) (json_new_obj (inout doc)))
+    (jp_skip_ws (read src) (inout p))
+    (let (w pos) (get p pos))
+    (let (w len) (get p len))
+    (let (w eof) (ge32 pos len))
+    (if eof (then (jp_fail (inout p) ErrSyntax pos) (set! p depth d0) (return 0)) (else))
+    (let (w ch) (dbuf_get src pos))
+    (let (w is_close) (eq8 ch '}'))
+    (if is_close
+      (then
+        (let (w p2) (add32 pos 1))
+        (set! p pos p2)
+        (set! p depth d0)
+        (return obj_id))
+      (else))
+    (while true
+      (jp_skip_ws (read src) (inout p))
+      (let (w kpos) (get p pos))
+      (let (w keof) (ge32 kpos len))
+      (if keof (then (jp_fail (inout p) ErrSyntax kpos) (set! p depth d0) (return 0)) (else))
+      (let (w kch) (dbuf_get src kpos))
+      (let (w is_q) (eq8 kch '"'))
+      (let (w nq) (notb is_q))
+      (if nq (then (jp_fail (inout p) ErrSyntax kpos) (set! p depth d0) (return 0)) (else))
+      (let (w ksp) (jp_parse_raw_string (read src) (inout p) (inout doc)))
+      (let (w he1) (get p has_err))
+      (if he1 (then (set! p depth d0) (return 0)) (else))
+      (jp_skip_ws (read src) (inout p))
+      (let (w cpos) (get p pos))
+      (let (w ceof) (ge32 cpos len))
+      (if ceof (then (jp_fail (inout p) ErrSyntax cpos) (set! p depth d0) (return 0)) (else))
+      (let (w col_ch) (dbuf_get src cpos))
+      (let (w not_col) (ne8 col_ch ':'))
+      (if not_col (then (jp_fail (inout p) ErrSyntax cpos) (set! p depth d0) (return 0)) (else))
+      (let (w p2) (add32 cpos 1))
+      (set! p pos p2)
+      (let (w vid) (jp_parse_value (read src) (inout p) (inout doc)))
+      (let (w he2) (get p has_err))
+      (if he2 (then (set! p depth d0) (return 0)) (else))
+      (let (w _ok) (json_obj_set_pool_span (inout doc) obj_id ksp vid))
+      (jp_skip_ws (read src) (inout p))
+      (let (w npos) (get p pos))
+      (let (w neof) (ge32 npos len))
+      (if neof (then (jp_fail (inout p) ErrSyntax npos) (set! p depth d0) (return 0)) (else))
+      (let (w nch) (dbuf_get src npos))
+      (let (w end_obj) (eq8 nch '}'))
+      (if end_obj
+        (then
+          (let (w p3) (add32 npos 1))
+          (set! p pos p3)
+          (set! p depth d0)
+          (return obj_id))
+        (else))
+      (let (w is_com) (eq8 nch ','))
+      (if is_com
+        (then
+          (let (w p3) (add32 npos 1))
+          (set! p pos p3))
+        (else
+          (jp_fail (inout p) ErrSyntax npos)
+          (set! p depth d0)
+          (return 0))))
+    (set! p depth d0)
+    (return obj_id)))
+
+(fn jp_parse_value (params (read src (DynBuf U8)) (inout p JsonParser) (inout doc JsonDoc)) (ret U32)
+  (body
+    (jp_skip_ws (read src) (inout p))
+    (let (w pos) (get p pos))
+    (let (w len) (get p len))
+    (let (w eof) (ge32 pos len))
+    (if eof (then (jp_fail (inout p) ErrSyntax pos) (return 0)) (else))
+    (let (w ch) (dbuf_get src pos))
+    (let (w is_n) (eq8 ch 'n'))
+    (if is_n
+      (then
+        (let (w ok) (jp_parse_lit (read src) (inout p) "null"))
+        (if ok (then (let (w id) (json_new_null (inout doc))) (return id)) (else (return 0))))
+      (else))
+    (let (w is_t) (eq8 ch 't'))
+    (if is_t
+      (then
+        (let (w ok) (jp_parse_lit (read src) (inout p) "true"))
+        (if ok (then (let (w id) (json_new_bool (inout doc) true)) (return id)) (else (return 0))))
+      (else))
+    (let (w is_f) (eq8 ch 'f'))
+    (if is_f
+      (then
+        (let (w ok) (jp_parse_lit (read src) (inout p) "false"))
+        (if ok (then (let (w id) (json_new_bool (inout doc) false)) (return id)) (else (return 0))))
+      (else))
+    (let (w is_q) (eq8 ch '"'))
+    (if is_q
+      (then
+        (let (w sp) (jp_parse_raw_string (read src) (inout p) (inout doc)))
+        (let (w he) (get p has_err))
+        (if he (then (return 0)) (else))
+        (let (w off) (get sp off))
+        (let (w slen) (get sp len))
+        (let (w nd) (JsonNode JkStr off slen 0))
+        (let (w id) (json_push_node (inout doc) nd))
+        (return id))
+      (else))
+    (let (w is_lb) (eq8 ch '['))
+    (if is_lb (then (let (w id) (jp_parse_array (read src) (inout p) (inout doc))) (return id)) (else))
+    (let (w is_lc) (eq8 ch '{'))
+    (if is_lc (then (let (w id) (jp_parse_object (read src) (inout p) (inout doc))) (return id)) (else))
+    (let (w is_m) (eq8 ch '-'))
+    (let (w is_d) (byte_is_digit ch))
+    (let (w is_num) (orb is_m is_d))
+    (if is_num (then (let (w id) (jp_parse_number (read src) (inout p) (inout doc))) (return id)) (else))
+    (jp_fail (inout p) ErrSyntax pos)
+    (return 0)))
+
+(fn json_parse_buf (params (read src (DynBuf U8))) (ret ResJson)
+  (body
+    (let (w slen) (dbuf_len src))
+    (let (w p0) (JsonParser 0 slen 0 false ErrNone 0))
+    (var p JsonParser p0)
+    (let (1 doc) (json_doc_new))
+    (let (w root_id) (jp_parse_value (read src) (inout p) (inout doc)))
+    (let (w he0) (get p has_err))
+    (let (w nhe0) (notb he0))
+    (if nhe0
+      (then
+        (jp_skip_ws (read src) (inout p))
+        (let (w pos) (get p pos))
+        (let (w extra) (lt32 pos slen))
+        (if extra (then (jp_fail (inout p) ErrSyntax pos)) (else)))
+      (else))
+    (let (w he) (get p has_err))
+    (if he
+      (then
+        (json_doc_free doc)
+        (let (w ec) (get p err))
+        (let (w ep) (get p err_pos))
+        (let (1 err_res) (ErrJson ec ep))
+        (return err_res))
+      (else
+        (json_doc_set_root (inout doc) root_id)
+        (let (1 ok_res) (OkJson doc))
+        (return ok_res)))))
+
+(fn json_parse_str (params (w s Str)) (ret ResJson)
+  (body
+    (let (1 b) (buf_from_str s))
+    (let (1 res) (json_parse_buf (read b)))
+    (dbuf_free b)
+    (return res)))
+
+; ---- Serializer ------------------------------------------------------------
+
+(fn json_write_escaped_span (params (read pool (DynBuf U8)) (w sp StrSpan) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_push out '"')
+    (let (w ok) (span_valid (read pool) sp))
+    (if ok
+      (then
+        (let (w off) (get sp off))
+        (let (w len) (get sp len))
+        (var i U32 0)
+        (while true
+          (let (w done) (ge32 i len))
+          (if done (then (break)) (else))
+          (let (w pos) (add32 off i))
+          (let (w ch) (dbuf_get pool pos))
+          (let (w ch32) (u8_to_u32 ch))
+          (let (w is_q) (eq8 ch '"'))
+          (let (w is_bs) (eq8 ch '\\'))
+          (let (w is_b) (eq32 ch32 8))
+          (let (w is_f) (eq32 ch32 12))
+          (let (w is_n) (eq8 ch '\n'))
+          (let (w is_r) (eq8 ch '\r'))
+          (let (w is_t) (eq8 ch '\t'))
+          (let (w is_ctrl) (lt32 ch32 32))
+          (if is_q (then (buf_push_str (inout out) "\\\""))
+          (else (if is_bs (then (buf_push_str (inout out) "\\\\"))
+          (else (if is_b (then (buf_push_str (inout out) "\\b"))
+          (else (if is_f (then (buf_push_str (inout out) "\\f"))
+          (else (if is_n (then (buf_push_str (inout out) "\\n"))
+          (else (if is_r (then (buf_push_str (inout out) "\\r"))
+          (else (if is_t (then (buf_push_str (inout out) "\\t"))
+          (else (if is_ctrl
+            (then
+              (buf_push_str (inout out) "\\u00")
+              (buf_push_hex_u8 (inout out) ch))
+            (else (dbuf_push out ch)))))))))))))))))
+          (let (w i2) (add32 i 1))
+          (assign i i2)))
+      (else))
+    (dbuf_push out '"')))
+
+(fn json_write_compact (params (read doc JsonDoc) (w id U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (buf_push_str (inout out) "null") (return)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (let (w none) (json_none_id))
+    (match k
+      (JkNull (buf_push_str (inout out) "null"))
+      (JkBool
+        (let (w bv) (ne32 a 0))
+        (buf_push_bool (inout out) bv))
+      (JkNum
+        (let (w sp) (StrSpan a b))
+        (buf_push_span (inout out) (read (field doc pool)) sp))
+      (JkStr
+        (let (w sp) (StrSpan a b))
+        (json_write_escaped_span (read (field doc pool)) sp (inout out)))
+      (JkArr
+        (dbuf_push out '[')
+        (var cur U32 a)
+        (var first Bool true)
+        (while true
+          (let (w at_end) (eq32 cur none))
+          (if at_end (then (break)) (else))
+          (if first (then (assign first false)) (else (dbuf_push out ',')))
+          (let (w el) (dbuf_get (field doc elems) cur))
+          (let (w vid) (get el val))
+          (json_write_compact (read doc) vid (inout out))
+          (let (w nxt) (get el next))
+          (assign cur nxt))
+        (dbuf_push out ']'))
+      (JkObj
+        (dbuf_push out '{')
+        (var cur U32 a)
+        (var first Bool true)
+        (while true
+          (let (w at_end) (eq32 cur none))
+          (if at_end (then (break)) (else))
+          (if first (then (assign first false)) (else (dbuf_push out ',')))
+          (let (w pr) (dbuf_get (field doc pairs) cur))
+          (let (w koff) (get pr key_off))
+          (let (w klen) (get pr key_len))
+          (let (w ksp) (StrSpan koff klen))
+          (json_write_escaped_span (read (field doc pool)) ksp (inout out))
+          (dbuf_push out ':')
+          (let (w vid) (get pr val))
+          (json_write_compact (read doc) vid (inout out))
+          (let (w nxt) (get pr next))
+          (assign cur nxt))
+        (dbuf_push out '}')))))
+
+(fn json_write_pretty (params (read doc JsonDoc) (w id U32) (w indent U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len (field doc nodes)))
+    (let (w oob) (ge32 id n))
+    (if oob (then (buf_push_str (inout out) "null") (return)) (else))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (let (w k) (get nd kind))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (let (w c) (get nd c))
+    (let (w none) (json_none_id))
+    (match k
+      (JkNull (buf_push_str (inout out) "null"))
+      (JkBool
+        (let (w bv) (ne32 a 0))
+        (buf_push_bool (inout out) bv))
+      (JkNum
+        (let (w sp) (StrSpan a b))
+        (buf_push_span (inout out) (read (field doc pool)) sp))
+      (JkStr
+        (let (w sp) (StrSpan a b))
+        (json_write_escaped_span (read (field doc pool)) sp (inout out)))
+      (JkArr
+        (let (w empty) (eq32 c 0))
+        (if empty
+          (then (buf_push_str (inout out) "[]"))
+          (else
+            (buf_push_str (inout out) "[\n")
+            (let (w child_ind) (add32 indent 2))
+            (var cur U32 a)
+            (var first Bool true)
+            (while true
+              (let (w at_end) (eq32 cur none))
+              (if at_end (then (break)) (else))
+              (if first (then (assign first false)) (else (buf_push_str (inout out) ",\n")))
+              (buf_push_repeat (inout out) ' ' child_ind)
+              (let (w el) (dbuf_get (field doc elems) cur))
+              (let (w vid) (get el val))
+              (json_write_pretty (read doc) vid child_ind (inout out))
+              (let (w nxt) (get el next))
+              (assign cur nxt))
+            (dbuf_push out '\n')
+            (buf_push_repeat (inout out) ' ' indent)
+            (dbuf_push out ']'))))
+      (JkObj
+        (let (w empty) (eq32 c 0))
+        (if empty
+          (then (buf_push_str (inout out) "{}"))
+          (else
+            (buf_push_str (inout out) "{\n")
+            (let (w child_ind) (add32 indent 2))
+            (var cur U32 a)
+            (var first Bool true)
+            (while true
+              (let (w at_end) (eq32 cur none))
+              (if at_end (then (break)) (else))
+              (if first (then (assign first false)) (else (buf_push_str (inout out) ",\n")))
+              (buf_push_repeat (inout out) ' ' child_ind)
+              (let (w pr) (dbuf_get (field doc pairs) cur))
+              (let (w koff) (get pr key_off))
+              (let (w klen) (get pr key_len))
+              (let (w ksp) (StrSpan koff klen))
+              (json_write_escaped_span (read (field doc pool)) ksp (inout out))
+              (buf_push_str (inout out) ": ")
+              (let (w vid) (get pr val))
+              (json_write_pretty (read doc) vid child_ind (inout out))
+              (let (w nxt) (get pr next))
+              (assign cur nxt))
+            (dbuf_push out '\n')
+            (buf_push_repeat (inout out) ' ' indent)
+            (dbuf_push out '}')))))))
+
+(fn json_to_buf (params (read doc JsonDoc) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w r) (get doc root))
+    (json_write_compact (read doc) r (inout out))))
+
+(fn json_to_pretty_buf (params (read doc JsonDoc) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w r) (get doc root))
+    (json_write_pretty (read doc) r 0 (inout out))))

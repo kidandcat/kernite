@@ -1,0 +1,352 @@
+; std/result.qtt - Standard error codes, ordering, signed magnitude integers, Option and Result types.
+; Zero heap allocation, zero stdio, pure value semantics.
+
+(enum ErrCode
+  (ErrNone)
+  (ErrInvalid)
+  (ErrOverflow)
+  (ErrOutOfBounds)
+  (ErrNotFound)
+  (ErrIo)
+  (ErrSyntax)
+  (ErrType)
+  (ErrEof)
+  (ErrFull))
+
+(enum Ord
+  (OrdLt)
+  (OrdEq)
+  (OrdGt))
+
+(struct SInt
+  (neg Bool)
+  (mag U32))
+
+(enum OptU32
+  (SomeU32 U32)
+  (NoneU32))
+
+(enum OptU8
+  (SomeU8 U8)
+  (NoneU8))
+
+(enum OptBool
+  (SomeBool Bool)
+  (NoneBool))
+
+(enum OptSInt
+  (SomeSInt SInt)
+  (NoneSInt))
+
+(enum ResU32
+  (OkU32 U32)
+  (ErrU32 ErrCode))
+
+(enum ResU8
+  (OkU8 U8)
+  (ErrU8 ErrCode))
+
+(enum ResBool
+  (OkBool Bool)
+  (ErrBool ErrCode))
+
+(enum ResSInt
+  (OkSInt SInt)
+  (ErrSInt ErrCode))
+
+(enum ResUnit
+  (OkUnit)
+  (ErrUnit ErrCode))
+
+; ---- ErrCode ---------------------------------------------------------------
+
+(fn err_code_id (params (w e ErrCode)) (ret U32)
+  (body
+    (match e
+      (ErrNone (return 0))
+      (ErrInvalid (return 1))
+      (ErrOverflow (return 2))
+      (ErrOutOfBounds (return 3))
+      (ErrNotFound (return 4))
+      (ErrIo (return 5))
+      (ErrSyntax (return 6))
+      (ErrType (return 7))
+      (ErrEof (return 8))
+      (ErrFull (return 9)))))
+
+(fn err_code_eq (params (w a ErrCode) (w b ErrCode)) (ret Bool)
+  (body
+    (let (w ia) (err_code_id a))
+    (let (w ib) (err_code_id b))
+    (let (w r) (eq32 ia ib))
+    (return r)))
+
+(fn err_code_str (params (w e ErrCode)) (ret Str)
+  (body
+    (match e
+      (ErrNone (return "none"))
+      (ErrInvalid (return "invalid"))
+      (ErrOverflow (return "overflow"))
+      (ErrOutOfBounds (return "out_of_bounds"))
+      (ErrNotFound (return "not_found"))
+      (ErrIo (return "io"))
+      (ErrSyntax (return "syntax"))
+      (ErrType (return "type"))
+      (ErrEof (return "eof"))
+      (ErrFull (return "full")))))
+
+; ---- Ord -------------------------------------------------------------------
+
+(fn ord_id (params (w o Ord)) (ret U32)
+  (body
+    (match o
+      (OrdLt (return 0))
+      (OrdEq (return 1))
+      (OrdGt (return 2)))))
+
+(fn ord_eq (params (w a Ord) (w b Ord)) (ret Bool)
+  (body
+    (let (w ia) (ord_id a))
+    (let (w ib) (ord_id b))
+    (let (w r) (eq32 ia ib))
+    (return r)))
+
+(fn ord_is_lt (params (w o Ord)) (ret Bool)
+  (body
+    (match o
+      (OrdLt (return true))
+      (_ (return false)))))
+
+(fn ord_is_eq (params (w o Ord)) (ret Bool)
+  (body
+    (match o
+      (OrdEq (return true))
+      (_ (return false)))))
+
+(fn ord_is_gt (params (w o Ord)) (ret Bool)
+  (body
+    (match o
+      (OrdGt (return true))
+      (_ (return false)))))
+
+; ---- SInt (sign-magnitude 32-bit integer) ----------------------------------
+
+(fn sint_zero (params) (ret SInt)
+  (body
+    (let (w r) (SInt false 0))
+    (return r)))
+
+(fn sint_pos (params (w mag U32)) (ret SInt)
+  (body
+    (let (w r) (SInt false mag))
+    (return r)))
+
+(fn sint_neg (params (w mag U32)) (ret SInt)
+  (body
+    (let (w z) (eq32 mag 0))
+    (if z
+      (then (let (w r) (SInt false 0)) (return r))
+      (else (let (w r) (SInt true mag)) (return r)))))
+
+(fn sint_is_zero (params (w x SInt)) (ret Bool)
+  (body
+    (let (w m) (get x mag))
+    (let (w r) (eq32 m 0))
+    (return r)))
+
+(fn sint_is_neg (params (w x SInt)) (ret Bool)
+  (body
+    (let (w m) (get x mag))
+    (let (w z) (eq32 m 0))
+    (if z (then (return false)) (else))
+    (let (w n) (get x neg))
+    (return n)))
+
+(fn sint_mag (params (w x SInt)) (ret U32)
+  (body
+    (let (w m) (get x mag))
+    (return m)))
+
+(fn sint_eq (params (w a SInt) (w b SInt)) (ret Bool)
+  (body
+    (let (w ma) (get a mag))
+    (let (w mb) (get b mag))
+    (let (w meq) (eq32 ma mb))
+    (let (w mneq) (notb meq))
+    (if mneq (then (return false)) (else))
+    (let (w za) (eq32 ma 0))
+    (if za (then (return true)) (else))
+    (let (w na) (get a neg))
+    (let (w nb) (get b neg))
+    (if na
+      (then (return nb))
+      (else
+        (let (w nb_not) (notb nb))
+        (return nb_not)))))
+
+(fn sint_lt (params (w a SInt) (w b SInt)) (ret Bool)
+  (body
+    (let (w ma) (get a mag))
+    (let (w mb) (get b mag))
+    (let (w za) (eq32 ma 0))
+    (let (w zb) (eq32 mb 0))
+    (let (w na) (sint_is_neg a))
+    (let (w nb) (sint_is_neg b))
+    (let (w nna) (notb na))
+    (let (w nnb) (notb nb))
+    (let (w a_neg_b_nonneg) (andb na nnb))
+    (if a_neg_b_nonneg (then (return true)) (else))
+    (let (w a_nonneg_b_neg) (andb nna nb))
+    (if a_nonneg_b_neg (then (return false)) (else))
+    (let (w both_z) (andb za zb))
+    (if both_z (then (return false)) (else))
+    (if na
+      (then
+        (let (w r) (gt32 ma mb))
+        (return r))
+      (else
+        (let (w r) (lt32 ma mb))
+        (return r)))))
+
+(fn sint_cmp (params (w a SInt) (w b SInt)) (ret Ord)
+  (body
+    (let (w eq) (sint_eq a b))
+    (if eq (then (return OrdEq)) (else))
+    (let (w lt) (sint_lt a b))
+    (if lt (then (return OrdLt)) (else (return OrdGt)))))
+
+; ---- Opt* ------------------------------------------------------------------
+
+(fn opt_u32_is_some (params (w o OptU32)) (ret Bool)
+  (body
+    (match o
+      ((SomeU32 _) (return true))
+      (NoneU32 (return false)))))
+
+(fn opt_u32_unwrap_or (params (w o OptU32) (w def_val U32)) (ret U32)
+  (body
+    (match o
+      ((SomeU32 v) (return v))
+      (NoneU32 (return def_val)))))
+
+(fn opt_u8_is_some (params (w o OptU8)) (ret Bool)
+  (body
+    (match o
+      ((SomeU8 _) (return true))
+      (NoneU8 (return false)))))
+
+(fn opt_u8_unwrap_or (params (w o OptU8) (w def_val U8)) (ret U8)
+  (body
+    (match o
+      ((SomeU8 v) (return v))
+      (NoneU8 (return def_val)))))
+
+(fn opt_bool_is_some (params (w o OptBool)) (ret Bool)
+  (body
+    (match o
+      ((SomeBool _) (return true))
+      (NoneBool (return false)))))
+
+(fn opt_bool_unwrap_or (params (w o OptBool) (w def_val Bool)) (ret Bool)
+  (body
+    (match o
+      ((SomeBool v) (return v))
+      (NoneBool (return def_val)))))
+
+(fn opt_sint_is_some (params (w o OptSInt)) (ret Bool)
+  (body
+    (match o
+      ((SomeSInt _) (return true))
+      (NoneSInt (return false)))))
+
+(fn opt_sint_unwrap_or (params (w o OptSInt) (w def_val SInt)) (ret SInt)
+  (body
+    (match o
+      ((SomeSInt v) (return v))
+      (NoneSInt (return def_val)))))
+
+; ---- Res* ------------------------------------------------------------------
+
+(fn res_u32_is_ok (params (w r ResU32)) (ret Bool)
+  (body
+    (match r
+      ((OkU32 _) (return true))
+      ((ErrU32 _) (return false)))))
+
+(fn res_u32_unwrap_or (params (w r ResU32) (w def_val U32)) (ret U32)
+  (body
+    (match r
+      ((OkU32 v) (return v))
+      ((ErrU32 _) (return def_val)))))
+
+(fn res_u32_err (params (w r ResU32)) (ret ErrCode)
+  (body
+    (match r
+      ((OkU32 _) (return ErrNone))
+      ((ErrU32 e) (return e)))))
+
+(fn res_u8_is_ok (params (w r ResU8)) (ret Bool)
+  (body
+    (match r
+      ((OkU8 _) (return true))
+      ((ErrU8 _) (return false)))))
+
+(fn res_u8_unwrap_or (params (w r ResU8) (w def_val U8)) (ret U8)
+  (body
+    (match r
+      ((OkU8 v) (return v))
+      ((ErrU8 _) (return def_val)))))
+
+(fn res_u8_err (params (w r ResU8)) (ret ErrCode)
+  (body
+    (match r
+      ((OkU8 _) (return ErrNone))
+      ((ErrU8 e) (return e)))))
+
+(fn res_bool_is_ok (params (w r ResBool)) (ret Bool)
+  (body
+    (match r
+      ((OkBool _) (return true))
+      ((ErrBool _) (return false)))))
+
+(fn res_bool_unwrap_or (params (w r ResBool) (w def_val Bool)) (ret Bool)
+  (body
+    (match r
+      ((OkBool v) (return v))
+      ((ErrBool _) (return def_val)))))
+
+(fn res_bool_err (params (w r ResBool)) (ret ErrCode)
+  (body
+    (match r
+      ((OkBool _) (return ErrNone))
+      ((ErrBool e) (return e)))))
+
+(fn res_sint_is_ok (params (w r ResSInt)) (ret Bool)
+  (body
+    (match r
+      ((OkSInt _) (return true))
+      ((ErrSInt _) (return false)))))
+
+(fn res_sint_unwrap_or (params (w r ResSInt) (w def_val SInt)) (ret SInt)
+  (body
+    (match r
+      ((OkSInt v) (return v))
+      ((ErrSInt _) (return def_val)))))
+
+(fn res_sint_err (params (w r ResSInt)) (ret ErrCode)
+  (body
+    (match r
+      ((OkSInt _) (return ErrNone))
+      ((ErrSInt e) (return e)))))
+
+(fn res_unit_is_ok (params (w r ResUnit)) (ret Bool)
+  (body
+    (match r
+      (OkUnit (return true))
+      ((ErrUnit _) (return false)))))
+
+(fn res_unit_err (params (w r ResUnit)) (ret ErrCode)
+  (body
+    (match r
+      (OkUnit (return ErrNone))
+      ((ErrUnit e) (return e)))))
