@@ -7,11 +7,13 @@
 (enum SexpKind
   (SkAtom)
   (SkNum)
+  (SkNeg)
   (SkStr)
   (SkList))
 
 ; `line` carries the source file index in its top 12 bits (see sexp_line_file);
-; (eline, ecol) is the position just past the end of the node.
+; (eline, ecol) is the position just past the end of the node. SkNum and SkNeg
+; (a negative literal) hold the magnitude: low 32 bits in `a`, high in `b`.
 (struct SexpNode
   (kind SexpKind)
   (line U32)
@@ -22,6 +24,9 @@
   (ecol U32))
 
 ; ---- Core QTT Terms & Values ----------------------------------------------
+; TmInt / VlInt: the integer types other than U8 and U32; `a` is the kind
+; code (width + 128 if signed): U16 = 16, U64 = 64, I32 = 160, I64 = 192.
+; TmLit / VlLit: a = low 32 bits, b = high 32 bits, c = 1 if negative.
 ; Multiplicity: 0 = Zero, 1 = One, 2 = Many
 ; PMode: 0 = Zero, 1 = One, 2 = Many, 3 = Inout, 4 = Read
 
@@ -37,6 +42,7 @@
   (TmSucc)
   (TmU32)
   (TmU8)
+  (TmInt)
   (TmBool)
   (TmUnit)
   (TmStr)
@@ -78,6 +84,7 @@
   (VlSucc)
   (VlU32)
   (VlU8)
+  (VlInt)
   (VlBool)
   (VlUnit)
   (VlStr)
@@ -357,7 +364,9 @@
   ; A break inside a match (a C switch) jumps to the loop's label instead.
   (brk_stack (DynBuf U32))
   (sw_depth U32)
-  (label_ctr U32))
+  (label_ctr U32)
+  ; Signed integer helpers needed by the program: bit 1 = I32, bit 2 = I64.
+  (int_used U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -438,7 +447,7 @@
         false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0))
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -458,7 +467,7 @@
         _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _))
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _))
     (dbuf_free brk_stack)
     (dbuf_free src_files)
     (dbuf_free err_exp)

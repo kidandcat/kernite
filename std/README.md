@@ -12,11 +12,11 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
    * `std/crypto.kn` stays pure ISO C99 (it uses `/dev/urandom` via `<stdio.h>` in `crypto_random_bytes`; zero `_POSIX_C_SOURCE` and zero network dependency).
    * `#define _POSIX_C_SOURCE 200112L` is only emitted when the program uses `Socket`, `io_fsync`, `io_truncate` or `time_now_mono_ms`; `<unistd.h>` only for `Socket`, `io_fsync` or `io_truncate`; `<sys/time.h>` only for `Socket`; `<time.h>` only for `time_now_unix_sec` or `time_now_mono_ms`.
 4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`), so all **17 modules** can be imported together (including diamond deduplication from subdirectories).
-5. **UB-free C99**: no shifts `>= 32`, no arithmetic with undefined overflow (explicit `U64` emulation in `std/sha512.kn`; Poly1305 in 13 limbs × 10 bits in pure `U32`; $\mathbb{F}_{2^{255}-19}$ in 32 radix-$2^8$ limbs in `std/curve25519.kn`; decimal/hex parsing and `DateTime` → Unix conversion with `ErrOverflow` detection), constant-time operations (`crypto_ct_eq`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `ed_point_cmov`), strict validation of Ed25519 scalars/points ($S < \ell$, $y < p$), jump limits on DNS pointers (max. 64) and CRC32 checks on pages/WAL.
+5. **UB-free C99**: no shifts `>= 32`, no arithmetic with undefined overflow (native `U64` with wrapping `add64`/`shr64` in `std/sha512.kn`; Poly1305 in 13 limbs × 10 bits in pure `U32`; $\mathbb{F}_{2^{255}-19}$ in 32 radix-$2^8$ limbs in `std/curve25519.kn`; decimal/hex parsing and `DateTime` → Unix conversion with `ErrOverflow` detection), constant-time operations (`crypto_ct_eq`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `ed_point_cmov`), strict validation of Ed25519 scalars/points ($S < \ell$, $y < p$), jump limits on DNS pointers (max. 64) and CRC32 checks on pages/WAL.
 
 ---
 
-## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,855 lines)
+## Modules available in v1 + v2 + v3 + v4 (17 modules, 17,578 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -27,7 +27,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 | [`io.kn`](io.kn) | 197 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
 | [`fs.kn`](fs.kn) | 311 | `result.kn`, `str.kn` | Linear `ResFile`, read/write/append/copy/remove and paths |
 | [`crypto.kn`](crypto.kn) | 1,670 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 + AEAD (RFC 8439) |
-| [`sha512.kn`](sha512.kn) | 738 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | `U64` arithmetic emulated on `U32`, FIPS 180-4 SHA-512 and SHA-384, HMAC-SHA-512 and HMAC-SHA-384 (RFC 4231) |
+| [`sha512.kn`](sha512.kn) | 461 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 180-4 SHA-512 and SHA-384, HMAC-SHA-512 and HMAC-SHA-384 (RFC 4231) on native `U64` |
 | [`aes.kn`](aes.kn) | 782 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 197 AES-128 and AES-256 (block + key expansion) and NIST SP 800-38D GHASH + AES-128/256-GCM |
 | [`curve25519.kn`](curve25519.kn) | 1,217 | `result.kn`, `str.kn`, `sha512.kn` *(zero-stdio/POSIX)* | $\mathbb{F}_{2^{255}-19}$ arithmetic in 32 limbs, RFC 7748 X25519 and RFC 8032 Ed25519 (`EdPoint linear`) |
 | [`net.kn`](net.kn) | 248 | `result.kn`, `str.kn` (+ POSIX `Socket`) | Linear `ResSocket`, IPv4/loopback, TCP (`tcp_*`), UDP (`udp_*`) and `net_set_timeout_ms` |
@@ -116,7 +116,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ### `std/sha512.kn` (zero-stdio, zero-POSIX)
 
-* **Emulated `U64` (`U64 { hi, lo }`)**: `u64_new`, `u64_zero`, `u64_eq`, `u64_not`, `u64_and`, `u64_or`, `u64_xor`, `u64_add`, `u64_shr`, `u64_rotr`, `u64_from_be_buf`, `u64_push_be`.
+* **`U64` helpers (native `U64` since v5; the old `U64 { hi, lo }` emulation and `u64_new`/`u64_add`/... are gone, use `add64`, `xor64`, `shr64`, ...)**: `u64_rotr`, `u64_from_be_buf`, `u64_push_be`. The round constants are built once per hash state (`Sha512State.k`), and the message length is a `U64` byte count.
 * **SHA-512 and SHA-384 (FIPS 180-4)**: `Sha512Digest`, `Sha384Digest`, `Sha512State linear`, `sha512_init`, `sha384_init`, `sha512_update_byte`, `sha512_update_buf`, `sha512_update_str`, `sha512_final`, `sha384_final`, `sha512_buf`, `sha512_str`, `sha384_buf`, `sha384_str`, `sha512_digest_eq`, `sha384_digest_eq`, `sha512_digest_to_bytes`, `sha384_digest_to_bytes`, `sha512_digest_to_hex`, `sha384_digest_to_hex`.
 * **HMAC-SHA-512 / HMAC-SHA-384 (RFC 4231)**: `hmac_sha512_buf`, `hmac_sha512_str`, `hmac_sha384_buf`, `hmac_sha384_str`.
 

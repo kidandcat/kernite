@@ -110,6 +110,7 @@
     (if r03 (then (return true)) (else))
     (let (w r04) (span_eq_str (read c) sp "U8"))
     (if r04 (then (return true)) (else))
+    (if (ne32 (int_kind_by_name (read c) sp) 0) (then (return true)))
     (let (w r05) (span_eq_str (read c) sp "Bool"))
     (if r05 (then (return true)) (else))
     (let (w r06) (span_eq_str (read c) sp "Unit"))
@@ -207,13 +208,43 @@
       (else))
     (return 0)))
 
+(fn match_sk_neg (params (w k SexpKind)) (ret Bool)
+  (body
+    (match k
+      (SkNeg (return true))
+      (_ (return false)))))
+
+; "literal 300 does not fit in U8 (0 .. 255)"
+(fn err_lit_range (params (inout c Comp) (w e U32) (w k U32) (w hint Bool)) (ret Unit)
+  (body
+    (if (err_at_start (inout c) e)
+      (then
+        (err_append_str (inout c) "literal ")
+        (err_append_sexp (inout c) e)
+        (err_append_str (inout c) " does not fit in ")
+        (err_append_str (inout c) (int_kind_name k))
+        (err_append_str (inout c) " (")
+        (err_append_str (inout c) (int_kind_range k))
+        (err_append_str (inout c) ")")
+        (if hint
+          (then (err_append_str (inout c) "; an untyped literal is a U32: give the binding a type, e.g. (let (w x I64) -5)")))))))
+
+(fn int_kind_range (params (w k U32)) (ret Str)
+  (body
+    (if (eq32 k 8) (then (return "0 .. 255")))
+    (if (eq32 k 16) (then (return "0 .. 65535")))
+    (if (eq32 k 32) (then (return "0 .. 4294967295")))
+    (if (eq32 k 64) (then (return "0 .. 18446744073709551615")))
+    (if (eq32 k 160) (then (return "-2147483648 .. 2147483647")))
+    (return "-9223372036854775808 .. 9223372036854775807")))
+
 (fn parse_pmode (params (inout c Comp) (w sexp_id U32)) (ret U32)
   (body
     (let (w nd) (dbuf_get (field c sexps) sexp_id))
     (let (w k) (get nd kind))
     (let (w a) (get nd a))
     (match k
-      (SkNum (let (w is0) (eq32 a 0)) (if is0 (then (return 0)) (else)) (let (w is1) (eq32 a 1)) (if is1 (then (return 1)) (else)))
+      (SkNum (let (w small) (eq32 (get nd b) 0)) (let (w is0) (andb small (eq32 a 0))) (if is0 (then (return 0)) (else)) (let (w is1) (andb small (eq32 a 1))) (if is1 (then (return 1)) (else)))
       (SkAtom (let (w iw) (span_eq_str (read c) a "w")) (if iw (then (return 2)) (else)) (let (w ii) (span_eq_str (read c) a "inout")) (if ii (then (return 3)) (else)) (let (w ir) (span_eq_str (read c) a "read")) (if ir (then (return 4)) (else)))
       (_))
     (let (w _a5) (get nd line))
@@ -575,7 +606,9 @@
     (let (w a) (get nd a))
     (let (w b) (get nd b))
     (match k
-      (SkNum (let (w tm) (core_nat_term (inout c) a)) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
+      (SkNum (if (ne32 b 0)
+          (then (err_at (inout c) e "Nat literal does not fit in 32 bits") (return (InferRes 0 0)))) (let (w tm) (core_nat_term (inout c) a)) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
+      (SkNeg (err_at (inout c) e "a negative literal needs a signed type: annotate it, e.g. (the I32 -5)") (return (InferRes 0 0)))
       (SkStr (let (w tm) (mk_term (inout c) TmStrLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlStr 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
       (SkAtom (let (w r) (elab_infer_atom (inout c) ctx e a)) (return r))
       (SkList (let (w empty) (eq32 b 0)) (if empty
@@ -922,6 +955,9 @@
     (if i4
       (then (let (w t) (mk_term (inout c) TmU8 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
       (else))
+    (let (w ik) (int_kind_by_name (read c) sp))
+    (if (ne32 ik 0)
+      (then (let (w t) (mk_term (inout c) TmInt ik 0 0 0)) (return (InferRes t vtype))))
     (let (w i5) (span_eq_str (read c) sp "Bool"))
     (if i5
       (then (let (w t) (mk_term (inout c) TmBool 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
@@ -1319,14 +1355,18 @@
                   (else)) (return 0))))
           (_)))
       (else))
-    (match sk
-      (SkNum (match tt
-          (VlU32 (let (w t) (mk_term (inout c) TmLit sa 0 0 0)) (return t))
-          (VlU8 (let (w big) (gt32 sa 255)) (if big
-              (then (err_at (inout c) e "literal does not fit in U8") (return 0))
-              (else (let (w t) (mk_term (inout c) TmLit sa 0 0 0)) (return t))))
-          (_)))
-      (_))
+    (let (w sneg) (match_sk_neg sk))
+    (let (w lit_k) (int_kind_of (read c) ty))
+    (let (w is_num) (orb (sexp_is_num (read c) e) sneg))
+    (if (andb is_num (ne32 lit_k 0))
+      (then
+        (if (int_lit_fits lit_k sneg sb sa)
+          (then
+            (var negc U32 0)
+            (if sneg (then (assign negc 1)))
+            (return (mk_term (inout c) TmLit sa sb negc 0))))
+        (err_lit_range (inout c) e lit_k false)
+        (return 0)))
     (let (w is_lam) (sexp_head_is (read c) e "lam"))
     (if is_lam
       (then

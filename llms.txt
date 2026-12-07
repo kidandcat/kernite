@@ -16,6 +16,7 @@ Start with AGENTS.md: it covers the rules that cause most compile errors (automa
 - [examples/agent_tour.kn](examples/agent_tour.kn): structs, linear structs, enums and match, read/inout/1 parameters, loops
 - [examples/proofs.kn](examples/proofs.kn): Nat/Vec proofs, Eq, Lt, Fin
 - [examples/set_pixel.kn](examples/set_pixel.kn): proof-indexed array access compiled to zero-runtime C99
+- [tests/unit/ints_test.kn](tests/unit/ints_test.kn): U8/U16/U32/U64/I32/I64 operation families, literals, cast and fits
 
 ## Optional
 

@@ -50,7 +50,7 @@ $Q fmt -w my.kn                                  # canonical layout in place (--
    Built-in primitives (`dbuf_*`, `io_*`, `net_*`, `str_*`, `get`) take places and accept both styles: bare `(dbuf_push b 1)` or wrapped `(dbuf_push (inout b) 1)`, `(dbuf_len (read (field s items)))`. So one rule always works: **pass places as `(read p)` / `(inout p)`, and linear values you give away as bare names.**
 7. **Two `inout` borrows of the same place in one call are rejected** (E0602, Law of Exclusivity). Distinct fields of one struct, `(field s a)` and `(field s b)`, are disjoint and fine.
 8. **`add` vs `add32` vs `nat_add`.** `add` (and `ltb`, `Lt`) are prelude `def`s on `Nat`, usable only in types and proofs. At runtime, use `add32` for `U32` and `nat_add` for a runtime `Nat`.
-9. **No implicit conversions** (E0401): `U8`, `U32`, `Bool`, `Nat` and `Fin n` are distinct. Convert with `u8_to_u32`, `u32_to_u8`, `nat_to_u32`, `u32_to_nat`, `fin_to_u32`, `fin_to_nat`. Character literals `'a'` are `U8`.
+9. **No implicit conversions** (E0401): `U8`, `U16`, `U32`, `U64`, `I32`, `I64`, `Bool`, `Nat` and `Fin n` are distinct. Convert integers with `(cast T x)` (wraps modulo 2^width; `Nat`/`Fin` sources allowed) and test first with `(fits T x) -> Bool` when the value must be preserved. `nat_to_u32`, `u32_to_nat`, `fin_to_u32`, `fin_to_nat` remain. Character literals `'a'` are `U8`. An untyped literal is a `U32`; give negative or 64-bit literals a type: `(let (w x I64) -5)`, `(var m U64 0xFFFF_FFFF_FFFF)`.
 10. **Names are global** across all imported files (E0202). `std/` prefixes every name with its module (`str_`, `strmap_`, `json_`, `tls_`, ...); do the same.
 11. **Erased (`0`) things never reach runtime** (E0603): `def`/`theorem` results and `0` parameters exist only for types and proofs.
 
@@ -87,15 +87,16 @@ Constructors are called like fns: `(Point 1 2)`, `(Rect p0 p1)`, `(Stack items 0
 
 ## Primitives
 
-Arithmetic is on `U32` (wrapping) and never has undefined behaviour: `div32 x 0 = 0`, `mod32 x 0 = x`, shifts by 32 or more give `0`.
+Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: `div x 0 = 0`, `mod x 0 = x`, `div MIN -1 = MIN`, `mod MIN -1 = 0`, shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic.
 
 | Group | Primitives |
 |---|---|
-| U32 arithmetic | `add32 sub32 mul32 div32 mod32 and32 or32 xor32 shl32 shr32` : `U32 U32 -> U32` |
-| U32 compare | `lt32 le32 gt32 ge32 eq32 ne32` : `U32 U32 -> Bool` |
-| U8 compare | `eq8 ne8 lt8 le8 gt8 ge8` : `U8 U8 -> Bool` |
+| Arithmetic | `addW subW mulW divW modW andW orW xorW shlW shrW` : `T T -> T` (shift count has the same type) |
+| Compare | `ltW leW gtW geW eqW neW` : `T T -> Bool` |
+| Overflow test | `ovf_addW ovf_subW ovf_mulW` : `T T -> Bool`, true when the exact result does not fit in `T` |
+| Conversions | `(cast T x)`: any integer, `Nat` or `Fin` to integer type `T`, wrapping; `(fits T x) -> Bool`: is `x` exactly representable in `T`. Also `nat_to_u32 u32_to_nat fin_to_u32 fin_to_nat fin_weaken fin_shift nat_add`, and the older `u8_to_u32 u32_to_u8`. |
+| Literals | `42`, `-7`, `0xFF`, `1_000_000`, up to 64 bits; the expected type decides (`(let (w x U64) 0xFFFF_FFFF_FFFF_FFFF)`), an untyped literal is `U32`; out-of-range literals are compile errors (E0401). |
 | Bool | `notb` : `Bool -> Bool`; `andb orb` : `Bool Bool -> Bool` |
-| Conversions | `u8_to_u32 u32_to_u8 nat_to_u32 u32_to_nat fin_to_u32 fin_to_nat fin_weaken fin_shift nat_add` |
 | `Str` (static literals) | `(str_len s) -> U32`, `(str_get s i) -> U8` (0 past the end), `(str_eq s t) -> Bool` |
 | `(DynBuf T)` (linear) | `(dbuf_new T cap)`, `(dbuf_free b)`, `(dbuf_len b) -> U32`, `(dbuf_get b i) -> T`, `(dbuf_set b i v)`, `(dbuf_push b v)`, `(dbuf_pop b) -> T`, `(dbuf_clear b)`, `(dbuf_trunc b n)`. Out-of-range `get`/`set`/`trunc` and `pop` on empty call `KN_TRAP()` (default `abort()`). |
 | Files (`File`, linear) | `(io_open_read path)`, `io_open_write`, `io_open_append`, `io_open_rw` (`path` is a `(DynBuf U8)`) -> `File`; `(io_is_valid f) -> Bool`; `(io_read_byte f) -> U32` (256 = EOF); `(io_read_buf f out n) -> U32`; `(io_write_buf f data) -> Bool`; `(io_seek f off) -> Bool`; `(io_file_size f) -> U32`; `(io_fsync f)`, `(io_truncate f n)` -> `Bool`; `(io_remove path) -> Bool`; `(io_close f)` |

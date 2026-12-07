@@ -116,7 +116,10 @@
           (then (let (w orig) (sub32 b 1)) (sexp_show_to_buf (read c) orig (inout dst)))
           (else (span_push_to (read c) (inout dst) a))))
       (SkNum
-        (buf_push_u32 (inout dst) a))
+        (buf_push_u64 (inout dst) b a))
+      (SkNeg
+        (dbuf_push dst '-')
+        (buf_push_u64 (inout dst) b a))
       (SkStr
         (let (w sp) (dbuf_get (field c spans) a))
         (buf_push_c_escaped (inout dst) (read (field c pool)) sp))
@@ -210,6 +213,54 @@
     (return false)))
 
 ; Parses src bytes into SexpNodes; appends top-level SexpIds into `out_forms`.
+; A number token: decimal digits, or 0x and hex digits, optionally after a
+; '-' and with '_' separators after the first digit (1_000, 0xFFFF_FFFF).
+; kind: 0 = not a number (an atom), 1 = number, 2 = does not fit in 64 bits.
+(struct NumLex (kind U32) (neg Bool) (hi U32) (lo U32))
+
+(fn lex_number (params (read src (DynBuf U8)) (w start U32) (w len U32)) (ret NumLex)
+  (body
+    (let (w no) (NumLex 0 false 0 0))
+    (let (w end) (add32 start len))
+    (var i U32 start)
+    (var neg Bool false)
+    (let (w c0) (dbuf_get src i))
+    (if (eq8 c0 '-') (then (assign neg true) (assign i (add32 i 1))))
+    (if (ge32 i end) (then (return no)))
+    (let (w first) (dbuf_get src i))
+    (var base U32 10)
+    (if (ge32 (sub32 end i) 3)
+      (then
+        (let (w d0) (dbuf_get src i))
+        (let (w i1) (add32 i 1))
+        (let (w d1) (dbuf_get src i1))
+        (let (w is_x) (orb (eq8 d1 'x') (eq8 d1 'X')))
+        (if (andb (eq8 d0 '0') is_x) (then (assign base 16) (assign i (add32 i 2))))))
+    (var hi U32 0)
+    (var lo U32 0)
+    (var ovf Bool false)
+    (var first_ok Bool false)
+    (while (lt32 i end)
+      (let (w ch) (dbuf_get src i))
+      (assign i (add32 i 1))
+      (if (andb first_ok (eq8 ch '_')) (then (continue)))
+      (var dv U32 99)
+      (if (is_ascii_digit ch) (then (assign dv (sub32 (u8_to_u32 ch) 48))))
+      (if (eq32 base 16)
+        (then
+          (if (andb (ge8 ch 'a') (le8 ch 'f')) (then (assign dv (sub32 (u8_to_u32 ch) 87))))
+          (if (andb (ge8 ch 'A') (le8 ch 'F')) (then (assign dv (sub32 (u8_to_u32 ch) 55))))))
+      (if (ge32 dv base) (then (return no)))
+      (assign first_ok true)
+      (let (w r) (u64p_muladd hi lo base dv))
+      (assign hi (get r hi))
+      (assign lo (get r lo))
+      (if (get r ovf) (then (assign ovf true))))
+    (if (notb (is_ascii_digit first)) (then (return no)))
+    (var kind U32 1)
+    (if ovf (then (assign kind 2)))
+    (return (NumLex kind neg hi lo))))
+
 (fn parse_src (params (inout c Comp) (read src (DynBuf U8)) (inout out_forms (DynBuf U32))) (ret Bool)
   (body
     (let (w n) (dbuf_len src))
@@ -508,35 +559,30 @@
         (else))
       ; Atom or number token
       (let (w start) i)
-      (var all_dig Bool true)
-      (var num_val U32 0)
       (while true
         (let (w eof) (ge32 i n))
         (if eof (then (break)) (else))
         (let (w cb) (dbuf_get src i))
         (let (w del) (is_tok_delim cb))
         (if del (then (break)) (else))
-        (let (w dig) (is_ascii_digit cb))
-        (if dig
-          (then
-            (if all_dig
-              (then
-                (let (w cb32) (u8_to_u32 cb))
-                (let (w dv) (sub32 cb32 48))
-                (let (w mul10) (mul32 num_val 10))
-                (let (w nv) (add32 mul10 dv))
-                (assign num_val nv))
-              (else)))
-          (else (assign all_dig false)))
         (let (w i2) (add32 i 1))
         (assign i i2))
       (let (w tlen) (sub32 i start))
       (let (w c2) (add32 col tlen))
       (assign col c2)
-      (if all_dig
+      (let (w nl) (lex_number (read src) start tlen))
+      (let (w nk) (get nl kind))
+      (if (eq32 nk 2)
+        (then
+          (err_msg (inout c) cur_line cur_col "integer literal does not fit in 64 bits (max 18446744073709551615)")
+          (assign ok false)
+          (break)))
+      (if (eq32 nk 1)
         (then
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkNum cur_line cur_col num_val 0 line col))
+          (var nkind SexpKind SkNum)
+          (if (get nl neg) (then (assign nkind SkNeg)))
+          (let (w nd) (SexpNode nkind cur_line cur_col (get nl lo) (get nl hi) line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id))
         (else

@@ -49,6 +49,7 @@
       (VlU32 (let (w sp) (pool_intern_str (inout c) "uint32_t")) (return sp))
       (VlFin (let (w sp) (pool_intern_str (inout c) "uint32_t")) (return sp))
       (VlU8 (let (w sp) (pool_intern_str (inout c) "uint8_t")) (return sp))
+      (VlInt (let (w sp) (pool_intern_str (inout c) (int_kind_ctype a))) (return sp))
       (VlBool (let (w sp) (pool_intern_str (inout c) "bool")) (return sp))
       (VlUnit (let (w sp) (pool_intern_str (inout c) "void")) (return sp))
       (VlStr (let (w sp) (pool_intern_str (inout c) "KnStr")) (return sp))
@@ -778,33 +779,56 @@
     (elab_type_mismatch (inout c) ctx s exp_v fnd_v)
     (return false)))
 
+; An integer literal. It takes the expected integer type (U8 ... I64) or Nat
+; when there is one, and is a U32 otherwise; it must fit in its type.
+(fn rt_num_atom (params (inout c Comp) (w s U32) (w has_exp Bool) (w exp_v U32) (w neg Bool)) (ret AtomRes)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) s))
+    (let (w lo) (get nd a))
+    (let (w hi) (get nd b))
+    (var k U32 0)
+    (if has_exp
+      (then
+        (assign k (int_kind_of (read c) exp_v))
+        (let (w end_nd) (dbuf_get (field c vals) exp_v))
+        (let (w etg) (get end_nd tag))
+        (match etg
+          (VlNat
+            (if (orb neg (ne32 hi 0))
+              (then
+                (err_at (inout c) s "Nat literal must be between 0 and 4294967295")
+                (return (AtomRes 0 0 0))))
+            (let (w tm) (core_nat_term (inout c) lo))
+            (let (1 tmp) (dbuf_new U8 16))
+            (buf_push_u32 (inout tmp) lo)
+            (dbuf_push tmp 'u')
+            (let (w csp) (pool_intern_buf (inout c) (read tmp)))
+            (dbuf_free tmp)
+            (return (AtomRes tm (mk_val (inout c) VlNat 0 0 0 0) csp)))
+          (_))))
+    (let (w typed) (ne32 k 0))
+    (if (notb typed) (then (assign k 32)))
+    (if (notb (int_lit_fits k neg hi lo))
+      (then
+        (err_lit_range (inout c) s k (notb typed))
+        (return (AtomRes 0 0 0))))
+    (var negc U32 0)
+    (if neg (then (assign negc 1)))
+    (let (w tm) (mk_term (inout c) TmLit lo hi negc 0))
+    (let (1 tmp) (dbuf_new U8 32))
+    (int_lit_c (inout tmp) k neg hi lo)
+    (let (w csp) (pool_intern_buf (inout c) (read tmp)))
+    (dbuf_free tmp)
+    (return (AtomRes tm (int_kind_val (inout c) k) csp))))
+
 (fn rt_atom (params (inout c Comp) (w s U32) (w has_exp Bool) (w exp_v U32) (w u U32)) (ret AtomRes)
   (body
     (let (w nd) (dbuf_get (field c sexps) s))
     (let (w k) (get nd kind))
     (let (w a) (get nd a))
     (match k
-      (SkNum (if has_exp
-          (then
-            (let (w end_nd) (dbuf_get (field c vals) exp_v))
-            (let (w etg) (get end_nd tag))
-            (match etg
-              (VlNat (let (w tm) (core_nat_term (inout c) a)) (let (1 tmp) (dbuf_new U8 16)) (buf_push_u32 (inout tmp) a) (dbuf_push tmp 'u') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
-              (VlU8 (let (w fits) (le32 a 255)) (if fits
-                  (then
-                    (let (w tm) (mk_term (inout c) TmLit a 0 0 0))
-                    (let (1 tmp) (dbuf_new U8 24))
-                    (buf_push_str (inout tmp) "(uint8_t)")
-                    (buf_push_u32 (inout tmp) a)
-                    (dbuf_push tmp 'u')
-                    (let (w csp) (pool_intern_buf (inout c) (read tmp)))
-                    (dbuf_free tmp)
-                    (let (w ty) (mk_val (inout c) VlU8 0 0 0 0))
-                    (let (w r) (AtomRes tm ty csp))
-                    (return r))
-                  (else)))
-              (_)))
-          (else)) (let (w tm) (mk_term (inout c) TmLit a 0 0 0)) (let (1 tmp) (dbuf_new U8 16)) (buf_push_u32 (inout tmp) a) (dbuf_push tmp 'u') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w ty) (mk_val (inout c) VlU32 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
+      (SkNum (let (w r) (rt_num_atom (inout c) s has_exp exp_v false)) (return r))
+      (SkNeg (let (w r) (rt_num_atom (inout c) s has_exp exp_v true)) (return r))
       (SkStr (set! c used_str true) (let (w sp) (dbuf_get (field c spans) a)) (let (1 tmp) (dbuf_new U8 64)) (buf_push_str (inout tmp) "(KnStr){(const uint8_t*)") (buf_push_c_escaped (inout tmp) (read (field c pool)) sp) (buf_push_str (inout tmp) ", ") (let (w _a27) (get sp len)) (buf_push_u32 (inout tmp) _a27) (buf_push_str (inout tmp) "u}") (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w tm) (mk_term (inout c) TmStrLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlStr 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
       (SkAtom (let (w is_tr) (span_eq_str (read c) a "true")) (if is_tr
           (then
@@ -1131,6 +1155,14 @@
     (let (w name) (check_name (inout c) s_name))
     (let (w he1) (get c has_err))
     (if he1 (then (return 0)) (else))
+    (if (orb (ne32 (get (int_op_parse (read c) name) op) 0) (orb (span_eq_str (read c) name "cast") (span_eq_str (read c) name "fits")))
+      (then
+        (if (err_at_start (inout c) s_name)
+          (then
+            (err_append_str (inout c) "'")
+            (err_append_span (inout c) name)
+            (err_append_str (inout c) "' is already defined as a builtin integer primitive; rename the fn")))
+        (return 0)))
     (let (w fr) (ensure_fresh (inout c) s_name name))
     (let (w nfr) (notb fr))
     (if nfr (then (return 0)) (else))

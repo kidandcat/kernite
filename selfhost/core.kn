@@ -52,6 +52,121 @@
     (return none)))
 
 ; ---- NbE evaluation -------------------------------------------------------
+; ---- Integer kinds ---------------------------------------------------------
+; Runtime integer types by kind code (width + 128 if signed): U8 = 8, U16 = 16,
+; U32 = 32, U64 = 64, I32 = 160, I64 = 192. 0 means "not an integer type".
+(fn int_kind_width (params (w k U32)) (ret U32)
+  (body (return (and32 k 127))))
+
+(fn int_kind_signed (params (w k U32)) (ret Bool)
+  (body (return (ge32 k 128))))
+
+(fn int_kind_name (params (w k U32)) (ret Str)
+  (body
+    (if (eq32 k 8) (then (return "U8")))
+    (if (eq32 k 16) (then (return "U16")))
+    (if (eq32 k 32) (then (return "U32")))
+    (if (eq32 k 64) (then (return "U64")))
+    (if (eq32 k 160) (then (return "I32")))
+    (return "I64")))
+
+(fn int_kind_ctype (params (w k U32)) (ret Str)
+  (body
+    (if (eq32 k 8) (then (return "uint8_t")))
+    (if (eq32 k 16) (then (return "uint16_t")))
+    (if (eq32 k 32) (then (return "uint32_t")))
+    (if (eq32 k 64) (then (return "uint64_t")))
+    (if (eq32 k 160) (then (return "int32_t")))
+    (return "int64_t")))
+
+; The unsigned C type of the same width (the carrier of wrapping arithmetic).
+(fn int_kind_utype (params (w k U32)) (ret Str)
+  (body
+    (let (w wd) (int_kind_width k))
+    (if (eq32 wd 8) (then (return "uint8_t")))
+    (if (eq32 wd 16) (then (return "uint16_t")))
+    (if (eq32 wd 32) (then (return "uint32_t")))
+    (return "uint64_t")))
+
+; Kind of a type value, 0 if it is not one of the runtime integer types.
+(fn int_kind_of (params (read c Comp) (w ty U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) ty))
+    (let (w tg) (get nd tag))
+    (match tg
+      (VlU8 (return 8))
+      (VlU32 (return 32))
+      (VlInt (return (get nd a)))
+      (_ (return 0)))))
+
+(fn int_kind_val (params (inout c Comp) (w k U32)) (ret U32)
+  (body
+    (if (eq32 k 8) (then (return (mk_val (inout c) VlU8 0 0 0 0))))
+    (if (eq32 k 32) (then (return (mk_val (inout c) VlU32 0 0 0 0))))
+    (return (mk_val (inout c) VlInt k 0 0 0))))
+
+; Kind named by an atom (U8 ... I64), 0 if none.
+(fn int_kind_by_name (params (read c Comp) (w sp U32)) (ret U32)
+  (body
+    (if (span_eq_str (read c) sp "U8") (then (return 8)))
+    (if (span_eq_str (read c) sp "U16") (then (return 16)))
+    (if (span_eq_str (read c) sp "U32") (then (return 32)))
+    (if (span_eq_str (read c) sp "U64") (then (return 64)))
+    (if (span_eq_str (read c) sp "I32") (then (return 160)))
+    (if (span_eq_str (read c) sp "I64") (then (return 192)))
+    (return 0)))
+
+; Does the literal (neg, hi:lo) fit in kind k?
+(fn int_lit_fits (params (w k U32) (w neg Bool) (w hi U32) (w lo U32)) (ret Bool)
+  (body
+    (let (w wd) (int_kind_width k))
+    (let (w sg) (int_kind_signed k))
+    (let (w zero) (andb (eq32 hi 0) (eq32 lo 0)))
+    (if (andb neg (notb sg)) (then (return zero)))
+    (if (eq32 wd 8) (then (return (andb (eq32 hi 0) (le32 lo 255)))))
+    (if (eq32 wd 16) (then (return (andb (eq32 hi 0) (le32 lo 65535)))))
+    (if (eq32 wd 32)
+      (then
+        (if (ne32 hi 0) (then (return false)))
+        (if (notb sg) (then (return true)))
+        (if neg (then (return (le32 lo 2147483648))))
+        (return (le32 lo 2147483647))))
+    (if (notb sg) (then (return true)))
+    (if neg (then (return (orb (lt32 hi 2147483648) (andb (eq32 hi 2147483648) (eq32 lo 0))))))
+    (return (lt32 hi 2147483648))))
+
+; C99 spelling of a literal that fits in kind k.
+(fn int_lit_c (params (inout dst (DynBuf U8)) (w k U32) (w neg Bool) (w hi U32) (w lo U32)) (ret Unit)
+  (body
+    (let (w wd) (int_kind_width k))
+    (let (w sg) (int_kind_signed k))
+    (if (notb sg)
+      (then
+        (if (eq32 wd 8) (then (buf_push_str (inout dst) "(uint8_t)") (buf_push_u32 (inout dst) lo) (dbuf_push dst 'u') (return)))
+        (if (eq32 wd 16) (then (buf_push_str (inout dst) "(uint16_t)") (buf_push_u32 (inout dst) lo) (dbuf_push dst 'u') (return)))
+        (if (eq32 wd 32) (then (buf_push_u32 (inout dst) lo) (dbuf_push dst 'u') (return)))
+        (buf_push_str (inout dst) "UINT64_C(")
+        (buf_push_u64 (inout dst) hi lo)
+        (dbuf_push dst ')')
+        (return)))
+    (var macro Str "INT32_C(")
+    (if (eq32 wd 64) (then (assign macro "INT64_C(")))
+    (if (notb neg) (then (buf_push_str (inout dst) macro) (buf_push_u64 (inout dst) hi lo) (dbuf_push dst ')') (return)))
+    ; -2^(w-1) has no positive literal: write it as -(2^(w-1) - 1) - 1.
+    (let (w is_min32) (andb (eq32 wd 32) (eq32 lo 2147483648)))
+    (let (w is_min64) (andb (eq32 wd 64) (andb (eq32 hi 2147483648) (eq32 lo 0))))
+    (if (orb is_min32 is_min64)
+      (then
+        (buf_push_str (inout dst) "(-")
+        (buf_push_str (inout dst) macro)
+        (if is_min32 (then (buf_push_str (inout dst) "2147483647")) (else (buf_push_str (inout dst) "9223372036854775807")))
+        (buf_push_str (inout dst) ") - 1)")
+        (return)))
+    (buf_push_str (inout dst) "(-")
+    (buf_push_str (inout dst) macro)
+    (buf_push_u64 (inout dst) hi lo)
+    (buf_push_str (inout dst) "))")))
+
 (fn core_eval (params (inout c Comp) (w env U32) (w tm_id U32)) (ret U32)
   (body
     (let (w tm) (dbuf_get (field c terms) tm_id))
@@ -135,8 +250,11 @@
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlDynBuf av 0 0 0))
         (return v))
+      (TmInt
+        (let (w v) (mk_val (inout c) VlInt a 0 0 0))
+        (return v))
       (TmLit
-        (let (w v) (mk_val (inout c) VlLit a 0 0 0))
+        (let (w v) (mk_val (inout c) VlLit a b cc 0))
         (return v))
       (TmBoolLit
         (let (w v) (mk_val (inout c) VlBoolLit a 0 0 0))
@@ -513,7 +631,8 @@
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
         (return t))
-      (VlLit (let (w t) (mk_term (inout c) TmLit a 0 0 0)) (return t))
+      (VlInt (let (w t) (mk_term (inout c) TmInt a 0 0 0)) (return t))
+      (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
       (VlBoolLit (let (w t) (mk_term (inout c) TmBoolLit a 0 0 0)) (return t))
       (VlStrLit (let (w t) (mk_term (inout c) TmStrLit a 0 0 0)) (return t))
       (VlTT (let (w t) (mk_term (inout c) TmTT 0 0 0 0)) (return t))
@@ -721,7 +840,7 @@
           (_ (return false))))
       (VlLit
         (match tb
-          (VlLit (let (w ok) (eq32 aa ab)) (return ok))
+          (VlLit (return (andb (eq32 aa ab) (andb (eq32 ba bb) (eq32 ca cb)))))
           (_ (return false))))
       (VlBoolLit
         (match tb
@@ -817,6 +936,7 @@
       (VlZero (match tb (VlZero (return true)) (_ (return false))))
       (VlU32 (match tb (VlU32 (return true)) (_ (return false))))
       (VlU8 (match tb (VlU8 (return true)) (_ (return false))))
+      (VlInt (match tb (VlInt (return (eq32 aa ab))) (_ (return false))))
       (VlBool (match tb (VlBool (return true)) (_ (return false))))
       (VlUnit (match tb (VlUnit (return true)) (_ (return false))))
       (VlStr (match tb (VlStr (return true)) (_ (return false))))
@@ -1054,7 +1174,10 @@
         (buf_push_str (inout dst) "(DynBuf ")
         (show_term_to_buf (read c) a (inout names) (inout dst))
         (dbuf_push dst ')'))
-      (TmLit (buf_push_u32 (inout dst) a))
+      (TmInt (buf_push_str (inout dst) (int_kind_name a)))
+      (TmLit
+        (if (ne32 cc 0) (then (dbuf_push dst '-')))
+        (buf_push_u64 (inout dst) b a))
       (TmBoolLit
         (let (w tr) (ne32 a 0))
         (if tr (then (buf_push_str (inout dst) "true")) (else (buf_push_str (inout dst) "false"))))

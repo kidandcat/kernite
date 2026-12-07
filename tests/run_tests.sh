@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=49
+TOTAL=50
 
 check_no_runtime() {
     local cfile="$1"
@@ -4476,5 +4476,58 @@ if command -v python3 > /dev/null 2>&1; then
 else
     echo "  [49/$TOTAL] skipped: mcp_server (python3 not found)"
 fi
+
+# 50. int_widths: U8/U16/U32/U64/I32/I64 op families (add64, lti32, ovf_mul16...),
+#     64-bit/hex/underscore/negative literals, (cast T x), (fits T x); all ops
+#     total (div/mod by 0, shifts >= width, INT_MIN / -1), no signed-overflow UB.
+"$KERNC" test "$ROOT/tests/unit/ints_test.kn" -o "$OUT_DIR/qt_ints.c"
+compile_c "$OUT_DIR/qt_ints.c" "$OUT_DIR/qt_ints" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+qi_out="$(run_bin "$OUT_DIR/qt_ints")"
+qi_rc=$?
+set -e
+if [ "$qi_rc" -ne 0 ] || ! echo "$qi_out" | grep -Fxq "12 passed, 0 failed"; then
+    echo "FAIL: tests/unit/ints_test.kn (rc=$qi_rc):" >&2
+    echo "$qi_out" >&2
+    exit 1
+fi
+for want in "UINT64_C(18446744073709551615)" "(-INT64_C(9223372036854775807) - 1)" "kn_div_i32(" "kn_ovf_mul_i64(" "(uint16_t)((uint32_t)("; do
+    if ! grep -Fq -- "$want" "$OUT_DIR/qt_ints.c"; then
+        echo "FAIL: qt_ints.c should contain '$want'" >&2
+        exit 1
+    fi
+done
+# Only the signed helpers a program uses are emitted (clean under -Wunused-function).
+cat > "$OUT_DIR/int_small.kn" <<KN
+(fn main (params) (ret U32)
+  (body
+    (let (w a I32) -7)
+    (let (w q) (divi32 a 2))
+    (let (w x U32) 40)
+    (let (w y) (add32 x 2))
+    (if (eqi32 q -3) (then (return y)))
+    (return 0)))
+KN
+build_and_run int_small "$OUT_DIR/int_small.kn" 42 1
+if grep -Fq "kn_add_i32" "$OUT_DIR/int_small.c" || ! grep -Fq "uint32_t y = (uint32_t)(x + 2u);" "$OUT_DIR/int_small.c"; then
+    echo "FAIL: int_small.c: unused helpers emitted or U32 arithmetic changed shape" >&2
+    exit 1
+fi
+int_main() { printf '(fn main (params) (ret U32)\n  (body\n    %s\n    (return 0)))\n' "$1"; }
+assert_fails int_u8_range "$(int_main '(let (w x U8) 256)')" "literal 256 does not fit in U8 (0 .. 255)"
+assert_fails int_i32_range "$(int_main '(let (w x I32) 2147483648)')" "does not fit in I32 (-2147483648 .. 2147483647)"
+assert_fails int_i64_range "$(int_main '(let (w x I64) -9223372036854775809)')" "does not fit in I64"
+assert_fails int_untyped_neg "$(int_main '(let (w x) -5)')" "an untyped literal is a U32: give the binding a type"
+assert_fails int_too_big "$(int_main '(let (w x U64) 18446744073709551616)')" "integer literal does not fit in 64 bits"
+assert_fails int_mix "$(int_main '(let (w a U64) 5) (let (w x U32) a)')" "expected U32, found U64"
+assert_fails int_hint "$(int_main '(let (w a U64) 5) (let (w x U32) a)')" "(cast T x)"
+assert_fails int_cast_bool "$(int_main '(let (w x) (cast Bool 1))')" "cast/fits target must be an integer type"
+assert_fails int_fn_name "(fn add64 (params (w a U32)) (ret U32) (body (return a)))
+$(int_main '')" "'add64' is already defined as a builtin integer primitive"
+assert_fails int_struct_name "(struct I64 (v U32))
+$(int_main '')" "expected an identifier, found 'I64'"
+assert_fails int_nat_lit "(def n (params) (ret Nat) 4294967296)" "Nat literal does not fit in 32 bits"
+assert_fails int_suggest "$(int_main '(let (w x U64) 1) (let (w y) (addd64 x x))')" "did you mean 'add64'"
+echo "  [50/$TOTAL] ok: int_widths (U8/U16/U32/U64/I32/I64 families, 64-bit/hex literals, cast/fits, total ops, range errors)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

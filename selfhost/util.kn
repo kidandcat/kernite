@@ -77,6 +77,50 @@
           (dbuf_push dst ch))
         (else)))))
 
+; ---- 64-bit numbers as (hi, lo) pairs of U32 (literals, C emission) --------
+(struct U64P (hi U32) (lo U32) (ovf Bool))
+
+(struct U64Div (hi U32) (lo U32) (rem U32))
+
+; (hi:lo) * m + d for small m and d (m <= 16, d < 16); ovf when it passes 2^64.
+(fn u64p_muladd (params (w hi U32) (w lo U32) (w m U32) (w d U32)) (ret U64P)
+  (body
+    (let (w t0) (add32 (mul32 (and32 lo 65535) m) d))
+    (let (w t1) (add32 (mul32 (shr32 lo 16) m) (shr32 t0 16)))
+    (let (w t2) (add32 (mul32 (and32 hi 65535) m) (shr32 t1 16)))
+    (let (w t3) (add32 (mul32 (shr32 hi 16) m) (shr32 t2 16)))
+    (let (w nlo) (or32 (and32 t0 65535) (shl32 (and32 t1 65535) 16)))
+    (let (w nhi) (or32 (and32 t2 65535) (shl32 (and32 t3 65535) 16)))
+    (let (w ov) (ne32 (shr32 t3 16) 0))
+    (return (U64P nhi nlo ov))))
+
+; (hi:lo) / 10 and (hi:lo) mod 10, one 16-bit limb at a time.
+(fn u64p_div10 (params (w hi U32) (w lo U32)) (ret U64Div)
+  (body
+    (let (w a3) (shr32 hi 16))
+    (let (w a2) (or32 (shl32 (mod32 a3 10) 16) (and32 hi 65535)))
+    (let (w a1) (or32 (shl32 (mod32 a2 10) 16) (shr32 lo 16)))
+    (let (w a0) (or32 (shl32 (mod32 a1 10) 16) (and32 lo 65535)))
+    (let (w nhi) (or32 (shl32 (div32 a3 10) 16) (div32 a2 10)))
+    (let (w nlo) (or32 (shl32 (div32 a1 10) 16) (div32 a0 10)))
+    (return (U64Div nhi nlo (mod32 a0 10)))))
+
+; Decimal digits of the 64-bit number (hi:lo).
+(fn buf_push_u64 (params (inout dst (DynBuf U8)) (w hi U32) (w lo U32)) (ret Unit)
+  (body
+    (if (eq32 hi 0) (then (buf_push_u32 (inout dst) lo) (return)))
+    (let (1 digs) (dbuf_new U8 24))
+    (var h U32 hi)
+    (var l U32 lo)
+    (while (orb (ne32 h 0) (ne32 l 0))
+      (let (w q) (u64p_div10 h l))
+      (dbuf_push digs (u32_to_u8 (add32 (get q rem) 48)))
+      (assign h (get q hi))
+      (assign l (get q lo)))
+    (while (gt32 (dbuf_len digs) 0)
+      (dbuf_push dst (dbuf_pop digs)))
+    (dbuf_free digs)))
+
 (fn pool_intern_str (params (inout c Comp) (w s Str)) (ret U32)
   (body
     (let (w off) (dbuf_len (field c pool)))
@@ -482,6 +526,7 @@
     (let (w s03) (buf_starts_with (read m) "unknown escape")) (if s03 (then (return 1)) (else))
     (let (w s04) (buf_starts_with (read m) "unknown char escape")) (if s04 (then (return 1)) (else))
     (let (w s05) (buf_starts_with (read m) "empty expression")) (if s05 (then (return 1)) (else))
+    (if (buf_starts_with (read m) "integer literal does not fit") (then (return 1)))
     (let (w i01) (buf_starts_with (read m) "cannot import")) (if i01 (then (return 3)) (else))
     (let (w i02) (buf_starts_with (read m) "import expects")) (if i02 (then (return 3)) (else))
     (let (w i03) (buf_starts_with (read m) "expected (import")) (if i03 (then (return 3)) (else))
@@ -504,6 +549,9 @@
     (let (w t02) (buf_starts_with (read m) "conversion does not accept")) (if t02 (then (return 7)) (else))
     (let (w t03) (buf_starts_with (read m) "lambda checked against")) (if t03 (then (return 7)) (else))
     (let (w t04) (buf_starts_with (read m) "literal does not fit")) (if t04 (then (return 7)) (else))
+    (if (buf_contains (read m) "does not fit in") (then (return 7)))
+    (if (buf_starts_with (read m) "a negative literal") (then (return 7)))
+    (if (buf_starts_with (read m) "cast/fits") (then (return 7)))
     (let (w t05) (buf_starts_with (read m) "expected an Array")) (if t05 (then (return 7)) (else))
     (let (w t06) (buf_starts_with (read m) "expected an array")) (if t06 (then (return 7)) (else))
     (let (w t07) (buf_starts_with (read m) "expected a DynBuf")) (if t07 (then (return 7)) (else))
@@ -597,7 +645,7 @@
     (let (w k04) (eq32 k 4)) (if k04 (then (return "check the spelling; `kernc sig <file>` lists every fn with its parameter modes")) (else))
     (let (w k05) (eq32 k 5)) (if k05 (then (return "names are global across imported files; rename one definition")) (else))
     (let (w k06) (eq32 k 6)) (if k06 (then (return "`kernc sig <file> <name>` prints the expected parameters")) (else))
-    (let (w k07) (eq32 k 7)) (if k07 (then (return "convert explicitly (u8_to_u32, u32_to_u8, nat_to_u32, fin_to_u32) or pass a value of the expected type")) (else))
+    (let (w k07) (eq32 k 7)) (if k07 (then (return "convert explicitly with (cast T x) (wraps modulo 2^width) after checking (fits T x) if needed, or pass a value of the expected type")) (else))
     (let (w k08) (eq32 k 8)) (if k08 (then (return "annotate the expression with (the T e)")) (else))
     (let (w k09) (eq32 k 9)) (if k09 (then (return "get an index proof with (if_lt (h i n) (then ...) (else ...)) or index with a (Fin n)")) (else))
     (let (w k10) (eq32 k 10)) (if k10 (then (return "each recursive call must take a structural subterm (the k of (S k), the tail of cons) of a matched argument; use while in fn")) (else))
