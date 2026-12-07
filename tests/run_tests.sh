@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=45
+TOTAL=46
 
 check_no_runtime() {
     local cfile="$1"
@@ -4323,5 +4323,35 @@ assert_fails try_type \
 (fn f (params (w a U32)) (ret ResU32) (body (try d (add32 a 1)) (return (OkU32 d))))" \
 "try expects a two-variant enum (success first, failure second, like ResU32 or OptU32), found U32"
 echo "  [45/$TOTAL] ok: try_and_break_in_match (try propagates Err/None with cleanup; break in match leaves the loop)"
+
+# 46. regularity: primitives accept places in the same (read p)/(inout p)
+#     style as user fns, and the runtime hints for erased add/ltb point at
+#     add32/nat_add and lt32/if_lt.
+TG="$OUT_DIR/regular_src"
+mkdir -p "$TG"
+cat > "$TG/places.qtt" <<QTT
+(struct St linear (items (DynBuf U32)) (n U32))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push (inout b) 5)
+    (dbuf_push b 6)
+    (let (w l) (dbuf_len (read b)))
+    (let (w x) (add32 l (dbuf_get (read b) 1)))
+    (let (1 s) (St b 0))
+    (dbuf_push (inout (field s items)) 7)
+    (let (w m) (dbuf_len (read (field s items))))
+    (unpack s (it n))
+    (dbuf_free it)
+    (return (add32 x m))))
+QTT
+build_and_run regular_places "$TG/places.qtt" 11 0
+assert_fails regular_add \
+"(fn main (params) (ret U32) (body (let (w x) (add 1 2)) (return 0)))" \
+"At runtime use add32 (U32) or nat_add (Nat)"
+assert_fails regular_ltb \
+"(fn main (params) (ret U32) (body (let (w x) (ltb 1 2)) (return 0)))" \
+"At runtime use lt32 (U32), or if_lt to get a proof"
+echo "  [46/$TOTAL] ok: regularity (primitives take (read p)/(inout p) like user fns; add/ltb runtime hints)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

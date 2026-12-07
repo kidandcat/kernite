@@ -15249,6 +15249,16 @@ ExprRes rt_expr(Comp* restrict c, uint32_t e, uint32_t u, bool has_exp, uint32_t
             err_append_str(c, (QttStr){(const uint8_t*)"'", 1u});
             err_append_span(c, hsp);
             err_append_str(c, (QttStr){(const uint8_t*)"' is a def (erased, compile-time only) and cannot be called at runtime; use it only in 0 positions", 98u});
+            bool is_add = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"add", 3u});
+            if (is_add) {
+                err_append_str(c, (QttStr){(const uint8_t*)". At runtime use add32 (U32) or nat_add (Nat)", 45u});
+            } else {
+            }
+            bool is_ltb = span_eq_str(c, hsp, (QttStr){(const uint8_t*)"ltb", 3u});
+            if (is_ltb) {
+                err_append_str(c, (QttStr){(const uint8_t*)". At runtime use lt32 (U32), or if_lt to get a proof", 52u});
+            } else {
+            }
         } else {
         }
         ExprRes r_229 = (ExprRes){false, 0u, 0u, 0u, false, 0u};
@@ -15777,6 +15787,8 @@ uint32_t anf_hoist(Comp* restrict c, uint32_t e) {
 uint32_t anf_flatten_args(Comp* restrict c, uint32_t e, uint32_t start) {
     uint32_t hsp = sexp_head_span(c, e);
     uint32_t n = sexp_list_len(c, e);
+    QttStr prims = rt_primitive_names();
+    bool head_prim = span_in_word_list(c, hsp, prims);
     uint32_t cur = e;
     uint32_t i = start;
     while (true) {
@@ -15785,7 +15797,24 @@ uint32_t anf_flatten_args(Comp* restrict c, uint32_t e, uint32_t start) {
             break;
         } else {
         }
-        uint32_t k = sexp_list_get(c, e, i);
+        uint32_t k0 = sexp_list_get(c, e, i);
+        uint32_t k = k0;
+        if (head_prim) {
+            bool is_rd = sexp_head_is(c, k0, (QttStr){(const uint8_t*)"read", 4u});
+            bool is_io = sexp_head_is(c, k0, (QttStr){(const uint8_t*)"inout", 5u});
+            bool is_b = (is_rd || is_io);
+            uint32_t kl = sexp_list_len(c, k0);
+            bool two = (kl == 2u);
+            bool unwrap = (is_b && two);
+            if (unwrap) {
+                uint32_t inner = sexp_list_get(c, k0, 1u);
+                k = inner;
+                uint32_t nc0 = sexp_replace_kid(c, cur, i, inner);
+                cur = nc0;
+            } else {
+            }
+        } else {
+        }
         bool is_call0 = anf_is_call(c, k);
         bool is_unk = anf_is_unknown_call(c, k);
         bool is_call = (is_call0 || is_unk);
@@ -15796,7 +15825,6 @@ uint32_t anf_flatten_args(Comp* restrict c, uint32_t e, uint32_t start) {
             uint32_t t = anf_hoist(c, k);
             bool he = c->has_err;
             if (he) {
-                (void)cur;
                 (void)t;
                 return e;
             } else {
@@ -16247,8 +16275,8 @@ bool rt_try(Comp* restrict c, uint32_t parent, uint32_t i, uint32_t s) {
     DynBuf_uint32_t k = DynBuf_uint32_t_new(16u);
     DynBuf_uint32_t_push(&k, ok_pat);
     uint32_t j = i;
-    uint32_t _anf36182 = (uint32_t)(j + 1u);
-    j = _anf36182;
+    uint32_t _anf36365 = (uint32_t)(j + 1u);
+    j = _anf36365;
     while (true) {
         bool done = (j >= plen);
         if (done) {

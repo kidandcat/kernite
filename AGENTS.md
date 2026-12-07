@@ -42,11 +42,12 @@ $Q explain E0601                                 # what an error code means and 
    (let (w n) (stack_sum (read st)))  ; read param:  (read place)
    (stack_free st)                  ; 1 param: bare variable (moves it)
    ```
-   Built-in primitives (`dbuf_*`, `io_*`, `net_*`, `str_*`) take **bare places** instead: `(dbuf_push b 1)`, `(dbuf_push (field s items) v)`, `(io_write_buf f data)`. Writing `(inout b)` there is E0002 "expected a variable or (field p f)".
+   Built-in primitives (`dbuf_*`, `io_*`, `net_*`, `str_*`, `get`) take places and accept both styles: bare `(dbuf_push b 1)` or wrapped `(dbuf_push (inout b) 1)`, `(dbuf_len (read (field s items)))`. So one rule always works: **pass places as `(read p)` / `(inout p)`, and linear values you give away as bare names.**
 7. **Two `inout` borrows of the same place in one call are rejected** (E0602, Law of Exclusivity). Distinct fields of one struct, `(field s a)` and `(field s b)`, are disjoint and fine.
-8. **No implicit conversions** (E0401): `U8`, `U32`, `Bool`, `Nat` and `Fin n` are distinct. Convert with `u8_to_u32`, `u32_to_u8`, `nat_to_u32`, `u32_to_nat`, `fin_to_u32`, `fin_to_nat`. Character literals `'a'` are `U8`.
-9. **Names are global** across all imported files (E0202). `std/` prefixes every name with its module (`str_`, `strmap_`, `json_`, `tls_`, ...); do the same.
-10. **Erased (`0`) things never reach runtime** (E0603): `def`/`theorem` results and `0` parameters exist only for types and proofs.
+8. **`add` vs `add32` vs `nat_add`.** `add` (and `ltb`, `Lt`) are prelude `def`s on `Nat`, usable only in types and proofs. At runtime, use `add32` for `U32` and `nat_add` for a runtime `Nat`.
+9. **No implicit conversions** (E0401): `U8`, `U32`, `Bool`, `Nat` and `Fin n` are distinct. Convert with `u8_to_u32`, `u32_to_u8`, `nat_to_u32`, `u32_to_nat`, `fin_to_u32`, `fin_to_nat`. Character literals `'a'` are `U8`.
+10. **Names are global** across all imported files (E0202). `std/` prefixes every name with its module (`str_`, `strmap_`, `json_`, `tls_`, ...); do the same.
+11. **Erased (`0`) things never reach runtime** (E0603): `def`/`theorem` results and `0` parameters exist only for types and proofs.
 
 ## Declarations
 

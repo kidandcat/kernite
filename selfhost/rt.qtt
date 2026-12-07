@@ -2293,7 +2293,11 @@
           (then
             (err_append_str (inout c) "'")
             (err_append_span (inout c) hsp)
-            (err_append_str (inout c) "' is a def (erased, compile-time only) and cannot be called at runtime; use it only in 0 positions"))
+            (err_append_str (inout c) "' is a def (erased, compile-time only) and cannot be called at runtime; use it only in 0 positions")
+            (let (w is_add) (span_eq_str (read c) hsp "add"))
+            (if is_add (then (err_append_str (inout c) ". At runtime use add32 (U32) or nat_add (Nat)")) (else))
+            (let (w is_ltb) (span_eq_str (read c) hsp "ltb"))
+            (if is_ltb (then (err_append_str (inout c) ". At runtime use lt32 (U32), or if_lt to get a proof")) (else)))
           (else))
         (let (w r) (ExprRes false 0 0 0 false 0))
         (return r))
@@ -2718,16 +2722,37 @@
     (return use_at)))
 
 ; Hoists the nested calls among the kids of call `e` from index `start` on.
+; Primitives take bare places; (read p) and (inout p) are accepted too and
+; unwrapped here, so the user-fn call style works everywhere.
 (fn anf_flatten_args (params (inout c Comp) (w e U32) (w start U32)) (ret U32)
   (body
     (let (w hsp) (sexp_head_span (read c) e))
     (let (w n) (sexp_list_len (read c) e))
+    (let (w prims) (rt_primitive_names))
+    (let (w head_prim) (span_in_word_list (read c) hsp prims))
     (var cur U32 e)
     (var i U32 start)
     (while true
       (let (w done) (ge32 i n))
       (if done (then (break)) (else))
-      (let (w k) (sexp_list_get (read c) e i))
+      (let (w k0) (sexp_list_get (read c) e i))
+      (var k U32 k0)
+      (if head_prim
+        (then
+          (let (w is_rd) (sexp_head_is (read c) k0 "read"))
+          (let (w is_io) (sexp_head_is (read c) k0 "inout"))
+          (let (w is_b) (orb is_rd is_io))
+          (let (w kl) (sexp_list_len (read c) k0))
+          (let (w two) (eq32 kl 2))
+          (let (w unwrap) (andb is_b two))
+          (if unwrap
+            (then
+              (let (w inner) (sexp_list_get (read c) k0 1))
+              (assign k inner)
+              (let (w nc0) (sexp_replace_kid (inout c) cur i inner))
+              (assign cur nc0))
+            (else)))
+        (else))
       (let (w is_call0) (anf_is_call (read c) k))
       (let (w is_unk) (anf_is_unknown_call (read c) k))
       (let (w is_call) (orb is_call0 is_unk))
