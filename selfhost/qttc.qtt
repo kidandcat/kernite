@@ -527,6 +527,11 @@
       (then
         (buf_push_str (inout (field c out_c)) "static inline bool qtt_write_buf(FILE* f, const DynBuf_uint8_t* restrict b) {\n    if (b->len == 0u) return true;\n    return fwrite(b->data, 1u, (size_t)b->len, f) == (size_t)b->len;\n}\n\n"))
       (else))
+    (let (w _a133b) (get c used_remove_file))
+    (if _a133b
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool qtt_remove_file(const DynBuf_uint8_t* restrict p) {\n    size_t alloc_n = (size_t)p->len + (size_t)1u;\n    if (alloc_n == 0u) return false;\n    char* path = (char*)malloc(alloc_n);\n    if (!path) return false;\n    for (uint32_t i = 0u; i < p->len; i++) ((unsigned char*)path)[i] = p->data[i];\n    path[p->len] = '\\0';\n    int rc = remove(path);\n    free(path);\n    return rc == 0;\n}\n\n"))
+      (else))
     (let (w _a134) (get c used_argv_push))
     (if _a134
       (then
@@ -596,10 +601,13 @@
         (dbuf_free in_path)
         (return 2))
       (else))
+    (let (1 norm_in) (dbuf_new U8 128))
+    (path_normalize (read in_path) (inout norm_in))
     (let (1 base_dir) (dbuf_new U8 128))
-    (path_dirname (read in_path) (inout base_dir))
+    (path_dirname (read norm_in) (inout base_dir))
     (let (1 comp) (comp_new))
-    (let (w ip_sp) (pool_intern_buf (inout comp) (read in_path)))
+    (let (w ip_sp) (pool_intern_buf (inout comp) (read norm_in)))
+    (dbuf_free norm_in)
     (dbuf_push (field comp visited_imports) ip_sp)
     (let (w ok) (compile_program (inout comp) (read src) (read base_dir)))
     (dbuf_free src)

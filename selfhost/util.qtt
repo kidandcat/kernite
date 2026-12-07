@@ -468,3 +468,125 @@
       (dbuf_push out ch)
       (let (w j2) (add32 j 1))
       (assign j j2))))
+
+(fn path_normalize (params (read raw (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w n) (dbuf_len raw))
+    (let (w empty) (eq32 n 0))
+    (if empty (then (return)) (else))
+    (let (w b0) (dbuf_get raw 0))
+    (let (w is_abs) (eq8 b0 '/'))
+    (let (1 seg_offs) (dbuf_new U32 16))
+    (let (1 seg_lens) (dbuf_new U32 16))
+    (var i U32 0)
+    (while true
+      (let (w done) (ge32 i n))
+      (if done (then (break)) (else))
+      (let (w ch0) (dbuf_get raw i))
+      (let (w is_sl) (eq8 ch0 '/'))
+      (if is_sl
+        (then
+          (let (w i2) (add32 i 1))
+          (assign i i2)
+          (continue))
+        (else))
+      (let (w start) i)
+      (while true
+        (let (w eof) (ge32 i n))
+        (if eof (then (break)) (else))
+        (let (w ch) (dbuf_get raw i))
+        (let (w sl) (eq8 ch '/'))
+        (if sl (then (break)) (else))
+        (let (w i2) (add32 i 1))
+        (assign i i2))
+      (let (w slen) (sub32 i start))
+      (var is_dot Bool false)
+      (let (w len1) (eq32 slen 1))
+      (if len1
+        (then
+          (let (w c0) (dbuf_get raw start))
+          (let (w d1) (eq8 c0 '.'))
+          (assign is_dot d1))
+        (else))
+      (if is_dot (then (continue)) (else))
+      (var is_dotdot Bool false)
+      (let (w len2) (eq32 slen 2))
+      (if len2
+        (then
+          (let (w c0) (dbuf_get raw start))
+          (let (w c1_idx) (add32 start 1))
+          (let (w c1) (dbuf_get raw c1_idx))
+          (let (w d0) (eq8 c0 '.'))
+          (let (w d1) (eq8 c1 '.'))
+          (let (w d01) (andb d0 d1))
+          (assign is_dotdot d01))
+        (else))
+      (if is_dotdot
+        (then
+          (let (w scnt) (dbuf_len seg_offs))
+          (let (w has_prev) (gt32 scnt 0))
+          (var can_pop Bool false)
+          (if has_prev
+            (then
+              (let (w top_idx) (sub32 scnt 1))
+              (let (w poff) (dbuf_get seg_offs top_idx))
+              (let (w plen) (dbuf_get seg_lens top_idx))
+              (let (w plen2) (eq32 plen 2))
+              (var prev_dd Bool false)
+              (if plen2
+                (then
+                  (let (w p0) (dbuf_get raw poff))
+                  (let (w p1_idx) (add32 poff 1))
+                  (let (w p1) (dbuf_get raw p1_idx))
+                  (let (w pd0) (eq8 p0 '.'))
+                  (let (w pd1) (eq8 p1 '.'))
+                  (let (w pd01) (andb pd0 pd1))
+                  (assign prev_dd pd01))
+                (else))
+              (let (w not_dd) (notb prev_dd))
+              (assign can_pop not_dd))
+            (else))
+          (if can_pop
+            (then
+              (let (w _) (dbuf_pop seg_offs))
+              (let (w _2) (dbuf_pop seg_lens)))
+            (else
+              (let (w not_abs) (notb is_abs))
+              (if not_abs
+                (then
+                  (dbuf_push seg_offs start)
+                  (dbuf_push seg_lens slen))
+                (else)))))
+        (else
+          (dbuf_push seg_offs start)
+          (dbuf_push seg_lens slen))))
+    (if is_abs (then (dbuf_push out '/')) (else))
+    (let (w cnt) (dbuf_len seg_offs))
+    (let (w zcnt) (eq32 cnt 0))
+    (let (w not_abs2) (notb is_abs))
+    (let (w need_dot) (andb zcnt not_abs2))
+    (if need_dot
+      (then (dbuf_push out '.'))
+      (else
+        (var k U32 0)
+        (while true
+          (let (w done) (ge32 k cnt))
+          (if done (then (break)) (else))
+          (let (w gt0) (gt32 k 0))
+          (if gt0 (then (dbuf_push out '/')) (else))
+          (let (w soff) (dbuf_get seg_offs k))
+          (let (w slen) (dbuf_get seg_lens k))
+          (var j U32 0)
+          (while true
+            (let (w jdone) (ge32 j slen))
+            (if jdone (then (break)) (else))
+            (let (w pos) (add32 soff j))
+            (let (w ch) (dbuf_get raw pos))
+            (dbuf_push out ch)
+            (let (w j2) (add32 j 1))
+            (assign j j2))
+          (let (w k2) (add32 k 1))
+          (assign k k2))))
+    (dbuf_free seg_offs)
+    (dbuf_free seg_lens)))

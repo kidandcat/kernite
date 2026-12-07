@@ -297,6 +297,7 @@
   (used_open_file Bool)
   (used_read_byte Bool)
   (used_write_buf Bool)
+  (used_remove_file Bool)
   (used_args Bool)
   (used_argv_push Bool)
   (dbuf_types (DynBuf U32))
@@ -379,7 +380,7 @@
       false 0 0
       0 0 0 0 false 0 0 1
       locals rt_env rt_types rt_names loop_scopes cnames fn_out
-      false false false false false false false false
+      false false false false false false false false false
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str))
     (return c)))
@@ -395,7 +396,7 @@
       _ _ _
       _ _ _ _ _ _ _ _
       locals rt_env rt_types rt_names loop_scopes cnames fn_out
-      _ _ _ _ _ _ _ _
+      _ _ _ _ _ _ _ _ _
       dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
       tmp_u32 tmp_str))
     (dbuf_free pool)

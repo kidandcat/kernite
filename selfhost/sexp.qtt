@@ -560,41 +560,85 @@
               (err_at (inout c) arg "import expects a string path")
               (return false))
             (else))
-          (let (1 full_path) (dbuf_new U8 64))
-          (buf_push_buf (inout full_path) (read base_dir))
-          (span_push_to (read c) (inout full_path) rel_sp)
-          (let (w fp_span) (pool_intern_buf (inout c) (read full_path)))
-          (let (w seen) (is_visited_import (read c) fp_span))
-          (if seen
+          (let (w rel_span) (dbuf_get (field c spans) rel_sp))
+          (let (w rel_len) (get rel_span len))
+          (let (w rel_off) (get rel_span off))
+          (var is_abs_rel Bool false)
+          (let (w has_rel) (gt32 rel_len 0))
+          (if has_rel
             (then
-              (dbuf_free full_path))
+              (let (w rb0) (dbuf_get (field c pool) rel_off))
+              (let (w is_sl) (eq8 rb0 '/'))
+              (assign is_abs_rel is_sl))
+            (else))
+          (let (1 raw1) (dbuf_new U8 64))
+          (let (w not_abs_rel) (notb is_abs_rel))
+          (if not_abs_rel (then (buf_push_buf (inout raw1) (read base_dir))) (else))
+          (span_push_to (read c) (inout raw1) rel_sp)
+          (let (1 cand) (dbuf_new U8 64))
+          (path_normalize (read raw1) (inout cand))
+          (dbuf_free raw1)
+          (let (w fp1) (pool_intern_buf (inout c) (read cand)))
+          (var fp_span U32 fp1)
+          (let (w seen1) (is_visited_import (read c) fp_span))
+          (if seen1
+            (then
+              (dbuf_free cand))
             (else
-              (dbuf_push (field c visited_imports) fp_span)
               (let (1 sub_src) (dbuf_new U8 4096))
-              (let (w rok) (read_file_to_buf (read full_path) (inout sub_src)))
-              (if rok
-                (then)
-                (else
+              (let (w rok1) (read_file_to_buf (read cand) (inout sub_src)))
+              (var rok Bool rok1)
+              (var already_seen Bool false)
+              (let (w not_rok) (notb rok))
+              (let (w bdir_len) (dbuf_len base_dir))
+              (let (w has_bdir) (gt32 bdir_len 0))
+              (let (w try_fb1) (andb not_rok not_abs_rel))
+              (let (w try_fb) (andb try_fb1 has_bdir))
+              (if try_fb
+                (then
+                  (let (1 rel_buf) (dbuf_new U8 64))
+                  (span_push_to (read c) (inout rel_buf) rel_sp)
+                  (path_normalize (read rel_buf) (inout cand))
+                  (dbuf_free rel_buf)
+                  (let (w fp2) (pool_intern_buf (inout c) (read cand)))
+                  (assign fp_span fp2)
+                  (let (w seen2) (is_visited_import (read c) fp_span))
+                  (if seen2
+                    (then (assign already_seen true))
+                    (else
+                      (let (w rok2) (read_file_to_buf (read cand) (inout sub_src)))
+                      (assign rok rok2))))
+                (else))
+              (if already_seen
+                (then
                   (dbuf_free sub_src)
-                  (dbuf_free full_path)
-                  (err_at (inout c) d "cannot import file")
-                  (return false)))
-              (let (1 sub_dir) (dbuf_new U8 64))
-              (path_dirname (read full_path) (inout sub_dir))
-              (dbuf_free full_path)
-              (let (1 sub_forms) (dbuf_new U32 64))
-              (let (w pok) (parse_src (inout c) (read sub_src) (inout sub_forms)))
-              (dbuf_free sub_src)
-              (if pok
-                (then)
+                  (dbuf_free cand))
                 (else
+                  (let (w fail_read) (notb rok))
+                  (if fail_read
+                    (then
+                      (dbuf_free sub_src)
+                      (dbuf_free cand)
+                      (err_at (inout c) d "cannot import file")
+                      (return false))
+                    (else))
+                  (dbuf_push (field c visited_imports) fp_span)
+                  (let (1 sub_dir) (dbuf_new U8 64))
+                  (path_dirname (read cand) (inout sub_dir))
+                  (dbuf_free cand)
+                  (let (1 sub_forms) (dbuf_new U32 64))
+                  (let (w pok) (parse_src (inout c) (read sub_src) (inout sub_forms)))
+                  (dbuf_free sub_src)
+                  (if pok
+                    (then)
+                    (else
+                      (dbuf_free sub_forms)
+                      (dbuf_free sub_dir)
+                      (return false)))
+                  (let (w eok) (expand_imports (inout c) (read sub_forms) (read sub_dir) (inout out_forms)))
                   (dbuf_free sub_forms)
                   (dbuf_free sub_dir)
-                  (return false)))
-              (let (w eok) (expand_imports (inout c) (read sub_forms) (read sub_dir) (inout out_forms)))
-              (dbuf_free sub_forms)
-              (dbuf_free sub_dir)
-              (if eok (then) (else (return false))))))
+                  (if eok (then) (else (return false))))))))
         (else
           (dbuf_push out_forms d)))
       (let (w i2) (add32 i 1))
