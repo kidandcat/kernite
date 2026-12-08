@@ -16,11 +16,11 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ---
 
-## Modules available in v1 + v2 + v3 + v4 + v5 + v6 (26 modules, 23,571 lines)
+## Modules available in v1 + v2 + v3 + v4 + v5 + v6 (26 modules, 24,187 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
-| [`result.kn`](result.kn) | 334 | *(none — zero-heap)* | `ErrCode`, `Ord`, signed integers `SInt`, `Opt*` and `Res*` |
+| [`result.kn`](result.kn) | 349 | *(none — zero-heap)* | `ErrCode`, `Ord`, signed integers `SInt`, `Opt*` and `Res*` |
 | [`str.kn`](str.kn) | 1,104 | `result.kn` | `StrSpan`, `(Opt (DynBuf U8))`, `(Res (DynBuf U8))`, ASCII, comparison, search, slicing, parsing and formatting, FNV-1a |
 | [`map.kn`](map.kn) | 914 | `result.kn`, `str.kn` | `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) with open addressing and compaction |
 | [`json.kn`](json.kn) | 1,454 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors and compact/pretty serializer |
@@ -44,8 +44,8 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 | [`env.kn`](env.kn) | 137 | `result.kn`, `str.kn` (+ `getenv`, `sigaction`) | Environment variables (`env_get`, `env_get_u32`, `env_get_bool`, defaults) and pollable signal flags (`sig_watch_shutdown`, `sig_shutdown_requested`, `sig_take`; SIGINT/SIGTERM/SIGHUP, SIGPIPE ignored) for services |
 | [`ws.kn`](ws.kn) | 736 | `result.kn`, `str.kn`, `net.kn`, `crypto.kn`, `http.kn` | WebSockets (RFC 6455): handshake (client request, `Sec-WebSocket-Accept`, server 101), frame codec (text/binary/ping/pong/close, masking, 7/16/64-bit lengths, fragmentation, UTF-8), linear `WsConn` and `WsEvent`, blocking (`ws_recv`) and event-loop (`ws_feed`/`ws_next`) APIs |
 | [`time.kn`](time.kn) | 282 | `result.kn`, `str.kn` (+ `<time.h>`) | Unix/monotonic clock, leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
-| [`pager.kn`](pager.kn) | 820 | `result.kn`, `str.kn`, `fs.kn` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, CRC32 IEEE 802.3, WAL (`-wal`), `begin`/`commit`/`rollback` transactions, crash recovery and `checkpoint` |
-| [`db.kn`](db.kn) | 3,663 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) |
+| [`pager.kn`](pager.kn) | 807 | `result.kn`, `str.kn`, `fs.kn` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, 256-entry table CRC32 IEEE 802.3, WAL (`-wal`), `SyncFull`/`SyncNormal`, auto-checkpoint, bounded zero-copy page cache, `begin`/`commit`/`rollback`, crash recovery and `checkpoint` |
+| [`db.kn`](db.kn) | 4,277 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `CREATE/DROP INDEX`, `PRAGMA`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions, automatic PK & secondary in-memory indexes, in-place `UPDATE`) |
 
 ---
 
@@ -62,7 +62,7 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 * **Main functions**:
   * `err_code_id`, `err_code_eq`, `err_code_str`
   * `ord_id`, `ord_eq`, `ord_is_lt`, `ord_is_eq`, `ord_is_gt`
-  * `sint_zero`, `sint_pos`, `sint_neg`, `sint_is_zero`, `sint_is_neg`, `sint_mag`, `sint_eq`, `sint_lt`, `sint_cmp`
+  * `sint_zero`, `sint_pos`, `sint_neg`, `sint_is_zero`, `sint_is_neg`, `sint_mag`, `sint_to_f64`, `f64_to_sint`, `sint_eq`, `sint_lt`, `sint_cmp`
   * `opt_<t>_is_some`, `opt_<t>_unwrap_or`; `res_<t>_is_ok`, `res_<t>_unwrap_or`, `res_<t>_err`; `res_unit_is_ok`, `res_unit_err`.
 
 ### `std/str.kn`
@@ -287,16 +287,18 @@ Standard library **100% built in pure Kernite**, with no `extern` to third-party
 
 ### `std/pager.kn`
 
-* **Format and checksums**: fixed **4096 B** pages (`pager_page_size`), `crc32_buf_range`, `crc32_buf` (IEEE 802.3) and a WAL at `<path>-wal` with CRC32 frames (only complete transactions up to the most recent commit frame are accepted; truncated or corrupt tails are ignored/truncated on reopen).
+* **Format and checksums**: fixed **4096 B** pages (`pager_page_size`), `crc32_buf_range`, `crc32_buf` (IEEE 802.3, accelerated via 256-entry lookup table on `Pager`), coalesced single-write WAL commits at `<path>-wal` with CRC32 frames (only complete transactions up to the most recent commit frame are accepted; truncated or corrupt tails are ignored/truncated on reopen).
+* **Durability, auto-checkpoint and page cache**: `PagerSync` (`SyncFull` default — `fsync` per commit; `SyncNormal` — no per-commit `fsync`, syncing on `checkpoint` and `pager_close` like SQLite WAL `synchronous=NORMAL`), configurable WAL auto-checkpoint threshold (default 256 frames, `0` disables), and a bounded 512-page in-memory cache with zero-copy offset lookup (`pager_get_cached_off`).
 * **Linear types**: `Pager`, `(Res Pager)` (`res_pager_free`).
-* **Lifecycle and transactions**: `pager_open_buf`, `pager_open_str`, `pager_close`, `pager_page_count`, `pager_meta0`, `pager_meta1`, `pager_meta2`, `pager_commit_seq`, `pager_wal_frames`, `pager_in_tx`, `pager_begin_tx`, `pager_set_meta`, `pager_alloc_page`, `pager_read_page`, `pager_write_page`, `pager_rollback_tx`, `pager_commit_tx`, `pager_checkpoint`.
+* **Lifecycle and transactions**: `pager_open_buf`, `pager_open_str`, `pager_close`, `pager_page_count`, `pager_meta0`, `pager_meta1`, `pager_meta2`, `pager_commit_seq`, `pager_checkpoint_seq`, `pager_wal_frames`, `pager_in_tx`, `pager_set_sync_mode`, `pager_sync_mode`, `pager_set_auto_checkpoint`, `pager_auto_checkpoint`, `pager_get_cached_off`, `pager_begin_tx`, `pager_set_meta`, `pager_alloc_page`, `pager_read_page`, `pager_write_page`, `pager_rollback_tx`, `pager_commit_tx`, `pager_checkpoint`.
 
 ### `std/db.kn`
 
 * **Types**: `DbColType` (`DbNull`, `DbInt`, `DbText`, `DbBool`), `Db linear`, `(Res Db)` (`res_db_free`), `DbResult linear`, `(Res DbResult)` (`db_result_free`, `res_db_result_free`).
-* **Connection and transactions**: `db_open_buf`, `db_open_str`, `db_close`, `db_begin`, `db_commit`, `db_rollback`, `db_checkpoint`.
+* **Connection, tuning and transactions**: `db_open_buf`, `db_open_str`, `db_close`, `db_set_sync_mode`, `db_set_auto_checkpoint`, `db_wal_frames`, `db_checkpoint_seq`, `db_index_count`, `db_begin`, `db_commit`, `db_rollback`, `db_checkpoint`.
 * **Built-in persistent KV**: `db_kv_put_buf`, `db_kv_put_str`, `db_kv_get_buf`, `db_kv_get_str`, `db_kv_delete_buf`, `db_kv_delete_str`, `db_kv_count`.
-* **Built-in SQL engine on top of `Pager`**: `db_exec`, `db_exec_buf` (`CREATE TABLE (... [PRIMARY KEY])`, `DROP TABLE`, `INSERT INTO ... VALUES ...`, `SELECT ... [WHERE ...] [ORDER BY ... [ASC|DESC]] [LIMIT ...] [OFFSET ...]`, `SELECT COUNT(*)`, `UPDATE ... SET ... [WHERE ...]`, `DELETE FROM ... [WHERE ...]`, `BEGIN [TRANSACTION]`, `COMMIT`, `ROLLBACK`, `CHECKPOINT`).
+* **Built-in SQL engine on top of `Pager`**: `db_exec`, `db_exec_buf` (`CREATE TABLE (... [PRIMARY KEY])`, `DROP TABLE`, `CREATE INDEX [IF NOT EXISTS] name ON tbl (col)`, `DROP INDEX [IF EXISTS] name`, `PRAGMA synchronous = NORMAL|FULL`, `PRAGMA wal_autocheckpoint = N`, `INSERT INTO ... VALUES ...`, `SELECT ... [WHERE ...] [ORDER BY ... [ASC|DESC]] [LIMIT ...] [OFFSET ...]`, `SELECT COUNT(*)`, `UPDATE ... SET ... [WHERE ...]`, `DELETE FROM ... [WHERE ...]`, `BEGIN [TRANSACTION]`, `COMMIT`, `ROLLBACK`, `CHECKPOINT`).
+* **Indexing and in-place updates**: automatic O(1) in-memory `PRIMARY KEY` index plus persisted secondary indexes (`CREATE INDEX`, used by `SELECT`/`UPDATE`/`DELETE` on `=` / `AND` / `OR` predicates and by `INSERT`/`UPDATE` PK uniqueness checks), zero-copy reads from the pager page cache, and in-place `UPDATE` when the updated record fits in its existing slot (zero tombstones, zero catalog rewrites when table metadata is unchanged).
 * **Reading results**: `db_result_rows_affected`, `db_result_col_count`, `db_result_row_count`, `db_result_col_name_push`, `db_result_cell_type`, `db_result_cell_is_null`, `db_result_cell_sint`, `db_result_cell_u32`, `db_result_cell_bool`, `db_result_cell_text_push`.
 
 ```lisp
