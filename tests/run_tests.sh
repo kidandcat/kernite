@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=65
+TOTAL=66
 
 check_no_runtime() {
     local cfile="$1"
@@ -4622,7 +4622,7 @@ assert_fails int_untyped_neg "$(int_main '(let (w x) -5)')" "an untyped literal 
 assert_fails int_too_big "$(int_main '(let (w x U64) 18446744073709551616)')" "integer literal does not fit in 64 bits"
 assert_fails int_mix "$(int_main '(let (w a U64) 5) (let (w x U32) a)')" "expected U32, found U64"
 assert_fails int_hint "$(int_main '(let (w a U64) 5) (let (w x U32) a)')" "(cast T x)"
-assert_fails int_cast_bool "$(int_main '(let (w x) (cast Bool 1))')" "cast/fits target must be an integer type"
+assert_fails int_cast_bool "$(int_main '(let (w x) (cast Bool 1))')" "cast/fits target must be a numeric type"
 assert_fails int_fn_name "(fn add64 (params (w a U32)) (ret U32) (body (return a)))
 $(int_main '')" "'add64' is already defined as a builtin integer primitive"
 assert_fails int_struct_name "(struct I64 (v U32))
@@ -4784,7 +4784,7 @@ $(int_main '')" "a runtime Fn value cannot be applied in a type or proof"
 assert_fails fn_linear_env_leak "$FCLO
 $(int_main '(let (1 b) (dbuf_new U32 4)) (let (1 cl) (Clo b pl))')" "Linear variable 'cl'"
 assert_fails fn_linear_env_var "$FCLO
-$(int_main '(let (1 b) (dbuf_new U32 4)) (var cl (Clo (DynBuf U32)) (Clo b pl))')" "var holds an integer (U8 U16 U32 U64 I32 I64), Bool, Str, a Fn, or a non-linear struct/enum"
+$(int_main '(let (1 b) (dbuf_new U32 4)) (var cl (Clo (DynBuf U32)) (Clo b pl))')" "var holds a number (U8 U16 U32 U64 I32 I64 F64), Bool, Str, a Fn, or a non-linear struct/enum"
 assert_fails fn_unknown_value "$(int_main '(let (w f) incc)')" "incc"
 echo "  [53/$TOTAL] ok: first_class_fns (Fn pointers, fn names as values, indirect calls with modes and exclusivity, closures with explicit (linear) environment, logic rejects Fn application)"
 
@@ -5130,6 +5130,9 @@ unit_suite 64 ws_test "10 passed, 0 failed" "std_ws (SHA-1 FIPS vectors, Base64,
 
 # 65. db_opt_test: std/pager SyncNormal, auto-checkpoint, page cache; std/db PK/secondary indexes, PRAGMA, in-place UPDATE.
 unit_suite 65 db_opt_test "3 passed, 0 failed" "std_db_opt (SyncNormal + close sync, auto-checkpoint, page cache, PRAGMA, in-place UPDATE, CREATE/DROP INDEX, OR/AND index scans, rollback consistency)"
+
+# 66. f64_test: native IEEE 754 F64 (literals, arithmetic, math, NaN/Inf, bitcasts, total cast/fits, formatting/parsing, containers).
+unit_suite 66 f64_test "4 passed, 0 failed" "f64_native (IEEE 754 literals, arith/math, NaN/Inf/finite, bitcasts, saturating cast/fits with U8..I64/SInt, format/parse, structs/generics/DynBuf/Fn)"
 
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against

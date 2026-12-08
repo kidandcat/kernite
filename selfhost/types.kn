@@ -8,6 +8,7 @@
   (SkAtom)
   (SkNum)
   (SkNeg)
+  (SkFloat)
   (SkStr)
   (SkList))
 
@@ -51,6 +52,7 @@
   (TmU32)
   (TmU8)
   (TmInt)
+  (TmF64)
   (TmBool)
   (TmUnit)
   (TmStr)
@@ -60,6 +62,7 @@
   (TmLit)
   (TmBoolLit)
   (TmStrLit)
+  (TmFloatLit)
   (TmTT)
   (TmEq)
   (TmRefl)
@@ -98,6 +101,7 @@
   (VlU32)
   (VlU8)
   (VlInt)
+  (VlF64)
   (VlBool)
   (VlUnit)
   (VlStr)
@@ -107,6 +111,7 @@
   (VlLit)
   (VlBoolLit)
   (VlStrLit)
+  (VlFloatLit)
   (VlTT)
   (VlEq)
   (VlRefl)
@@ -437,6 +442,8 @@
   (label_ctr U32)
   ; Signed integer helpers needed by the program (see int_helper_idx).
   (int_used U32)
+  ; F64 helpers/headers needed by the program (bitmask).
+  (f64_used U32)
   ; Generic templates, instances being declared (recursion guard), template
   ; checking mode, and the expected type for the next ANF temporary.
   (generics (DynBuf GenericDef))
@@ -538,7 +545,7 @@
         false false false false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 generics gen_stack false 4294967295
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295
         inds ind_ctors metas 0 0 0))
     (return c)))
 
@@ -560,7 +567,7 @@
         _ _ _ _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ generics gen_stack _ _
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _
         inds ind_ctors metas _ _ _))
     (dbuf_free inds)
     (dbuf_free ind_ctors)

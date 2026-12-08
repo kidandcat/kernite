@@ -907,6 +907,7 @@
       (SkNum (if (andb (eq32 a 4294967295) (eq32 b 4294967295))
           (then (err_at (inout c) e "Nat literal does not fit: numerals in types and proofs go up to 18446744073709551614") (return (InferRes 0 0)))) (let (w tm) (core_nat_term64 (inout c) a b)) (let (w ty) (mk_val (inout c) VlNat 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
       (SkNeg (err_at (inout c) e "a negative literal needs a signed type: annotate it, e.g. (the I32 -5)") (return (InferRes 0 0)))
+      (SkFloat (let (w tm) (mk_term (inout c) TmFloatLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlF64 0 0 0 0)) (return (InferRes tm ty)))
       (SkStr (let (w tm) (mk_term (inout c) TmStrLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlStr 0 0 0 0)) (let (w r) (InferRes tm ty)) (return r))
       (SkAtom (let (w r) (elab_infer_atom (inout c) ctx e a)) (return r))
       (SkList (let (w empty) (eq32 b 0)) (if empty
@@ -1263,6 +1264,8 @@
     (let (w ik) (int_kind_by_name (read c) sp))
     (if (ne32 ik 0)
       (then (let (w t) (mk_term (inout c) TmInt ik 0 0 0)) (return (InferRes t vtype))))
+    (if (span_eq_str (read c) sp "F64")
+      (then (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return (InferRes t vtype))))
     (let (w i5) (span_eq_str (read c) sp "Bool"))
     (if i5
       (then (let (w t) (mk_term (inout c) TmBool 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))

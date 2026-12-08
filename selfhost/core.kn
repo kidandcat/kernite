@@ -262,6 +262,9 @@
       (TmInt
         (let (w v) (mk_val (inout c) VlInt a 0 0 0))
         (return v))
+      (TmF64
+        (let (w v) (mk_val (inout c) VlF64 0 0 0 0))
+        (return v))
       (TmLit
         (let (w v) (mk_val (inout c) VlLit a b cc 0))
         (return v))
@@ -270,6 +273,9 @@
         (return v))
       (TmStrLit
         (let (w v) (mk_val (inout c) VlStrLit a 0 0 0))
+        (return v))
+      (TmFloatLit
+        (let (w v) (mk_val (inout c) VlFloatLit a 0 0 0))
         (return v))
       (TmTT
         (let (w v) (mk_val (inout c) VlTT 0 0 0 0))
@@ -890,9 +896,11 @@
         (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
         (return t))
       (VlInt (let (w t) (mk_term (inout c) TmInt a 0 0 0)) (return t))
+      (VlF64 (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return t))
       (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
       (VlBoolLit (let (w t) (mk_term (inout c) TmBoolLit a 0 0 0)) (return t))
       (VlStrLit (let (w t) (mk_term (inout c) TmStrLit a 0 0 0)) (return t))
+      (VlFloatLit (let (w t) (mk_term (inout c) TmFloatLit a 0 0 0)) (return t))
       (VlTT (let (w t) (mk_term (inout c) TmTT 0 0 0 0)) (return t))
       (VlEq
         (let (w qa) (core_quote (inout c) d a))
@@ -1135,6 +1143,10 @@
         (match tb
           (VlStrLit (let (w ok) (span_eq (read c) aa ab)) (return ok))
           (_ (return false))))
+      (VlFloatLit
+        (match tb
+          (VlFloatLit (let (w ok) (span_eq (read c) aa ab)) (return ok))
+          (_ (return false))))
       (VlDynBuf
         (match tb
           (VlDynBuf (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
@@ -1223,6 +1235,7 @@
       (VlU32 (match tb (VlU32 (return true)) (_ (return false))))
       (VlU8 (match tb (VlU8 (return true)) (_ (return false))))
       (VlInt (match tb (VlInt (return (eq32 aa ab))) (_ (return false))))
+      (VlF64 (match tb (VlF64 (return true)) (_ (return false))))
       (VlBool (match tb (VlBool (return true)) (_ (return false))))
       (VlUnit (match tb (VlUnit (return true)) (_ (return false))))
       (VlStr (match tb (VlStr (return true)) (_ (return false))))
@@ -1625,6 +1638,7 @@
         (show_term_to_buf (read c) a (inout names) (inout dst))
         (dbuf_push dst ')'))
       (TmInt (buf_push_str (inout dst) (int_kind_name a)))
+      (TmF64 (buf_push_str (inout dst) "F64"))
       (TmLit
         (if (ne32 cc 0) (then (dbuf_push dst '-')))
         (buf_push_u64 (inout dst) b a))
@@ -1635,6 +1649,8 @@
         (dbuf_push dst '"')
         (span_push_to (read c) (inout dst) a)
         (dbuf_push dst '"'))
+      (TmFloatLit
+        (span_push_to (read c) (inout dst) a))
       (TmTT (buf_push_str (inout dst) "unit"))
       (TmEq
         (buf_push_str (inout dst) "(Eq ")

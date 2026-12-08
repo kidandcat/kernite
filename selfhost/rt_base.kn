@@ -61,6 +61,7 @@
       (VlFin (let (w sp) (pool_intern_str (inout c) "uint32_t")) (return sp))
       (VlU8 (let (w sp) (pool_intern_str (inout c) "uint8_t")) (return sp))
       (VlInt (let (w sp) (pool_intern_str (inout c) (int_kind_ctype a))) (return sp))
+      (VlF64 (let (w sp) (pool_intern_str (inout c) "double")) (return sp))
       (VlBool (let (w sp) (pool_intern_str (inout c) "bool")) (return sp))
       (VlUnit (let (w sp) (pool_intern_str (inout c) "void")) (return sp))
       (VlStr (let (w sp) (pool_intern_str (inout c) "KnStr")) (return sp))
@@ -1053,6 +1054,7 @@
     (match k
       (SkNum (let (w r) (rt_num_atom (inout c) s has_exp exp_v false)) (return r))
       (SkNeg (let (w r) (rt_num_atom (inout c) s has_exp exp_v true)) (return r))
+      (SkFloat (let (1 tmp) (dbuf_new U8 32)) (dbuf_push tmp '(') (span_push_to (read c) (inout tmp) a) (dbuf_push tmp ')') (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w tm) (mk_term (inout c) TmFloatLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlF64 0 0 0 0)) (return (AtomRes tm ty csp)))
       (SkStr (set! c used_str true) (let (w sp) (dbuf_get (field c spans) a)) (let (1 tmp) (dbuf_new U8 64)) (buf_push_str (inout tmp) "(KnStr){(const uint8_t*)") (buf_push_c_escaped (inout tmp) (read (field c pool)) sp) (buf_push_str (inout tmp) ", ") (let (w _a27) (get sp len)) (buf_push_u32 (inout tmp) _a27) (buf_push_str (inout tmp) "u}") (let (w csp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (let (w tm) (mk_term (inout c) TmStrLit a 0 0 0)) (let (w ty) (mk_val (inout c) VlStr 0 0 0 0)) (let (w r) (AtomRes tm ty csp)) (return r))
       (SkAtom (let (w is_tr) (span_eq_str (read c) a "true")) (if is_tr
           (then

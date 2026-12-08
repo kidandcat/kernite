@@ -149,6 +149,21 @@
     (let (w m) (get x mag))
     (return m)))
 
+; Convert SInt <-> F64 (total, saturating on out-of-range/NaN).
+(fn sint_to_f64 (params (w x SInt)) (ret F64)
+  (body
+    (let (w m) (cast F64 (get x mag)))
+    (if (sint_is_neg x)
+      (then (return (negf64 m)))
+      (else (return m)))))
+
+(fn f64_to_sint (params (w x F64)) (ret SInt)
+  (body
+    (if (f64_is_nan x) (then (return (sint_zero))))
+    (if (ltf64 x 0.0)
+      (then (return (sint_neg (cast U32 (negf64 x)))))
+      (else (return (sint_pos (cast U32 x)))))))
+
 (fn sint_eq (params (w a SInt) (w b SInt)) (ret Bool)
   (body
     (let (w ma) (get a mag))

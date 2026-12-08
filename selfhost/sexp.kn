@@ -120,6 +120,8 @@
       (SkNeg
         (dbuf_push dst '-')
         (buf_push_u64 (inout dst) b a))
+      (SkFloat
+        (span_push_to (read c) (inout dst) a))
       (SkStr
         (let (w sp) (dbuf_get (field c spans) a))
         (buf_push_c_escaped (inout dst) (read (field c pool)) sp))
@@ -260,6 +262,59 @@
     (var kind U32 1)
     (if ovf (then (assign kind 2)))
     (return (NumLex kind neg hi lo))))
+
+; IEEE 754 float literal: optional '-', digits (with optional '_' separators),
+; then either '.' + digits (with optional exponent) or exponent (e/E [+/-] digits).
+(fn lex_float (params (read src (DynBuf U8)) (w start U32) (w len U32)) (ret Bool)
+  (body
+    (let (w end) (add32 start len))
+    (var i U32 start)
+    (if (ge32 i end) (then (return false)))
+    (if (eq8 (dbuf_get src i) '-') (then (assign i (add32 i 1))))
+    (if (ge32 i end) (then (return false)))
+    (if (notb (is_ascii_digit (dbuf_get src i))) (then (return false)))
+    (assign i (add32 i 1))
+    (while (lt32 i end)
+      (let (w ch) (dbuf_get src i))
+      (if (orb (is_ascii_digit ch) (eq8 ch '_'))
+        (then (assign i (add32 i 1)))
+        (else (break))))
+    (var has_dot Bool false)
+    (if (lt32 i end)
+      (then
+        (if (eq8 (dbuf_get src i) '.')
+          (then
+            (assign has_dot true)
+            (assign i (add32 i 1))
+            (if (ge32 i end) (then (return false)))
+            (if (notb (is_ascii_digit (dbuf_get src i))) (then (return false)))
+            (assign i (add32 i 1))
+            (while (lt32 i end)
+              (let (w ch) (dbuf_get src i))
+              (if (orb (is_ascii_digit ch) (eq8 ch '_'))
+                (then (assign i (add32 i 1)))
+                (else (break))))))))
+    (var has_exp Bool false)
+    (if (lt32 i end)
+      (then
+        (let (w ec) (dbuf_get src i))
+        (if (orb (eq8 ec 'e') (eq8 ec 'E'))
+          (then
+            (assign has_exp true)
+            (assign i (add32 i 1))
+            (if (lt32 i end)
+              (then
+                (let (w sc) (dbuf_get src i))
+                (if (orb (eq8 sc '+') (eq8 sc '-')) (then (assign i (add32 i 1))))))
+            (if (ge32 i end) (then (return false)))
+            (if (notb (is_ascii_digit (dbuf_get src i))) (then (return false)))
+            (assign i (add32 i 1))
+            (while (lt32 i end)
+              (let (w ch) (dbuf_get src i))
+              (if (orb (is_ascii_digit ch) (eq8 ch '_'))
+                (then (assign i (add32 i 1)))
+                (else (break))))))))
+    (return (andb (eq32 i end) (orb has_dot has_exp)))))
 
 (fn parse_src (params (inout c Comp) (read src (DynBuf U8)) (inout out_forms (DynBuf U32))) (ret Bool)
   (body
@@ -586,6 +641,21 @@
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id))
         (else
+          (if (lex_float (read src) start tlen)
+            (then
+              (let (w foff) (dbuf_len (field c pool)))
+              (var flen U32 0)
+              (var fj U32 0)
+              (while (lt32 fj tlen)
+                (let (w fch) (dbuf_get src (add32 start fj)))
+                (if (ne8 fch '_')
+                  (then (dbuf_push (field c pool) fch) (assign flen (add32 flen 1))))
+                (assign fj (add32 fj 1)))
+              (let (w fsp) (pool_intern_slice (inout c) foff flen))
+              (let (w fnode) (dbuf_len (field c sexps)))
+              (dbuf_push (field c sexps) (SexpNode SkFloat cur_line cur_col fsp 0 line col))
+              (dbuf_push items_buf fnode)
+              (continue)))
           (let (w pool_off) (dbuf_len (field c pool)))
           (var j U32 0)
           (while true

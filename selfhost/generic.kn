@@ -229,6 +229,7 @@
         (if (eq32 b 0)
           (then (return (mk_val (inout c) VlU32 0 0 0 0)))
           (else (return (mk_val (inout c) VlInt 64 0 0 0)))))
+      (SkFloat (return (mk_val (inout c) VlF64 0 0 0 0)))
       (SkStr (return (mk_val (inout c) VlStr 0 0 0 0)))
       (SkAtom
         (let (w is_t) (span_eq_str (read c) a "true"))
