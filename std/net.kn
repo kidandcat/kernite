@@ -56,6 +56,22 @@
     (let (1 r) (tcp_listen_ipv4 lo port))
     (return r)))
 
+; Opens a TCP listener with SO_REUSEPORT so multiple threads can each run an
+; independent share-nothing PollSet on the same port.
+(fn tcp_listen_reuseport_ipv4 (params (w ipv4_be U32) (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (1 s) (net_tcp_listen_reuseport ipv4_be port))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn tcp_listen_reuseport_loopback (params (w port U32)) (ret (Res Socket))
+  (body
+    (return (tcp_listen_reuseport_ipv4 (net_ipv4_loopback) port))))
+
 (fn tcp_connect_buf (params (read host (DynBuf U8)) (w port U32)) (ret (Res Socket))
   (body
     (let (w hlen) (dbuf_len host))

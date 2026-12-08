@@ -1,0 +1,162 @@
+; Verified bounded linear channels for Kernite (v0.8.0).
+; Zero external dependencies; built on the compiler's linear (Sender T) and
+; (Receiver T) types and POSIX pthread synchronization.
+;
+; Built-in generic types (declared in the compiler prelude):
+;   (struct (ChanPair T) linear (tx (Sender T)) (rx (Receiver T)))
+;   (enum (ChanMsg T) (ChanOk T) (ChanClosed))
+;   (enum (ChanTryRecv T) (TryRecvOk T) (TryRecvEmpty) (TryRecvClosed))
+;   (enum (ChanSend T) (ChanSent) (ChanRejected T))
+;   (enum (ChanTrySend T) (TrySent) (TrySendFull T) (TrySendClosed T))
+;
+; Polymorphic compiler primitives (work for any runtime value or linear type T):
+;   (chan_new T cap)            -> (ChanPair T)
+;   (chan_send tx val)          -> (ChanSend T)      ; consumes val linearly (QTT 1)
+;   (chan_try_send tx val)      -> (ChanTrySend T)   ; consumes val linearly (QTT 1)
+;   (chan_recv rx)              -> (ChanMsg T)
+;   (chan_try_recv rx)          -> (ChanTryRecv T)
+;   (chan_sender_clone tx)      -> (Sender T)        ; MPSC / MPMC
+;   (chan_receiver_clone rx)    -> (Receiver T)      ; SPMC / MPMC
+;   (chan_sender_close tx)      -> Unit              ; consumes tx linearly
+;   (chan_receiver_close rx)    -> Unit              ; consumes rx linearly
+;   (chan_len ep)               -> U32
+;   (chan_cap ep)               -> U32
+
+(import "result.kn")
+
+; ---- U32 Channel Helpers ---------------------------------------------------
+
+; Opens a bounded channel of U32 values with capacity >= 1.
+(fn chan_u32_new (params (w cap U32)) (ret (ChanPair U32))
+  (body
+    (var c U32 cap)
+    (if (eq32 c 0) (then (assign c 1)))
+    (return (chan_new U32 c))))
+
+; Sends a U32 value, returning true on success or false if all receivers closed.
+(fn chan_u32_send (params (inout tx (Sender U32)) (w v U32)) (ret Bool)
+  (body
+    (match (chan_send tx v)
+      (ChanSent (return true))
+      ((ChanRejected _) (return false)))))
+
+; Non-blocking send of a U32 value: OkUnit, ErrFull, or ErrEof (closed).
+(fn chan_u32_try_send (params (inout tx (Sender U32)) (w v U32)) (ret ResUnit)
+  (body
+    (match (chan_try_send tx v)
+      (TrySent (return OkUnit))
+      ((TrySendFull _) (return (ErrUnit ErrFull)))
+      ((TrySendClosed _) (return (ErrUnit ErrEof))))))
+
+; Blocking receive of a U32 value: (Some v) or None when closed and empty.
+(fn chan_u32_recv (params (inout rx (Receiver U32))) (ret (Opt U32))
+  (body
+    (match (chan_recv rx)
+      ((ChanOk v) (return (Some v)))
+      (ChanClosed (return None)))))
+
+; Non-blocking receive of a U32: (Ok (Some v)), (Ok None) if empty, or (Err ErrEof) if closed.
+(fn chan_u32_try_recv (params (inout rx (Receiver U32))) (ret (Res (Opt U32)))
+  (body
+    (match (chan_try_recv rx)
+      ((TryRecvOk v) (return (Ok (Some v))))
+      (TryRecvEmpty (return (Ok None)))
+      (TryRecvClosed (return (Err ErrEof))))))
+
+; Drains all remaining U32 values until closed, closes rx, and returns their U64 sum.
+(fn chan_u32_drain_sum (params (1 rx (Receiver U32))) (ret U64)
+  (body
+    (var total U64 0)
+    (while true
+      (match (chan_recv rx)
+        ((ChanOk v) (assign total (add64 total (cast U64 v))))
+        (ChanClosed (break))))
+    (chan_receiver_close rx)
+    (return total)))
+
+; ---- U64 Channel Helpers ---------------------------------------------------
+
+; Opens a bounded channel of U64 values with capacity >= 1.
+(fn chan_u64_new (params (w cap U32)) (ret (ChanPair U64))
+  (body
+    (var c U32 cap)
+    (if (eq32 c 0) (then (assign c 1)))
+    (return (chan_new U64 c))))
+
+; Sends a U64 value, returning true on success or false if all receivers closed.
+(fn chan_u64_send (params (inout tx (Sender U64)) (w v U64)) (ret Bool)
+  (body
+    (match (chan_send tx v)
+      (ChanSent (return true))
+      ((ChanRejected _) (return false)))))
+
+; Non-blocking send of a U64 value: OkUnit, ErrFull, or ErrEof (closed).
+(fn chan_u64_try_send (params (inout tx (Sender U64)) (w v U64)) (ret ResUnit)
+  (body
+    (match (chan_try_send tx v)
+      (TrySent (return OkUnit))
+      ((TrySendFull _) (return (ErrUnit ErrFull)))
+      ((TrySendClosed _) (return (ErrUnit ErrEof))))))
+
+; Blocking receive of a U64 value: (Some v) or None when closed and empty.
+(fn chan_u64_recv (params (inout rx (Receiver U64))) (ret (Opt U64))
+  (body
+    (match (chan_recv rx)
+      ((ChanOk v) (return (Some v)))
+      (ChanClosed (return None)))))
+
+; Non-blocking receive of a U64: (Ok (Some v)), (Ok None) if empty, or (Err ErrEof) if closed.
+(fn chan_u64_try_recv (params (inout rx (Receiver U64))) (ret (Res (Opt U64)))
+  (body
+    (match (chan_try_recv rx)
+      ((TryRecvOk v) (return (Ok (Some v))))
+      (TryRecvEmpty (return (Ok None)))
+      (TryRecvClosed (return (Err ErrEof))))))
+
+; Drains all remaining U64 values until closed, closes rx, and returns their sum.
+(fn chan_u64_drain_sum (params (1 rx (Receiver U64))) (ret U64)
+  (body
+    (var total U64 0)
+    (while true
+      (match (chan_recv rx)
+        ((ChanOk v) (assign total (add64 total v)))
+        (ChanClosed (break))))
+    (chan_receiver_close rx)
+    (return total)))
+
+; ---- Linear Byte-Buffer Channel Helpers (Zero-Copy Ownership Transfer) -----
+
+; Opens a bounded channel transferring owned (DynBuf U8) buffers with zero copy.
+(fn chan_bytes_new (params (w cap U32)) (ret (ChanPair (DynBuf U8)))
+  (body
+    (var c U32 cap)
+    (if (eq32 c 0) (then (assign c 1)))
+    (return (chan_new (DynBuf U8) c))))
+
+; Moves an owned (DynBuf U8) into the channel. On closed receiver, returns
+; (ChanRejected buf) so linear ownership is never lost or leaked.
+(fn chan_bytes_send (params (inout tx (Sender (DynBuf U8))) (1 buf (DynBuf U8))) (ret (ChanSend (DynBuf U8)))
+  (body
+    (return (chan_send tx buf))))
+
+; Blocking receive of an owned (DynBuf U8): (Some buf) or None when closed.
+(fn chan_bytes_recv (params (inout rx (Receiver (DynBuf U8)))) (ret (Opt (DynBuf U8)))
+  (body
+    (match (chan_recv rx)
+      ((ChanOk b) (return (Some b)))
+      (ChanClosed (return None)))))
+
+; Drains and frees any buffered (DynBuf U8) items currently queued, then closes rx.
+; Returns the number of drained buffers. Ensures zero leaks on linear channels.
+(fn chan_bytes_close_drain (params (1 rx (Receiver (DynBuf U8)))) (ret U32)
+  (body
+    (var drained U32 0)
+    (while true
+      (match (chan_try_recv rx)
+        ((TryRecvOk b)
+          (dbuf_free b)
+          (assign drained (add32 drained 1)))
+        (TryRecvEmpty (break))
+        (TryRecvClosed (break))))
+    (chan_receiver_close rx)
+    (return drained)))

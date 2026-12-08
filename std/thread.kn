@@ -1,0 +1,370 @@
+; Verified POSIX multithreading, structured scopes, parallel reducers, and
+; share-nothing worker pools for Kernite (v0.8.0).
+; Zero external dependencies; built on QTT linear handles, MVS read borrows,
+; and POSIX pthreads.
+;
+; Language-level concurrency primitives:
+;   (thread_spawn f args...)       -> (Handle R)       ; moves 1-args, copies w-args; forbids borrows
+;   (thread_scope ((read x)...) ..)-> structured block ; freezes x as read-only until all children join
+;   (scope_spawn f args...)        -> (ScopedHandle R) ; allows zero-copy (read x) borrows of outer data
+;   (thread_join h)                -> R                ; consumes (Handle R) or (ScopedHandle R) linearly
+
+(import "chan.kn")
+
+; ---- OS Thread Utilities ---------------------------------------------------
+
+; Number of online hardware CPU cores (at least 1).
+(fn cpu_count (params) (ret U32)
+  (body
+    (return (thread_cpu_count))))
+
+; Sleeps the calling thread for at least `ms` milliseconds (EINTR-safe).
+(fn sleep_ms (params (w ms U32)) (ret Unit)
+  (body
+    (thread_sleep_ms ms)))
+
+; Hints the OS scheduler to yield the current thread's time slice.
+(fn thread_yield_now (params) (ret Unit)
+  (body
+    (thread_yield)))
+
+; Returns an opaque 64-bit identifier hash for the calling thread.
+(fn thread_id (params) (ret U64)
+  (body
+    (return (thread_current_id))))
+
+; ---- Range Partitioning (Share-Nothing Data Parallelism) -------------------
+
+; Half-open index range [start, end).
+(struct ChunkRange
+  (start U32)
+  (end U32))
+
+; Partitions [0, total) evenly across `workers` threads and returns worker `idx`'s slice.
+(fn chunk_range (params (w total U32) (w workers U32) (w idx U32)) (ret ChunkRange)
+  (body
+    (if (orb (eq32 workers 0) (ge32 idx workers))
+      (then (return (ChunkRange total total))))
+    (let (w base) (div32 total workers))
+    (let (w rem) (mod32 total workers))
+    (var start U32 0)
+    (var len U32 base)
+    (if (lt32 idx rem)
+      (then
+        (assign start (mul32 idx (add32 base 1)))
+        (assign len (add32 base 1)))
+      (else
+        (assign start (add32 (mul32 rem (add32 base 1)) (mul32 (sub32 idx rem) base)))))
+    (return (ChunkRange start (add32 start len)))))
+
+; Picks a practical worker count in [1, total]. Passing max_workers == 0 uses cpu_count().
+(fn worker_count_for (params (w total U32) (w max_workers U32)) (ret U32)
+  (body
+    (if (le32 total 1) (then (return 1)))
+    (var nw U32 max_workers)
+    (if (eq32 nw 0) (then (assign nw (cpu_count))))
+    (if (eq32 nw 0) (then (assign nw 1)))
+    (if (gt32 nw total) (then (assign nw total)))
+    (return nw)))
+
+; ---- Structured Parallel Reducers (Zero-Copy Read Borrows) -----------------
+
+(fn par_range_worker (params (w map_fn (Fn (U32 U32) U64)) (w start U32) (w end U32)) (ret U64)
+  (body
+    (return (map_fn start end))))
+
+; Splits [0, total) across `n_workers` threads (0 = cpu_count), runs `map_range(start, end)`
+; in parallel, joins all handles in order, and folds results with `combine`.
+(fn par_reduce_u64 (params (w total U32) (w n_workers U32) (w init U64) (w map_range (Fn (U32 U32) U64)) (w combine (Fn (U64 U64) U64))) (ret U64)
+  (body
+    (if (eq32 total 0) (then (return init)))
+    (let (w nw) (worker_count_for total n_workers))
+    (if (eq32 nw 1) (then (return (combine init (map_range 0 total)))))
+    (let (1 hs) (dbuf_new (Handle U64) nw))
+    (var i U32 0)
+    (while (lt32 i nw)
+      (let (w r) (chunk_range total nw i))
+      (let (1 h) (thread_spawn par_range_worker map_range (get r start) (get r end)))
+      (dbuf_push hs h)
+      (assign i (add32 i 1)))
+    ; Collect results in spawn order (deterministic even for non-commutative combine).
+    (let (1 partials) (dbuf_new U64 nw))
+    (assign i 0)
+    (while (lt32 i nw)
+      (dbuf_push partials 0)
+      (assign i (add32 i 1)))
+    (var k U32 nw)
+    (while (gt32 k 0)
+      (assign k (sub32 k 1))
+      (let (1 h) (dbuf_pop hs))
+      (dbuf_set partials k (thread_join h)))
+    (dbuf_free hs)
+    (var acc U64 init)
+    (assign i 0)
+    (while (lt32 i nw)
+      (assign acc (combine acc (dbuf_get partials i)))
+      (assign i (add32 i 1)))
+    (dbuf_free partials)
+    (return acc)))
+
+(fn par_bytes_worker (params (read data (DynBuf U8)) (w map_fn (Fn ((read (DynBuf U8)) U32 U32) U64)) (w start U32) (w end U32)) (ret U64)
+  (body
+    (return (map_fn (read data) start end))))
+
+; Zero-copy parallel map-reduce over an immutable (read (DynBuf U8)) buffer using
+; `thread_scope` + `scope_spawn` (no copying, no atomic refcounts, no locks).
+(fn par_reduce_bytes_u64 (params (read data (DynBuf U8)) (w n_workers U32) (w init U64) (w map_slice (Fn ((read (DynBuf U8)) U32 U32) U64)) (w combine (Fn (U64 U64) U64))) (ret U64)
+  (body
+    (let (w total) (dbuf_len data))
+    (if (eq32 total 0) (then (return init)))
+    (let (w nw) (worker_count_for total n_workers))
+    (if (eq32 nw 1) (then (return (combine init (map_slice (read data) 0 total)))))
+    (let (1 partials) (dbuf_new U64 nw))
+    (var i U32 0)
+    (while (lt32 i nw)
+      (dbuf_push partials 0)
+      (assign i (add32 i 1)))
+    (thread_scope ((read data))
+      (let (1 hs) (dbuf_new (ScopedHandle U64) nw))
+      (var j U32 0)
+      (while (lt32 j nw)
+        (let (w r) (chunk_range total nw j))
+        (let (1 h) (scope_spawn par_bytes_worker (read data) map_slice (get r start) (get r end)))
+        (dbuf_push hs h)
+        (assign j (add32 j 1)))
+      (var k U32 nw)
+      (while (gt32 k 0)
+        (assign k (sub32 k 1))
+        (let (1 h) (dbuf_pop hs))
+        (dbuf_set partials k (thread_join h)))
+      (dbuf_free hs))
+    (var acc U64 init)
+    (assign i 0)
+    (while (lt32 i nw)
+      (assign acc (combine acc (dbuf_get partials i)))
+      (assign i (add32 i 1)))
+    (dbuf_free partials)
+    (return acc)))
+
+(fn par_u32_worker (params (read data (DynBuf U32)) (w map_fn (Fn ((read (DynBuf U32)) U32 U32) U64)) (w start U32) (w end U32)) (ret U64)
+  (body
+    (return (map_fn (read data) start end))))
+
+; Zero-copy parallel map-reduce over an immutable (read (DynBuf U32)) buffer using
+; `thread_scope` + `scope_spawn`.
+(fn par_reduce_u32_buf (params (read data (DynBuf U32)) (w n_workers U32) (w init U64) (w map_slice (Fn ((read (DynBuf U32)) U32 U32) U64)) (w combine (Fn (U64 U64) U64))) (ret U64)
+  (body
+    (let (w total) (dbuf_len data))
+    (if (eq32 total 0) (then (return init)))
+    (let (w nw) (worker_count_for total n_workers))
+    (if (eq32 nw 1) (then (return (combine init (map_slice (read data) 0 total)))))
+    (let (1 partials) (dbuf_new U64 nw))
+    (var i U32 0)
+    (while (lt32 i nw)
+      (dbuf_push partials 0)
+      (assign i (add32 i 1)))
+    (thread_scope ((read data))
+      (let (1 hs) (dbuf_new (ScopedHandle U64) nw))
+      (var j U32 0)
+      (while (lt32 j nw)
+        (let (w r) (chunk_range total nw j))
+        (let (1 h) (scope_spawn par_u32_worker (read data) map_slice (get r start) (get r end)))
+        (dbuf_push hs h)
+        (assign j (add32 j 1)))
+      (var k U32 nw)
+      (while (gt32 k 0)
+        (assign k (sub32 k 1))
+        (let (1 h) (dbuf_pop hs))
+        (dbuf_set partials k (thread_join h)))
+      (dbuf_free hs))
+    (var acc U64 init)
+    (assign i 0)
+    (while (lt32 i nw)
+      (assign acc (combine acc (dbuf_get partials i)))
+      (assign i (add32 i 1)))
+    (dbuf_free partials)
+    (return acc)))
+
+(fn par_for_worker (params (w run_fn (Fn (U32 U32) Unit)) (w start U32) (w end U32)) (ret Unit)
+  (body
+    (run_fn start end)))
+
+; Runs `run_range(start, end)` in parallel across `n_workers` threads and joins all of them.
+(fn par_for_ranges (params (w total U32) (w n_workers U32) (w run_range (Fn (U32 U32) Unit))) (ret Unit)
+  (body
+    (if (eq32 total 0) (then (return)))
+    (let (w nw) (worker_count_for total n_workers))
+    (if (eq32 nw 1) (then (run_range 0 total) (return)))
+    (let (1 hs) (dbuf_new (Handle Unit) nw))
+    (var i U32 0)
+    (while (lt32 i nw)
+      (let (w r) (chunk_range total nw i))
+      (let (1 h) (thread_spawn par_for_worker run_range (get r start) (get r end)))
+      (dbuf_push hs h)
+      (assign i (add32 i 1)))
+    (while (gt32 (dbuf_len hs) 0)
+      (let (1 h) (dbuf_pop hs))
+      (thread_join h))
+    (dbuf_free hs)))
+
+; ---- Linear ThreadPool (Fire-and-Forget Tasks, Verified Shutdown) ----------
+
+(struct PoolTask
+  (work (Fn (U64) Unit))
+  (arg U64))
+
+; A linear thread pool backed by a bounded MPMC work channel.
+; Must be shut down with `threadpool_shutdown` (enforced by QTT linearity).
+(struct ThreadPool linear
+  (tx (Sender PoolTask))
+  (workers (DynBuf (Handle Unit))))
+
+(fn threadpool_worker_loop (params (1 rx (Receiver PoolTask))) (ret Unit)
+  (body
+    (while true
+      (match (chan_recv rx)
+        ((ChanOk task)
+          (let (w f) (get task work))
+          (f (get task arg)))
+        (ChanClosed (break))))
+    (chan_receiver_close rx)))
+
+; Creates a linear ThreadPool with `n_workers` threads (0 = cpu_count) and bounded `queue_cap`.
+(fn threadpool_new (params (w n_workers U32) (w queue_cap U32)) (ret ThreadPool)
+  (body
+    (var nw U32 n_workers)
+    (if (eq32 nw 0) (then (assign nw (cpu_count))))
+    (if (eq32 nw 0) (then (assign nw 1)))
+    (var cap U32 queue_cap)
+    (if (eq32 cap 0) (then (assign cap (mul32 nw 4))))
+    (let (1 pair) (chan_new PoolTask cap))
+    (unpack pair (tx rx))
+    (let (1 workers) (dbuf_new (Handle Unit) nw))
+    (var i U32 0)
+    (while (lt32 i nw)
+      (let (1 wrx) (chan_receiver_clone rx))
+      (let (1 h) (thread_spawn threadpool_worker_loop wrx))
+      (dbuf_push workers h)
+      (assign i (add32 i 1)))
+    (chan_receiver_close rx)
+    (return (ThreadPool tx workers))))
+
+; Submits a task (fn pointer + U64 argument) to the pool.
+(fn threadpool_submit (params (inout pool ThreadPool) (w work (Fn (U64) Unit)) (w arg U64)) (ret Bool)
+  (body
+    (match (chan_send (field pool tx) (PoolTask work arg))
+      (ChanSent (return true))
+      ((ChanRejected _) (return false)))))
+
+; Returns the number of worker threads in the pool.
+(fn threadpool_worker_count (params (read pool ThreadPool)) (ret U32)
+  (body
+    (return (dbuf_len (field pool workers)))))
+
+; Closes the job channel, joins every worker thread, and frees all resources.
+(fn threadpool_shutdown (params (1 pool ThreadPool)) (ret Unit)
+  (body
+    (unpack pool (tx workers))
+    (chan_sender_close tx)
+    (while (gt32 (dbuf_len workers) 0)
+      (let (1 h) (dbuf_pop workers))
+      (thread_join h))
+    (dbuf_free workers)))
+
+; ---- Linear ComputePool (Request/Response Worker Pool, Share-Nothing) ------
+
+(struct ComputeTask
+  (id U64)
+  (work (Fn (U64) U64))
+  (arg U64))
+
+(struct ComputeResult
+  (id U64)
+  (value U64))
+
+; A linear request/response worker pool: submit tasks with an id, receive
+; ComputeResult values on a separate bounded channel, and shut down cleanly.
+(struct ComputePool linear
+  (tx (Sender ComputeTask))
+  (rx (Receiver ComputeResult))
+  (workers (DynBuf (Handle Unit))))
+
+(fn computepool_worker_loop (params (1 rx (Receiver ComputeTask)) (1 rtx (Sender ComputeResult))) (ret Unit)
+  (body
+    (while true
+      (match (chan_recv rx)
+        ((ChanOk task)
+          (let (w f) (get task work))
+          (let (w val) (f (get task arg)))
+          (match (chan_send rtx (ComputeResult (get task id) val))
+            (ChanSent)
+            ((ChanRejected _) (break))))
+        (ChanClosed (break))))
+    (chan_receiver_close rx)
+    (chan_sender_close rtx)))
+
+; Creates a linear ComputePool with `n_workers` threads (0 = cpu_count) and bounded `queue_cap`.
+(fn computepool_new (params (w n_workers U32) (w queue_cap U32)) (ret ComputePool)
+  (body
+    (var nw U32 n_workers)
+    (if (eq32 nw 0) (then (assign nw (cpu_count))))
+    (if (eq32 nw 0) (then (assign nw 1)))
+    (var cap U32 queue_cap)
+    (if (eq32 cap 0) (then (assign cap (mul32 nw 8))))
+    (let (1 jpair) (chan_new ComputeTask cap))
+    (unpack jpair (jtx jrx))
+    (let (1 rpair) (chan_new ComputeResult cap))
+    (unpack rpair (rtx rrx))
+    (let (1 workers) (dbuf_new (Handle Unit) nw))
+    (var i U32 0)
+    (while (lt32 i nw)
+      (let (1 wrx) (chan_receiver_clone jrx))
+      (let (1 wtx) (chan_sender_clone rtx))
+      (let (1 h) (thread_spawn computepool_worker_loop wrx wtx))
+      (dbuf_push workers h)
+      (assign i (add32 i 1)))
+    (chan_receiver_close jrx)
+    (chan_sender_close rtx)
+    (return (ComputePool jtx rrx workers))))
+
+; Submits a tagged computation task to the pool.
+(fn computepool_submit (params (inout pool ComputePool) (w id U64) (w work (Fn (U64) U64)) (w arg U64)) (ret Bool)
+  (body
+    (match (chan_send (field pool tx) (ComputeTask id work arg))
+      (ChanSent (return true))
+      ((ChanRejected _) (return false)))))
+
+; Non-blocking task submission: returns true if queued, false if queue is full or closed.
+(fn computepool_try_submit (params (inout pool ComputePool) (w id U64) (w work (Fn (U64) U64)) (w arg U64)) (ret Bool)
+  (body
+    (match (chan_try_send (field pool tx) (ComputeTask id work arg))
+      (TrySent (return true))
+      ((TrySendFull _) (return false))
+      ((TrySendClosed _) (return false)))))
+
+; Receives the next completed result, or None if all workers have exited.
+(fn computepool_recv (params (inout pool ComputePool)) (ret (Opt ComputeResult))
+  (body
+    (match (chan_recv (field pool rx))
+      ((ChanOk r) (return (Some r)))
+      (ChanClosed (return None)))))
+
+; Non-blocking receive of a completed result: (Some r) if ready, None otherwise.
+(fn computepool_try_recv (params (inout pool ComputePool)) (ret (Opt ComputeResult))
+  (body
+    (match (chan_try_recv (field pool rx))
+      ((TryRecvOk r) (return (Some r)))
+      (TryRecvEmpty (return None))
+      (TryRecvClosed (return None)))))
+
+; Closes task submission, drains remaining results, joins all workers, and frees resources.
+; Note: call after receiving all expected results (or any remaining queued results are dropped).
+(fn computepool_shutdown (params (1 pool ComputePool)) (ret Unit)
+  (body
+    (unpack pool (tx rx workers))
+    (chan_sender_close tx)
+    (chan_receiver_close rx)
+    (while (gt32 (dbuf_len workers) 0)
+      (let (1 h) (dbuf_pop workers))
+      (thread_join h))
+    (dbuf_free workers)))
