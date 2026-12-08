@@ -671,7 +671,11 @@
     (let (w _u_na) (get c used_net_accept))
     (if _u_na
       (then
-        (buf_push_str (inout (field c out_c)) "static inline KnSocket kn_net_accept(KnSocket listener) {\n    KnSocket bad = { -1 };\n    if (listener.fd < 0) return bad;\n    int cfd = -1;\n    do {\n        cfd = accept(listener.fd, NULL, NULL);\n    } while (cfd < 0 && errno == EINTR);\n    if (cfd < 0) return bad;\n    KnSocket ok = { cfd };\n    return ok;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline KnSocket kn_net_accept(KnSocket listener) {\n    KnSocket bad = { -1 };\n    if (listener.fd < 0) return bad;\n    int cfd = -1;\n    do {\n        cfd = accept(listener.fd, NULL, NULL);\n    } while (cfd < 0 && errno == EINTR);\n    if (cfd < 0) return bad;\n")
+        (if (get c used_net_nonblock)
+          (then
+            (buf_push_str (inout (field c out_c)) "    /* BSD sockets inherit O_NONBLOCK from the listener; Linux ones do not. Always hand out a blocking socket. */\n    {\n        int fl = fcntl(cfd, F_GETFL, 0);\n        if (fl >= 0 && (fl & O_NONBLOCK)) (void)fcntl(cfd, F_SETFL, fl & ~O_NONBLOCK);\n    }\n")))
+        (buf_push_str (inout (field c out_c)) "    KnSocket ok = { cfd };\n    return ok;\n}\n\n"))
       (else))
     (let (w _u_nconn) (get c used_net_connect))
     (if _u_nconn

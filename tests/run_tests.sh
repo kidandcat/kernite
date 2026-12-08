@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=60
+TOTAL=63
 
 check_no_runtime() {
     local cfile="$1"
@@ -1574,7 +1574,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 24 modules)
+# 27. std_all_combined_and_diamond_import (all 25 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1603,6 +1603,7 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "$REL_TO_ROOT/std/ecdsa.kn")
 (import "std/x509.kn")
 (import "$REL_TO_ROOT/std/https.kn")
+(import "std/env.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1807,7 +1808,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (24 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (25 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -2004,7 +2005,95 @@ assert_fails std_neg_tls_conn_leak \
     (let (1 c) (TlsConn s 4865 sk siv rk riv 0 0 0 0 false))
     (return 0)))" \
 "is never consumed"
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (28/28 rejected)"
+
+# DynBuf of linear elements (step 0 of std/PLAN-SERVER.md): copying accessors
+# and bulk drops are rejected; only push/pop/take move elements.
+assert_fails std_neg_dbuf_linear_get \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 v) (dbuf_new Socket 2))
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (dbuf_push v s)
+    (let (1 t) (dbuf_get v 0))
+    (net_close t)
+    (dbuf_free v)
+    (return 0)))" \
+"would duplicate a linear element"
+
+assert_fails std_neg_dbuf_linear_clear \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 v) (dbuf_new Socket 2))
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (dbuf_push v s)
+    (dbuf_clear v)
+    (dbuf_free v)
+    (return 0)))" \
+"would leak linear elements"
+
+assert_fails std_neg_dbuf_linear_set \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 v) (dbuf_new Socket 2))
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (let (1 s2) (net_tcp_listen 2130706433 0))
+    (dbuf_push v s)
+    (dbuf_set v 0 s2)
+    (let (1 t) (dbuf_pop v))
+    (net_close t)
+    (dbuf_free v)
+    (return 0)))" \
+"would leak the linear element"
+
+assert_fails std_neg_dbuf_take_dropped \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 v) (dbuf_new Socket 2))
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (dbuf_push v s)
+    (let (1 t) (dbuf_take v 0))
+    (dbuf_free v)
+    (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_dbuf_push_twice \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 v) (dbuf_new Socket 2))
+    (let (1 s) (net_tcp_listen 2130706433 0))
+    (dbuf_push v s)
+    (dbuf_push v s)
+    (let (1 t) (dbuf_pop v))
+    (net_close t)
+    (let (1 t2) (dbuf_pop v))
+    (net_close t2)
+    (dbuf_free v)
+    (return 0)))" \
+"inear"
+
+assert_fails std_neg_poll_same_buffer \
+"(fn main (params) (ret U32)
+  (body
+    (let (1 fds) (dbuf_new U32 2))
+    (let (w n) (net_poll (read fds) (inout fds) 0))
+    (dbuf_free fds)
+    (return n)))" \
+"borrowed as 'inout' while already borrowed"
+
+assert_fails std_neg_pollset_dropped \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32)
+  (body
+    (let (1 p) (poll_new))
+    (let (w r) (poll_wait (inout p) 0))
+    (return 0)))" \
+"is never consumed"
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (35/35 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.kn"
@@ -5024,5 +5113,15 @@ if [ "$hc_rc" -ne 42 ] || [ "$hs_rc" -ne 0 ] || [ "$hc_out" != "hello /hello?x=1
     exit 1
 fi
 echo "  [60/$TOTAL] ok: std_https_serve (server process: https_serve_once + Fn handler; client process: https_get with a PEM root to https://127.0.0.1:PORT, IP SAN, gzip body decoded)"
+
+
+# 61. poll_test: poll(2) event loop API (std/net.kn) + the poll echo server example.
+unit_suite 61 poll_test "6 passed, 0 failed" "std_net_poll (PollSet timeout, idle listener, NbAgain then hangup, partial send from offset, ErrTimeout, three clients echoed by one loop)"
+"$KERNC" build "$ROOT/examples/poll_echo_server.kn" -o "$OUT_DIR/poll_echo_server.c"
+compile_c "$OUT_DIR/poll_echo_server.c" "$OUT_DIR/poll_echo_server" "-Wextra -Wconversion -Wsign-conversion"
+echo "  [62/$TOTAL] ok: poll_echo_server_example (examples/poll_echo_server.kn builds with strict warnings)"
+
+# 63. env_test: environment variables and signal flags (std/env.kn).
+unit_suite 63 env_test "9 passed, 0 failed" "std_env (PATH, unset -> ErrNotFound, defaults, U32/bool parsing, SIGTERM/SIGINT/SIGHUP flags raised, observed and taken)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

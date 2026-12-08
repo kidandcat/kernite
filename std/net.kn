@@ -236,3 +236,148 @@
 (fn udp_close (params (1 sock Socket)) (ret Unit)
   (body
     (net_close sock)))
+
+; ---- Non-blocking sockets and poll(2) ---------------------------------------
+; Single-threaded event loop: one PollSet, one DynBuf of connections, no
+; shared state, so no data races by construction.
+
+; Readiness masks (wanted on poll_add, observed after poll_wait).
+(fn poll_in (params) (ret U32)
+  (body (return 1)))
+
+(fn poll_out (params) (ret U32)
+  (body (return 2)))
+
+(fn poll_err (params) (ret U32)
+  (body (return 4)))
+
+(struct PollSet linear
+  (fds (DynBuf U32))
+  (events (DynBuf U32)))
+
+(fn poll_new (params) (ret PollSet)
+  (body
+    (let (1 fds) (dbuf_new U32 16))
+    (let (1 events) (dbuf_new U32 16))
+    (return (PollSet fds events))))
+
+(fn poll_free (params (1 p PollSet)) (ret Unit)
+  (body
+    (unpack p (fds events))
+    (dbuf_free fds)
+    (dbuf_free events)))
+
+(fn poll_clear (params (inout p PollSet)) (ret Unit)
+  (body
+    (dbuf_clear (field p fds))
+    (dbuf_clear (field p events))))
+
+(fn poll_len (params (read p PollSet)) (ret U32)
+  (body
+    (return (dbuf_len (field p fds)))))
+
+; Registers a socket with the wanted mask; returns its index for the
+; poll_readable/poll_writable/poll_hangup queries after poll_wait.
+(fn poll_add (params (inout p PollSet) (read s Socket) (w want U32)) (ret U32)
+  (body
+    (let (w i) (dbuf_len (field p fds)))
+    (dbuf_push (field p fds) (net_fd s))
+    (dbuf_push (field p events) (and32 want 3))
+    (return i)))
+
+; Waits up to timeout_ms (0xFFFFFFFF = forever). Ok n = number of ready
+; entries; Ok 0 on timeout or when a signal interrupted the wait.
+(fn poll_wait (params (inout p PollSet) (w timeout_ms U32)) (ret (Res U32))
+  (body
+    (let (w n) (net_poll (field p fds) (field p events) timeout_ms))
+    (if (eq32 n 4294967295) (then (return (Err ErrIo))))
+    (return (Ok n))))
+
+(fn poll_mask (params (read p PollSet) (w i U32)) (ret U32)
+  (body
+    (if (ge32 i (dbuf_len (field p events))) (then (return 0)))
+    (return (dbuf_get (field p events) i))))
+
+(fn poll_readable (params (read p PollSet) (w i U32)) (ret Bool)
+  (body
+    (return (ne32 (and32 (poll_mask (read p) i) 1) 0))))
+
+(fn poll_writable (params (read p PollSet) (w i U32)) (ret Bool)
+  (body
+    (return (ne32 (and32 (poll_mask (read p) i) 2) 0))))
+
+(fn poll_hangup (params (read p PollSet) (w i U32)) (ret Bool)
+  (body
+    (return (ne32 (and32 (poll_mask (read p) i) 4) 0))))
+
+(fn poll_ready (params (read p PollSet) (w i U32)) (ret Bool)
+  (body
+    (return (ne32 (poll_mask (read p) i) 0))))
+
+(fn tcp_set_nonblocking (params (inout sock Socket) (w on Bool)) (ret ResUnit)
+  (body
+    (let (w ok) (net_set_nonblocking sock on))
+    (if ok (then (return OkUnit)))
+    (return (ErrUnit ErrIo))))
+
+(fn tcp_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
+  (body
+    (return (net_set_timeout_ms (inout sock) timeout_ms))))
+
+; Result of one non-blocking transfer.
+(enum NbIo
+  (NbDone U32)
+  (NbAgain)
+  (NbClosed)
+  (NbErr ErrCode))
+
+(fn nbio_is_done (params (w r NbIo)) (ret Bool)
+  (body
+    (match r
+      ((NbDone _) (return true))
+      (_ (return false)))))
+
+(fn nbio_is_again (params (w r NbIo)) (ret Bool)
+  (body
+    (match r
+      (NbAgain (return true))
+      (_ (return false)))))
+
+(fn nbio_is_closed (params (w r NbIo)) (ret Bool)
+  (body
+    (match r
+      (NbClosed (return true))
+      (_ (return false)))))
+
+(fn nbio_count (params (w r NbIo)) (ret U32)
+  (body
+    (match r
+      ((NbDone n) (return n))
+      (_ (return 0)))))
+
+; One recv() on a non-blocking socket: NbDone n (n > 0 bytes appended),
+; NbClosed on orderly EOF, NbAgain when nothing is pending.
+(fn tcp_recv_nb (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32)) (ret NbIo)
+  (body
+    (let (w n) (net_recv_buf sock out max_bytes))
+    (if (eq32 n 4294967295) (then (return (NbErr ErrIo))))
+    (if (eq32 n 4294967294) (then (return NbAgain)))
+    (if (eq32 n 0) (then (return NbClosed)))
+    (return (NbDone n))))
+
+; One send() of data[off..] on a non-blocking socket: NbDone bytes_sent
+; (possibly fewer than requested), NbAgain when the kernel buffer is full.
+(fn tcp_send_nb (params (inout sock Socket) (read data (DynBuf U8)) (w off U32)) (ret NbIo)
+  (body
+    (let (w n) (net_send_some sock data off))
+    (if (eq32 n 4294967295) (then (return (NbErr ErrIo))))
+    (if (eq32 n 4294967294) (then (return NbAgain)))
+    (return (NbDone n))))
+
+; accept() on a non-blocking listener: Err ErrTimeout when nothing is pending.
+(fn tcp_accept_nb (params (inout listener Socket)) (ret (Res Socket))
+  (body
+    (let (1 s) (net_tcp_accept listener))
+    (if (net_is_valid (read s)) (then (return (Ok s))))
+    (net_close s)
+    (return (Err ErrTimeout))))

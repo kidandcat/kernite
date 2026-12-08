@@ -1,0 +1,117 @@
+; poll_echo_server.kn - A single-threaded TCP echo server built on poll(2).
+;
+;   kernc build examples/poll_echo_server.kn -o echo.c && cc -std=c99 echo.c -o echo
+;   PORT=7777 ./echo        # then: nc 127.0.0.1 7777
+;
+; One PollSet, one (DynBuf Conn) of linear connections, no threads, so there
+; is no shared state to race on. SIGINT/SIGTERM stop the loop cleanly and
+; every connection is closed before exit (the compiler proves it: a Conn
+; cannot be dropped, and dbuf_free traps on a non-empty buffer of them).
+(import "../std/net.kn")
+(import "../std/env.kn")
+(import "../std/io.kn")
+
+(struct Conn linear
+  (sock Socket)
+  (rbuf (DynBuf U8))
+  (wbuf (DynBuf U8))
+  (woff U32))
+
+(fn conn_free (params (1 c Conn)) (ret Unit)
+  (body
+    (unpack c (sock rbuf wbuf _))
+    (tcp_close sock)
+    (dbuf_free rbuf)
+    (dbuf_free wbuf)))
+
+(fn conns_free (params (1 cs (DynBuf Conn))) (ret Unit)
+  (body
+    (while (gt32 (dbuf_len cs) 0)
+      (let (1 c) (dbuf_pop cs))
+      (conn_free c))
+    (dbuf_free cs)))
+
+; Accepts every pending connection on the listener.
+(fn accept_all (params (inout l Socket) (inout conns (DynBuf Conn))) (ret Unit)
+  (body
+    (var more Bool true)
+    (while more
+      (match (tcp_accept_nb (inout l))
+        ((Ok s)
+          (let (w _nb) (tcp_set_nonblocking (inout s) true))
+          (let (1 rb) (dbuf_new U8 256))
+          (let (1 wb) (dbuf_new U8 256))
+          (dbuf_push conns (Conn s rb wb 0)))
+        ((Err e) (assign more false))))))
+
+; Serves one ready connection; false when it must be closed.
+(fn serve (params (inout c Conn) (w readable Bool) (w writable Bool)) (ret Bool)
+  (body
+    (if readable
+      (then
+        (match (tcp_recv_nb (inout (field c sock)) (inout (field c rbuf)) 4096)
+          ((NbDone n)
+            ; queue the bytes for echoing
+            (var i U32 0)
+            (while (lt32 i (dbuf_len (field c rbuf)))
+              (dbuf_push (field c wbuf) (dbuf_get (field c rbuf) i))
+              (assign i (add32 i 1)))
+            (dbuf_clear (field c rbuf)))
+          (NbClosed (return false))
+          ((NbErr e) (return false))
+          (NbAgain))))
+    (if (andb writable (lt32 (get c woff) (dbuf_len (field c wbuf))))
+      (then
+        (match (tcp_send_nb (inout (field c sock)) (read (field c wbuf)) (get c woff))
+          ((NbDone n)
+            (set! c woff (add32 (get c woff) n))
+            (if (ge32 (get c woff) (dbuf_len (field c wbuf)))
+              (then
+                (dbuf_clear (field c wbuf))
+                (set! c woff 0))))
+          ((NbErr e) (return false))
+          (NbClosed (return false))
+          (NbAgain))))
+    (return true)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w port) (env_get_u32 "PORT" 7777))
+    (let (w _sw) (sig_watch_shutdown))
+    (match (tcp_listen_ipv4 (net_ipv4_any) port)
+      ((Ok l)
+        (let (w _nb) (tcp_set_nonblocking (inout l) true))
+        (stdout_write_str "echo server listening on port ")
+        (stdout_write_u32 (tcp_local_port (read l)))
+        (stdout_write_str "\n")
+        (stdout_flush)
+        (let (1 conns) (dbuf_new Conn 16))
+        (while (notb (sig_shutdown_requested))
+          (let (1 p) (poll_new))
+          (let (w _li) (poll_add (inout p) (read l) (poll_in)))
+          (let (1 ready) (dbuf_new Conn 16))
+          (while (gt32 (dbuf_len conns) 0)
+            (let (1 c) (dbuf_pop conns))
+            (var want U32 (poll_in))
+            (if (lt32 (get c woff) (dbuf_len (field c wbuf))) (then (assign want (or32 want (poll_out)))))
+            (let (w _ci) (poll_add (inout p) (read (field c sock)) want))
+            (dbuf_push ready c))
+          (let (w _w) (poll_wait (inout p) 500))
+          (if (poll_readable (read p) 0) (then (accept_all (inout l) (inout conns))))
+          (while (gt32 (dbuf_len ready) 0)
+            (let (w idx) (dbuf_len ready))
+            (let (1 c) (dbuf_pop ready))
+            (let (w hup) (poll_hangup (read p) idx))
+            (let (w keep) (serve (inout c) (poll_readable (read p) idx) (poll_writable (read p) idx)))
+            (if (andb keep (notb hup)) (then (dbuf_push conns c)) (else (conn_free c))))
+          (dbuf_free ready)
+          (poll_free p))
+        (stdout_write_str "shutting down, closing ")
+        (stdout_write_u32 (dbuf_len conns))
+        (stdout_write_str " connection(s)\n")
+        (conns_free conns)
+        (tcp_close l)
+        (return 0))
+      ((Err e)
+        (stderr_writeln_str "cannot listen")
+        (return 1)))))

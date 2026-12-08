@@ -1,0 +1,110 @@
+; Native unit tests for std/env.kn (environment variables and signals).
+; Run: kernc test tests/unit/env_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/env.kn")
+
+(fn test_path_is_set (params) (ret Bool)
+  (body
+    (match (env_get_str "PATH")
+      ((Ok v)
+        (let (w nonempty) (gt32 (dbuf_len v) 0))
+        (dbuf_free v)
+        (return (andb nonempty (env_has "PATH"))))
+      ((Err e) (return false)))))
+
+(fn test_unset_is_not_found (params) (ret Bool)
+  (body
+    (let (w has) (env_has "KERNITE_NO_SUCH_VARIABLE_42"))
+    (match (env_get_str "KERNITE_NO_SUCH_VARIABLE_42")
+      ((Ok v)
+        (dbuf_free v)
+        (return false))
+      ((Err e) (return (andb (notb has) (err_code_eq e ErrNotFound)))))))
+
+(fn test_get_or_default (params) (ret Bool)
+  (body
+    (let (1 v) (env_get_or "KERNITE_NO_SUCH_VARIABLE_42" "fallback"))
+    (let (w ok) (buf_eq_str (read v) "fallback"))
+    (dbuf_free v)
+    (return ok)))
+
+(fn test_get_appends (params) (ret Bool)
+  (body
+    (let (1 n) (buf_from_str "PATH"))
+    (let (1 out) (buf_from_str "x="))
+    (let (w found) (env_get (read n) (inout out)))
+    (let (w grew) (gt32 (dbuf_len out) 2))
+    (let (w prefix) (andb (eq32 (u8_to_u32 (dbuf_get out 0)) 120) (eq32 (u8_to_u32 (dbuf_get out 1)) 61)))
+    (dbuf_free out)
+    (dbuf_free n)
+    (return (andb found (andb grew prefix)))))
+
+(fn test_parse_u32 (params) (ret Bool)
+  (body
+    (let (1 a) (buf_from_str "8080"))
+    (let (1 b) (buf_from_str "80x"))
+    (let (1 c) (buf_from_str ""))
+    (let (w ra) (env_parse_u32 (read a) 1))
+    (let (w rb) (env_parse_u32 (read b) 1))
+    (let (w rc) (env_parse_u32 (read c) 7))
+    (dbuf_free a)
+    (dbuf_free b)
+    (dbuf_free c)
+    (let (w unset) (eq32 (env_get_u32 "KERNITE_NO_SUCH_VARIABLE_42" 9) 9))
+    (return (andb (eq32 ra 8080) (andb (eq32 rb 1) (andb (eq32 rc 7) unset))))))
+
+(fn check_bool (params (w s Str) (w def Bool) (w want Bool)) (ret Bool)
+  (body
+    (let (1 b) (buf_from_str s))
+    (let (w got) (env_parse_bool (read b) def))
+    (dbuf_free b)
+    (return (eq_bool got want))))
+
+(fn eq_bool (params (w a Bool) (w b Bool)) (ret Bool)
+  (body
+    (if a (then (return b)) (else (return (notb b))))))
+
+(fn test_parse_bool (params) (ret Bool)
+  (body
+    (let (w t1) (check_bool "1" false true))
+    (let (w t2) (check_bool "TRUE" false true))
+    (let (w t3) (check_bool "Yes" false true))
+    (let (w t4) (check_bool "on" false true))
+    (let (w f1) (check_bool "0" true false))
+    (let (w f2) (check_bool "False" true false))
+    (let (w f3) (check_bool "NO" true false))
+    (let (w f4) (check_bool "off" true false))
+    (let (w d1) (check_bool "maybe" true true))
+    (let (w d2) (check_bool "" false false))
+    (let (w d3) (check_bool "truest" false false))
+    (let (w unset) (env_get_bool "KERNITE_NO_SUCH_VARIABLE_42" true))
+    (let (w ts) (andb (andb t1 t2) (andb t3 t4)))
+    (let (w fs) (andb (andb f1 f2) (andb f3 f4)))
+    (let (w ds) (andb (andb d1 d2) (andb d3 unset)))
+    (return (andb ts (andb fs ds)))))
+
+(fn test_signal_flag_roundtrip (params) (ret Bool)
+  (body
+    (let (w wr) (sig_watch_shutdown))
+    (if (notb (res_unit_is_ok wr)) (then (return false)))
+    (if (sig_shutdown_requested) (then (return false)))
+    (let (w r) (sig_raise (sig_term)))
+    (if (notb (res_unit_is_ok r)) (then (return false)))
+    (if (notb (sig_shutdown_requested)) (then (return false)))
+    (if (ne32 (sig_pending) (sig_term)) (then (return false)))
+    (if (ne32 (sig_take) (sig_term)) (then (return false)))
+    (if (ne32 (sig_pending) 0) (then (return false)))
+    (if (sig_shutdown_requested) (then (return false)))
+    (return true)))
+
+(fn test_signal_mask_accumulates (params) (ret Bool)
+  (body
+    (let (w wr) (sig_watch (or32 (sig_int) (sig_hup))))
+    (if (notb (res_unit_is_ok wr)) (then (return false)))
+    (let (w r1) (sig_raise (sig_int)))
+    (let (w r2) (sig_raise (sig_hup)))
+    (let (w got) (sig_take))
+    (return (andb (eq32 got 5) (eq32 (sig_pending) 0)))))
+
+(fn test_raise_rejects_unknown (params) (ret Bool)
+  (body
+    (return (notb (res_unit_is_ok (sig_raise 64))))))
