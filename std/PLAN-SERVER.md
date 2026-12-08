@@ -1,5 +1,7 @@
 # Plan: the four missing pieces for a production server in Kernite
 
+> **Status (2026-12-08): all five steps are done.** Step 0 and the primitives in `d7aa35d`, step 1-2 in `f29bdab`, step 3 in `22a3e26`, step 4 (SHA-1/Base64 in `std/crypto.kn`, `std/ws.kn`, `tests/unit/ws_test.kn`) and step 5 (docs) in the following commits. Deviations from the text below: `WsConn` also carries `frag`/`frag_op` for continuation reassembly; `ws_frame_parse` returns a `WsFrameHead` and `ws_frame_payload` unmasks separately; `ws_upgrade (1 sock) (read req)` was added for servers that already parsed the request; `ws_shutdown` performs the close handshake; `net_tcp_accept` returns a blocking socket even from a non-blocking listener.
+
 Goal: write a real long-running network server (the `de-server` of Desktop
 Empires: WebSocket clients, Steam Web API calls over HTTPS, SQLite-like
 persistence through `std/db`, run under systemd) in pure Kernite. Everything
@@ -64,7 +66,7 @@ primitives define; new headers `<poll.h>` and `<fcntl.h>`):
 | `(net_poll fds events timeout_ms)` | `(read (DynBuf U32)) (inout (DynBuf U32)) U32 -> U32` | `poll()`; `events[i]` is the wanted mask in and the ready mask out (1 readable, 2 writable, 4 error/hangup/invalid). Returns the ready count; 0 on timeout or `EINTR`; `0xFFFFFFFF` on error or when the lengths differ; `timeout_ms = 0xFFFFFFFF` waits forever |
 | `(net_send_some s data off)` | `Socket (read (DynBuf U8)) U32 -> U32` | one `send()` from offset `off`; bytes written, `0xFFFFFFFE` would block, `0xFFFFFFFF` error/closed |
 | `net_recv_buf`, `net_udp_recv_from` | unchanged signature | now return `0xFFFFFFFE` on `EAGAIN`/`EWOULDBLOCK` (would block, or the `SO_RCVTIMEO` timeout expired) instead of the generic `0xFFFFFFFF` |
-| `net_tcp_accept` | unchanged | on a non-blocking listener an invalid `Socket` also means "nothing pending" |
+| `net_tcp_accept` | clears `O_NONBLOCK` on the accepted socket (BSD inherits it) | on a non-blocking listener an invalid `Socket` also means "nothing pending"; the accepted socket is always blocking, call `tcp_set_nonblocking` yourself |
 
 `net_fd` does not break linearity: the integer cannot be read from, written
 to or closed; `net_poll` only observes readiness.

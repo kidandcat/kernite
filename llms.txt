@@ -8,7 +8,7 @@ Start with AGENTS.md: it covers the rules that cause most compile errors (automa
 
 - [AGENTS.md](AGENTS.md): guide for agents writing Kernite (rules, primitives, error codes, workflow)
 - [README.md](README.md): language reference, compiler architecture, bootstrap, diagnostics format, verification status
-- [std/README.md](std/README.md): standard library modules (str, map, json, io, fs, crypto, net, http, time, pager, db, sha512, aes, curve25519, dns, tls, deflate, regex, bignum, rsa, ecdsa, x509, https)
+- [std/README.md](std/README.md): standard library modules (str, map, json, io, fs, crypto, net, http, time, pager, db, sha512, aes, curve25519, dns, tls, deflate, regex, bignum, rsa, ecdsa, x509, https, env, ws)
 - [bootstrap/README.md](bootstrap/README.md): the C99 seed and how to regenerate the fixed point
 
 ## Examples
