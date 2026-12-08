@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=64
+TOTAL=65
 
 check_no_runtime() {
     local cfile="$1"
@@ -5127,6 +5127,9 @@ unit_suite 63 env_test "9 passed, 0 failed" "std_env (PATH, unset -> ErrNotFound
 
 # 64. ws_test: WebSockets (std/ws.kn) + SHA-1/Base64 in std/crypto.kn.
 unit_suite 64 ws_test "10 passed, 0 failed" "std_ws (SHA-1 FIPS vectors, Base64, RFC 6455 accept key, section 5.7 frames, 16/64-bit lengths, rejects, UTF-8, handshake messages, loopback session with text/binary/ping/pong/fragments/close, 400 for plain HTTP)"
+
+# 65. db_opt_test: std/pager SyncNormal, auto-checkpoint, page cache; std/db PK/secondary indexes, PRAGMA, in-place UPDATE.
+unit_suite 65 db_opt_test "3 passed, 0 failed" "std_db_opt (SyncNormal + close sync, auto-checkpoint, page cache, PRAGMA, in-place UPDATE, CREATE/DROP INDEX, OR/AND index scans, rollback consistency)"
 
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
