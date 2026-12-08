@@ -586,6 +586,42 @@
     (buf_push_repeat (inout (field p dirty_data)) (u32_to_u8 0) 4096)
     (return (Ok pid))))
 
+; Ensure page_id is loaded in p.cache_data and return its byte offset, or 4294967295
+; if the page is currently dirty in an active transaction (caller should use pager_read_page).
+(fn pager_get_cached_off (params (inout p Pager) (w page_id U32)) (ret (Res U32))
+  (body
+    (if (ge32 page_id (pager_page_count (read p))) (then (return (Err ErrOutOfBounds))))
+    (if (get p in_tx)
+      (then
+        (match (pager_find_dirty_slot (read (field p dirty_ids)) page_id)
+          (None)
+          ((Some _) (return (Ok 4294967295))))))
+    (match (intmap_get (read (field p cache_map)) page_id)
+      ((Some slot) (return (Ok (mul32 slot 4096))))
+      (None))
+    (if (eq32 (get p cache_max) 0) (then (return (Ok 4294967295))))
+    (dbuf_clear (field p p0_scratch))
+    (var in_wal Bool false)
+    (var w_fidx U32 0)
+    (match (intmap_get (read (field p wal_index)) page_id)
+      (None)
+      ((Some fi) (assign in_wal true) (assign w_fidx fi)))
+    (if in_wal
+      (then
+        (let (w foff2) (add32 (add32 32 (mul32 w_fidx 4120)) 24))
+        (if (notb (io_seek (field p wal_file) foff2)) (then (return (Err ErrIo))))
+        (if (ne32 (io_read_buf (field p wal_file) (field p p0_scratch) 4096) 4096) (then (return (Err ErrIo)))))
+      (else
+        (if (notb (io_seek (field p db_file) (mul32 page_id 4096))) (then (return (Err ErrIo))))
+        (if (ne32 (io_read_buf (field p db_file) (field p p0_scratch) 4096) 4096) (then (return (Err ErrIo))))))
+    (let (w cmax) (get p cache_max))
+    (let (w cnext) (get p cache_next))
+    (let (w nn) (pager_cache_put_raw (inout (field p cache_map)) (inout (field p cache_pids)) (inout (field p cache_data)) cmax cnext page_id (read (field p p0_scratch)) 0))
+    (set! p cache_next nn)
+    (match (intmap_get (read (field p cache_map)) page_id)
+      ((Some slot) (return (Ok (mul32 slot 4096))))
+      (None (return (Ok 4294967295))))))
+
 (fn pager_read_page (params (inout p Pager) (w page_id U32) (inout out (DynBuf U8))) (ret ResUnit)
   (body
     (dbuf_clear out)
