@@ -907,6 +907,200 @@
     (dbuf_free hb)
     (return r)))
 
+; ---- Base64 (RFC 4648) ----------------------------------------------------
+
+; 0..63 for an alphabet byte, 64 for '=', 65 for whitespace, 66 otherwise.
+(fn base64_val (params (w c U8)) (ret U32)
+  (body
+    (let (w v) (cast U32 c))
+    (if (andb (ge32 v 65) (le32 v 90)) (then (return (sub32 v 65))))
+    (if (andb (ge32 v 97) (le32 v 122)) (then (return (sub32 v 71))))
+    (if (andb (ge32 v 48) (le32 v 57)) (then (return (add32 v 4))))
+    (if (eq32 v 43) (then (return 62)))
+    (if (eq32 v 47) (then (return 63)))
+    (if (eq32 v 61) (then (return 64)))
+    (if (byte_is_space c) (then (return 65)))
+    (return 66)))
+
+; Decodes standard base64 from b[off..+len) and appends the bytes to out.
+; Whitespace is skipped; padding is required. False on malformed input.
+(fn base64_decode_span (params (read b (DynBuf U8)) (w off U32) (w len U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (if (gt32 off (dbuf_len b)) (then (return false)))
+    (if (gt32 len (sub32 (dbuf_len b) off)) (then (return false)))
+    (var acc U32 0)
+    (var nb U32 0)
+    (var pad U32 0)
+    (var i U32 0)
+    (while (lt32 i len)
+      (let (w v) (base64_val (dbuf_get b (add32 off i))))
+      (assign i (add32 i 1))
+      (if (eq32 v 66) (then (return false)))
+      (if (ne32 v 65)
+        (then
+          (if (eq32 v 64)
+            (then (assign pad (add32 pad 1)))
+            (else (if (ne32 pad 0) (then (return false)))))
+          (assign acc (or32 (shl32 acc 6) (and32 v 63)))
+          (assign nb (add32 nb 1))
+          (if (eq32 nb 4)
+            (then
+              (if (gt32 pad 2) (then (return false)))
+              (dbuf_push out (cast U8 (shr32 acc 16)))
+              (if (lt32 pad 2) (then (dbuf_push out (cast U8 (shr32 acc 8)))))
+              (if (lt32 pad 1) (then (dbuf_push out (cast U8 acc))))
+              (assign acc 0)
+              (assign nb 0))))))
+    (return (eq32 nb 0))))
+
+(fn base64_decode (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Bool)
+  (body (return (base64_decode_span (read b) 0 (dbuf_len b) (inout out)))))
+
+(fn base64_char (params (w v U32)) (ret U8)
+  (body
+    (if (lt32 v 26) (then (return (cast U8 (add32 v 65)))))
+    (if (lt32 v 52) (then (return (cast U8 (add32 v 71)))))
+    (if (lt32 v 62) (then (return (cast U8 (sub32 v 4)))))
+    (if (eq32 v 62) (then (return '+')))
+    (return '/')))
+
+; Appends the padded base64 encoding of b (no line breaks).
+(fn base64_encode (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len b))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w left) (sub32 n i))
+      (var acc U32 (shl32 (cast U32 (dbuf_get b i)) 16))
+      (if (gt32 left 1) (then (assign acc (or32 acc (shl32 (cast U32 (dbuf_get b (add32 i 1))) 8)))))
+      (if (gt32 left 2) (then (assign acc (or32 acc (cast U32 (dbuf_get b (add32 i 2)))))))
+      (dbuf_push out (base64_char (shr32 acc 18)))
+      (dbuf_push out (base64_char (and32 (shr32 acc 12) 63)))
+      (if (gt32 left 1) (then (dbuf_push out (base64_char (and32 (shr32 acc 6) 63)))) (else (dbuf_push out '=')))
+      (if (gt32 left 2) (then (dbuf_push out (base64_char (and32 acc 63)))) (else (dbuf_push out '=')))
+      (assign i (add32 i 3)))))
+
+; ---- SHA-1 (FIPS 180-4) ---------------------------------------------------
+; Legacy digest kept only for protocols that mandate it (WebSocket
+; Sec-WebSocket-Accept, RFC 6455). Not for signatures or passwords.
+
+(fn rotl32 (params (w x U32) (w n U32)) (ret U32)
+  (body
+    (if (eq32 n 0) (then (return x)))
+    (return (or32 (shl32 x n) (shr32 x (sub32 32 n))))))
+
+(fn sha1_load_be32 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (let (w b0) (shl32 (cast U32 (dbuf_get b off)) 24))
+    (let (w b1) (shl32 (cast U32 (dbuf_get b (add32 off 1))) 16))
+    (let (w b2) (shl32 (cast U32 (dbuf_get b (add32 off 2))) 8))
+    (let (w b3) (cast U32 (dbuf_get b (add32 off 3))))
+    (return (or32 (or32 b0 b1) (or32 b2 b3)))))
+
+; One 64-byte block at blk[off..] folded into h (5 words).
+(fn sha1_compress (params (inout h (DynBuf U32)) (read blk (DynBuf U8)) (w off U32)) (ret Unit)
+  (body
+    (let (1 ws) (dbuf_new U32 80))
+    (var t U32 0)
+    (while (lt32 t 16)
+      (dbuf_push ws (sha1_load_be32 (read blk) (add32 off (mul32 t 4))))
+      (assign t (add32 t 1)))
+    (while (lt32 t 80)
+      (let (w x) (xor32 (xor32 (dbuf_get ws (sub32 t 3)) (dbuf_get ws (sub32 t 8))) (xor32 (dbuf_get ws (sub32 t 14)) (dbuf_get ws (sub32 t 16)))))
+      (dbuf_push ws (rotl32 x 1))
+      (assign t (add32 t 1)))
+    (var a U32 (dbuf_get h 0))
+    (var b U32 (dbuf_get h 1))
+    (var c U32 (dbuf_get h 2))
+    (var d U32 (dbuf_get h 3))
+    (var e U32 (dbuf_get h 4))
+    (assign t 0)
+    (while (lt32 t 80)
+      (var f U32 0)
+      (var k U32 0)
+      (if (lt32 t 20)
+        (then
+          (assign f (or32 (and32 b c) (and32 (xor32 b 4294967295) d)))
+          (assign k 1518500249))
+        (else
+          (if (lt32 t 40)
+            (then
+              (assign f (xor32 (xor32 b c) d))
+              (assign k 1859775393))
+            (else
+              (if (lt32 t 60)
+                (then
+                  (assign f (or32 (or32 (and32 b c) (and32 b d)) (and32 c d)))
+                  (assign k 2400959708))
+                (else
+                  (assign f (xor32 (xor32 b c) d))
+                  (assign k 3395469782)))))))
+      (let (w tmp) (add32 (add32 (rotl32 a 5) f) (add32 (add32 e k) (dbuf_get ws t))))
+      (assign e d)
+      (assign d c)
+      (assign c (rotl32 b 30))
+      (assign b a)
+      (assign a tmp)
+      (assign t (add32 t 1)))
+    (dbuf_free ws)
+    (dbuf_set h 0 (add32 (dbuf_get h 0) a))
+    (dbuf_set h 1 (add32 (dbuf_get h 1) b))
+    (dbuf_set h 2 (add32 (dbuf_get h 2) c))
+    (dbuf_set h 3 (add32 (dbuf_get h 3) d))
+    (dbuf_set h 4 (add32 (dbuf_get h 4) e))))
+
+; Appends the 20-byte SHA-1 of data to out.
+(fn sha1_buf (params (read data (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 h) (dbuf_new U32 5))
+    (dbuf_push h 1732584193)
+    (dbuf_push h 4023233417)
+    (dbuf_push h 2562383102)
+    (dbuf_push h 271733878)
+    (dbuf_push h 3285377520)
+    (let (w n) (dbuf_len data))
+    (var off U32 0)
+    (while (ge32 (sub32 n off) 64)
+      (sha1_compress (inout h) (read data) off)
+      (assign off (add32 off 64)))
+    ; final block(s): remaining bytes, 0x80, zero padding, 64-bit bit length
+    (let (1 tail) (dbuf_new U8 128))
+    (while (lt32 off n)
+      (dbuf_push tail (dbuf_get data off))
+      (assign off (add32 off 1)))
+    (dbuf_push tail 128)
+    (while (ne32 (mod32 (dbuf_len tail) 64) 56)
+      (dbuf_push tail 0))
+    (let (w bits) (mul64 (cast U64 n) 8))
+    (var s U32 64)
+    (while (gt32 s 0)
+      (assign s (sub32 s 8))
+      (dbuf_push tail (cast U8 (and64 (shr64 bits (cast U64 s)) 255))))
+    (var toff U32 0)
+    (while (lt32 toff (dbuf_len tail))
+      (sha1_compress (inout h) (read tail) toff)
+      (assign toff (add32 toff 64)))
+    (dbuf_free tail)
+    (var i U32 0)
+    (while (lt32 i 5)
+      (sha256_buf_push_be32 (inout out) (dbuf_get h i))
+      (assign i (add32 i 1)))
+    (dbuf_free h)))
+
+(fn sha1_str (params (w s Str) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 b) (buf_from_str s))
+    (sha1_buf (read b) (inout out))
+    (dbuf_free b)))
+
+; Lower-case hex of the SHA-1 of data.
+(fn sha1_hex (params (read data (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 d) (dbuf_new U8 20))
+    (sha1_buf (read data) (inout d))
+    (crypto_hex_encode (read d) (inout out))
+    (dbuf_free d)))
+
 ; ---- HKDF-SHA-256 (RFC 5869) ----------------------------------------------
 
 (fn hkdf_sha256_extract (params (read salt (DynBuf U8)) (read ikm (DynBuf U8))) (ret Sha256Digest)

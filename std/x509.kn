@@ -1,4 +1,4 @@
-; std/x509.kn - X.509 v3 certificates and PKI (RFC 5280): base64/PEM, DER,
+; std/x509.kn - X.509 v3 certificates and PKI (RFC 5280): PEM, DER,
 ; certificate parsing, certificate pools and server-certificate chain
 ; validation: path building against trust anchors, validity periods,
 ; basicConstraints (cA, pathLenConstraint), keyUsage, extendedKeyUsage,
@@ -23,78 +23,6 @@
 (import "rsa.kn")
 (import "ecdsa.kn")
 (import "curve25519.kn")
-
-; ---- base64 (RFC 4648) -----------------------------------------------------
-
-; 0..63 for an alphabet byte, 64 for '=', 65 for whitespace, 66 otherwise.
-(fn base64_val (params (w c U8)) (ret U32)
-  (body
-    (let (w v) (cast U32 c))
-    (if (andb (ge32 v 65) (le32 v 90)) (then (return (sub32 v 65))))
-    (if (andb (ge32 v 97) (le32 v 122)) (then (return (sub32 v 71))))
-    (if (andb (ge32 v 48) (le32 v 57)) (then (return (add32 v 4))))
-    (if (eq32 v 43) (then (return 62)))
-    (if (eq32 v 47) (then (return 63)))
-    (if (eq32 v 61) (then (return 64)))
-    (if (byte_is_space c) (then (return 65)))
-    (return 66)))
-
-; Decodes standard base64 from b[off..+len) and appends the bytes to out.
-; Whitespace is skipped; padding is required. False on malformed input.
-(fn base64_decode_span (params (read b (DynBuf U8)) (w off U32) (w len U32) (inout out (DynBuf U8))) (ret Bool)
-  (body
-    (if (notb (x509_span_ok (read b) off len)) (then (return false)))
-    (var acc U32 0)
-    (var nb U32 0)
-    (var pad U32 0)
-    (var i U32 0)
-    (while (lt32 i len)
-      (let (w v) (base64_val (dbuf_get b (add32 off i))))
-      (assign i (add32 i 1))
-      (if (eq32 v 66) (then (return false)))
-      (if (ne32 v 65)
-        (then
-          (if (eq32 v 64)
-            (then (assign pad (add32 pad 1)))
-            (else (if (ne32 pad 0) (then (return false)))))
-          (assign acc (or32 (shl32 acc 6) (and32 v 63)))
-          (assign nb (add32 nb 1))
-          (if (eq32 nb 4)
-            (then
-              (if (gt32 pad 2) (then (return false)))
-              (dbuf_push out (cast U8 (shr32 acc 16)))
-              (if (lt32 pad 2) (then (dbuf_push out (cast U8 (shr32 acc 8)))))
-              (if (lt32 pad 1) (then (dbuf_push out (cast U8 acc))))
-              (assign acc 0)
-              (assign nb 0))))))
-    (return (eq32 nb 0))))
-
-(fn base64_decode (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Bool)
-  (body (return (base64_decode_span (read b) 0 (dbuf_len b) (inout out)))))
-
-(fn base64_char (params (w v U32)) (ret U8)
-  (body
-    (if (lt32 v 26) (then (return (cast U8 (add32 v 65)))))
-    (if (lt32 v 52) (then (return (cast U8 (add32 v 71)))))
-    (if (lt32 v 62) (then (return (cast U8 (sub32 v 4)))))
-    (if (eq32 v 62) (then (return '+')))
-    (return '/')))
-
-; Appends the padded base64 encoding of b (no line breaks).
-(fn base64_encode (params (read b (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
-  (body
-    (let (w n) (dbuf_len b))
-    (var i U32 0)
-    (while (lt32 i n)
-      (let (w left) (sub32 n i))
-      (var acc U32 (shl32 (cast U32 (dbuf_get b i)) 16))
-      (if (gt32 left 1) (then (assign acc (or32 acc (shl32 (cast U32 (dbuf_get b (add32 i 1))) 8)))))
-      (if (gt32 left 2) (then (assign acc (or32 acc (cast U32 (dbuf_get b (add32 i 2)))))))
-      (dbuf_push out (base64_char (shr32 acc 18)))
-      (dbuf_push out (base64_char (and32 (shr32 acc 12) 63)))
-      (if (gt32 left 1) (then (dbuf_push out (base64_char (and32 (shr32 acc 6) 63)))) (else (dbuf_push out '=')))
-      (if (gt32 left 2) (then (dbuf_push out (base64_char (and32 acc 63)))) (else (dbuf_push out '=')))
-      (assign i (add32 i 3)))))
 
 ; ---- DER ---------------------------------------------------------------------
 

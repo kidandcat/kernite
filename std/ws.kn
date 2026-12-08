@@ -1,0 +1,736 @@
+; ws.kn - WebSockets (RFC 6455) over std/http + std/crypto.
+;
+; Handshake (client request, server 101, Sec-WebSocket-Accept check), frame
+; codec (text, binary, ping, pong, close; masking; 7/16/64-bit lengths;
+; fragmentation), a linear WsConn and a linear WsEvent, all in pure Kernite.
+;
+; Blocking use:   (ws_connect host port path) / (ws_accept sock) then
+;                 (ws_send_text ...) and (ws_recv ...) until WsClosed.
+; Event loops:    (ws_feed conn bytes) then (ws_next conn max) until None.
+; Every WsConn must end in (ws_close c); every WsEvent in (ws_event_free e).
+(import "result.kn")
+(import "str.kn")
+(import "net.kn")
+(import "crypto.kn")
+(import "http.kn")
+
+; ---- Opcodes and close codes ---------------------------------------------
+
+(fn ws_op_cont (params) (ret U32) (body (return 0)))
+(fn ws_op_text (params) (ret U32) (body (return 1)))
+(fn ws_op_binary (params) (ret U32) (body (return 2)))
+(fn ws_op_close (params) (ret U32) (body (return 8)))
+(fn ws_op_ping (params) (ret U32) (body (return 9)))
+(fn ws_op_pong (params) (ret U32) (body (return 10)))
+
+(fn ws_close_normal (params) (ret U32) (body (return 1000)))
+(fn ws_close_going_away (params) (ret U32) (body (return 1001)))
+(fn ws_close_protocol_error (params) (ret U32) (body (return 1002)))
+(fn ws_close_unsupported (params) (ret U32) (body (return 1003)))
+(fn ws_close_no_status (params) (ret U32) (body (return 1005)))
+(fn ws_close_bad_payload (params) (ret U32) (body (return 1007)))
+(fn ws_close_too_big (params) (ret U32) (body (return 1009)))
+
+; Largest message accepted by ws_recv/ws_next when the caller passes 0.
+(fn ws_default_max_message (params) (ret U32) (body (return 16777216)))
+
+; ---- UTF-8 validation (RFC 3629, rejects overlongs and surrogates) --------
+
+(fn ws_utf8_valid (params (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len b))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w c) (cast U32 (dbuf_get b i)))
+      (var need U32 0)
+      (var lo U32 128)
+      (var hi U32 191)
+      (if (lt32 c 128)
+        (then (assign need 0))
+        (else
+          (if (andb (ge32 c 194) (le32 c 223))
+            (then (assign need 1))
+            (else
+              (if (andb (ge32 c 224) (le32 c 239))
+                (then
+                  (assign need 2)
+                  (if (eq32 c 224) (then (assign lo 160)))
+                  (if (eq32 c 237) (then (assign hi 159))))
+                (else
+                  (if (andb (ge32 c 240) (le32 c 244))
+                    (then
+                      (assign need 3)
+                      (if (eq32 c 240) (then (assign lo 144)))
+                      (if (eq32 c 244) (then (assign hi 143))))
+                    (else (return false)))))))))
+      (assign i (add32 i 1))
+      (if (gt32 need 0)
+        (then
+          (if (gt32 (add32 i need) n) (then (return false)))
+          (let (w c1) (cast U32 (dbuf_get b i)))
+          (if (orb (lt32 c1 lo) (gt32 c1 hi)) (then (return false)))
+          (assign i (add32 i 1))
+          (var k U32 1)
+          (while (lt32 k need)
+            (let (w ck) (cast U32 (dbuf_get b i)))
+            (if (orb (lt32 ck 128) (gt32 ck 191)) (then (return false)))
+            (assign i (add32 i 1))
+            (assign k (add32 k 1))))))
+    (return true)))
+
+; ---- Handshake -------------------------------------------------------------
+
+; Appends base64(SHA-1(key || GUID)) (RFC 6455 section 4.2.2) to out.
+(fn ws_accept_key (params (read key (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 cat) (dbuf_new U8 64))
+    (buf_push_buf (inout cat) (read key))
+    (buf_push_str (inout cat) "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    (let (1 dg) (dbuf_new U8 20))
+    (sha1_buf (read cat) (inout dg))
+    (base64_encode (read dg) (inout out))
+    (dbuf_free dg)
+    (dbuf_free cat)))
+
+; Appends a fresh random Sec-WebSocket-Key (16 random bytes, base64).
+(fn ws_client_key (params (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (1 raw) (dbuf_new U8 16))
+    (let (w r) (crypto_random_bytes (inout raw) 16))
+    (let (w ok) (res_unit_is_ok r))
+    (if ok (then (base64_encode (read raw) (inout out))))
+    (dbuf_free raw)
+    (return r)))
+
+; Appends the client opening handshake for GET path on host.
+(fn ws_client_request (params (read host (DynBuf U8)) (read path (DynBuf U8)) (read key (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_str (inout out) "GET ")
+    (if (eq32 (dbuf_len path) 0)
+      (then (dbuf_push out '/'))
+      (else (buf_push_buf (inout out) (read path))))
+    (buf_push_str (inout out) " HTTP/1.1\r\nHost: ")
+    (buf_push_buf (inout out) (read host))
+    (buf_push_str (inout out) "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ")
+    (buf_push_buf (inout out) (read key))
+    (buf_push_str (inout out) "\r\nSec-WebSocket-Version: 13\r\n\r\n")))
+
+; True when the comma-separated, case-insensitive header value lists token.
+(fn ws_header_has_token (params (read h HttpHeaders) (w name Str) (w token Str)) (ret Bool)
+  (body
+    (let (1 v) (dbuf_new U8 32))
+    (let (w got) (http_headers_get_str (read h) name (inout v)))
+    (if (notb got)
+      (then
+        (dbuf_free v)
+        (return false)))
+    (buf_to_lower_inplace (inout v))
+    (let (1 lt) (buf_from_str token))
+    (buf_to_lower_inplace (inout lt))
+    (var found Bool false)
+    (var start U32 0)
+    (let (w vn) (dbuf_len v))
+    (while (le32 start vn)
+      (var end U32 vn)
+      (match (buf_find_byte (read v) ',' start)
+        (None)
+        ((Some e) (assign end e)))
+      ; trim spaces and tabs
+      (var a U32 start)
+      (var z U32 end)
+      (while (andb (lt32 a z) (orb (eq8 (dbuf_get v a) ' ') (eq8 (dbuf_get v a) 9)))
+        (assign a (add32 a 1)))
+      (while (andb (lt32 a z) (orb (eq8 (dbuf_get v (sub32 z 1)) ' ') (eq8 (dbuf_get v (sub32 z 1)) 9)))
+        (assign z (sub32 z 1)))
+      (if (eq32 (sub32 z a) (dbuf_len lt))
+        (then
+          (var same Bool true)
+          (var k U32 0)
+          (while (lt32 k (dbuf_len lt))
+            (if (notb (eq8 (dbuf_get v (add32 a k)) (dbuf_get lt k))) (then (assign same false)))
+            (assign k (add32 k 1)))
+          (if same (then (assign found true)))))
+      (assign start (add32 end 1)))
+    (dbuf_free lt)
+    (dbuf_free v)
+    (return found)))
+
+; Validates a parsed client request; on success appends its Sec-WebSocket-Key.
+(fn ws_server_check_request (params (read req HttpRequest) (inout key_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (notb (buf_eq_str (read (field req method)) "GET")) (then (return (ErrUnit ErrInvalid))))
+    (if (notb (ws_header_has_token (read (field req headers)) "Upgrade" "websocket")) (then (return (ErrUnit ErrInvalid))))
+    (if (notb (ws_header_has_token (read (field req headers)) "Connection" "Upgrade")) (then (return (ErrUnit ErrInvalid))))
+    (if (notb (ws_header_has_token (read (field req headers)) "Sec-WebSocket-Version" "13")) (then (return (ErrUnit ErrInvalid))))
+    (let (1 k) (dbuf_new U8 32))
+    (let (w got) (http_headers_get_str (read (field req headers)) "Sec-WebSocket-Key" (inout k)))
+    (var ok Bool got)
+    ; a base64 encoding of 16 bytes is exactly 24 characters
+    (if (ne32 (dbuf_len k) 24) (then (assign ok false)))
+    (if ok
+      (then
+        (let (1 dec) (dbuf_new U8 16))
+        (if (notb (base64_decode (read k) (inout dec))) (then (assign ok false)))
+        (if (ne32 (dbuf_len dec) 16) (then (assign ok false)))
+        (dbuf_free dec)))
+    (if ok (then (buf_push_buf (inout key_out) (read k))))
+    (dbuf_free k)
+    (if ok (then (return OkUnit)) (else (return (ErrUnit ErrInvalid))))))
+
+; Appends the 101 Switching Protocols response for key (no Content-Length).
+(fn ws_server_response (params (read key (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_str (inout out) "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+    (ws_accept_key (read key) (inout out))
+    (buf_push_str (inout out) "\r\n\r\n")))
+
+; Validates the server response head against the key the client sent.
+(fn ws_check_server_response (params (read resp HttpResponse) (read key (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (ne32 (get resp status) 101) (then (return (ErrUnit ErrInvalid))))
+    (if (notb (ws_header_has_token (read (field resp headers)) "Upgrade" "websocket")) (then (return (ErrUnit ErrInvalid))))
+    (if (notb (ws_header_has_token (read (field resp headers)) "Connection" "Upgrade")) (then (return (ErrUnit ErrInvalid))))
+    (let (1 got) (dbuf_new U8 32))
+    (let (w has) (http_headers_get_str (read (field resp headers)) "Sec-WebSocket-Accept" (inout got)))
+    (let (1 want) (dbuf_new U8 32))
+    (ws_accept_key (read key) (inout want))
+    (let (w same) (andb has (crypto_ct_eq (read got) (read want))))
+    (dbuf_free want)
+    (dbuf_free got)
+    (if same (then (return OkUnit)) (else (return (ErrUnit ErrInvalid))))))
+
+; ---- Frame codec -----------------------------------------------------------
+
+(struct WsFrameHead
+  (fin Bool)
+  (opcode U32)
+  (masked Bool)
+  (mask U32)
+  (payload_off U32)
+  (payload_len U32)
+  (total U32))
+
+(enum WsParse
+  (WsNeedMore)
+  (WsBad)
+  (WsFrame WsFrameHead))
+
+; Appends one frame. mask_key is used when masked (clients must mask).
+(fn ws_frame_write_with_mask (params (w fin Bool) (w opcode U32) (read payload (DynBuf U8)) (w masked Bool) (w mask_key U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var b0 U32 (and32 opcode 15))
+    (if fin (then (assign b0 (or32 b0 128))))
+    (dbuf_push out (cast U8 b0))
+    (let (w n) (dbuf_len payload))
+    (var b1 U32 0)
+    (if masked (then (assign b1 128)))
+    (if (lt32 n 126)
+      (then (dbuf_push out (cast U8 (or32 b1 n))))
+      (else
+        (if (lt32 n 65536)
+          (then
+            (dbuf_push out (cast U8 (or32 b1 126)))
+            (dbuf_push out (cast U8 (shr32 n 8)))
+            (dbuf_push out (cast U8 n)))
+          (else
+            (dbuf_push out (cast U8 (or32 b1 127)))
+            (dbuf_push out 0)
+            (dbuf_push out 0)
+            (dbuf_push out 0)
+            (dbuf_push out 0)
+            (dbuf_push out (cast U8 (shr32 n 24)))
+            (dbuf_push out (cast U8 (shr32 n 16)))
+            (dbuf_push out (cast U8 (shr32 n 8)))
+            (dbuf_push out (cast U8 n))))))
+    (if masked
+      (then
+        (dbuf_push out (cast U8 (shr32 mask_key 24)))
+        (dbuf_push out (cast U8 (shr32 mask_key 16)))
+        (dbuf_push out (cast U8 (shr32 mask_key 8)))
+        (dbuf_push out (cast U8 mask_key))))
+    (var i U32 0)
+    (while (lt32 i n)
+      (var ch U32 (cast U32 (dbuf_get payload i)))
+      (if masked
+        (then
+          (let (w sh) (mul32 (sub32 3 (mod32 i 4)) 8))
+          (assign ch (xor32 ch (and32 (shr32 mask_key sh) 255)))))
+      (dbuf_push out (cast U8 ch))
+      (assign i (add32 i 1)))))
+
+; Appends one frame; a random mask key is drawn when masked.
+(fn ws_frame_write (params (w fin Bool) (w opcode U32) (read payload (DynBuf U8)) (w masked Bool) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (var key U32 0)
+    (if masked
+      (then
+        (let (1 rb) (dbuf_new U8 4))
+        (let (w r) (crypto_random_bytes (inout rb) 4))
+        (if (notb (res_unit_is_ok r))
+          (then
+            (dbuf_free rb)
+            (return r)))
+        (assign key (or32 (or32 (shl32 (cast U32 (dbuf_get rb 0)) 24) (shl32 (cast U32 (dbuf_get rb 1)) 16)) (or32 (shl32 (cast U32 (dbuf_get rb 2)) 8) (cast U32 (dbuf_get rb 3)))))
+        (dbuf_free rb)))
+    (ws_frame_write_with_mask fin opcode (read payload) masked key (inout out))
+    (return OkUnit)))
+
+; Parses the frame starting at b[off..]. Rejects reserved bits, reserved
+; opcodes, non-minimal lengths, fragmented or oversized control frames and
+; payloads longer than max_len (0 = ws_default_max_message).
+(fn ws_frame_parse (params (read b (DynBuf U8)) (w off U32) (w max_len U32)) (ret WsParse)
+  (body
+    (var lim U32 max_len)
+    (if (eq32 lim 0) (then (assign lim (ws_default_max_message))))
+    (let (w n) (dbuf_len b))
+    (if (lt32 (sub32 n off) 2) (then (return WsNeedMore)))
+    (let (w b0) (cast U32 (dbuf_get b off)))
+    (let (w b1) (cast U32 (dbuf_get b (add32 off 1))))
+    (if (ne32 (and32 b0 112) 0) (then (return WsBad)))
+    (let (w fin) (ne32 (and32 b0 128) 0))
+    (let (w opcode) (and32 b0 15))
+    (let (w ctrl) (ge32 opcode 8))
+    (if (andb (gt32 opcode 2) (lt32 opcode 8)) (then (return WsBad)))
+    (if (gt32 opcode 10) (then (return WsBad)))
+    (let (w masked) (ne32 (and32 b1 128) 0))
+    (var len U32 (and32 b1 127))
+    (var pos U32 (add32 off 2))
+    (if (eq32 len 126)
+      (then
+        (if (lt32 (sub32 n pos) 2) (then (return WsNeedMore)))
+        (assign len (or32 (shl32 (cast U32 (dbuf_get b pos)) 8) (cast U32 (dbuf_get b (add32 pos 1)))))
+        (if (lt32 len 126) (then (return WsBad)))
+        (assign pos (add32 pos 2)))
+      (else
+        (if (eq32 len 127)
+          (then
+            (if (lt32 (sub32 n pos) 8) (then (return WsNeedMore)))
+            (var hi U32 0)
+            (var k U32 0)
+            (while (lt32 k 4)
+              (assign hi (or32 (shl32 hi 8) (cast U32 (dbuf_get b (add32 pos k)))))
+              (assign k (add32 k 1)))
+            (var lo U32 0)
+            (while (lt32 k 8)
+              (assign lo (or32 (shl32 lo 8) (cast U32 (dbuf_get b (add32 pos k)))))
+              (assign k (add32 k 1)))
+            (if (ne32 hi 0) (then (return WsBad)))
+            (if (lt32 lo 65536) (then (return WsBad)))
+            (assign len lo)
+            (assign pos (add32 pos 8))))))
+    (if ctrl
+      (then
+        (if (notb fin) (then (return WsBad)))
+        (if (gt32 len 125) (then (return WsBad)))))
+    (if (gt32 len lim) (then (return WsBad)))
+    (var mask U32 0)
+    (if masked
+      (then
+        (if (lt32 (sub32 n pos) 4) (then (return WsNeedMore)))
+        (assign mask (or32 (or32 (shl32 (cast U32 (dbuf_get b pos)) 24) (shl32 (cast U32 (dbuf_get b (add32 pos 1))) 16)) (or32 (shl32 (cast U32 (dbuf_get b (add32 pos 2))) 8) (cast U32 (dbuf_get b (add32 pos 3))))))
+        (assign pos (add32 pos 4))))
+    (if (lt32 (sub32 n pos) len) (then (return WsNeedMore)))
+    (let (w total) (sub32 (add32 pos len) off))
+    (return (WsFrame (WsFrameHead fin opcode masked mask pos len total)))))
+
+; Appends the (unmasked) payload of a parsed frame to out.
+(fn ws_frame_payload (params (read b (DynBuf U8)) (w h WsFrameHead) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w off) (get h payload_off))
+    (let (w n) (get h payload_len))
+    (let (w masked) (get h masked))
+    (let (w key) (get h mask))
+    (var i U32 0)
+    (while (lt32 i n)
+      (var ch U32 (cast U32 (dbuf_get b (add32 off i))))
+      (if masked
+        (then
+          (let (w sh) (mul32 (sub32 3 (mod32 i 4)) 8))
+          (assign ch (xor32 ch (and32 (shr32 key sh) 255)))))
+      (dbuf_push out (cast U8 ch))
+      (assign i (add32 i 1)))))
+
+; Removes the first n bytes of b in place.
+(fn ws_buf_drop_front (params (inout b (DynBuf U8)) (w n U32)) (ret Unit)
+  (body
+    (let (w len) (dbuf_len b))
+    (if (ge32 n len)
+      (then
+        (dbuf_clear b)
+        (return)))
+    (var i U32 n)
+    (while (lt32 i len)
+      (dbuf_set b (sub32 i n) (dbuf_get b i))
+      (assign i (add32 i 1)))
+    (dbuf_trunc b (sub32 len n))))
+
+; ---- Connections -----------------------------------------------------------
+
+(struct WsConn linear
+  (sock Socket)
+  (rbuf (DynBuf U8))
+  (frag (DynBuf U8))
+  (frag_op U32)
+  (is_client Bool)
+  (close_sent Bool)
+  (close_received Bool))
+
+(enum WsEvent linear
+  (WsText (DynBuf U8))
+  (WsBinary (DynBuf U8))
+  (WsPing (DynBuf U8))
+  (WsPong (DynBuf U8))
+  (WsClosed U32))
+
+(fn ws_event_free (params (1 e WsEvent)) (ret Unit)
+  (body
+    (match e
+      ((WsText b) (dbuf_free b))
+      ((WsBinary b) (dbuf_free b))
+      ((WsPing b) (dbuf_free b))
+      ((WsPong b) (dbuf_free b))
+      ((WsClosed _)))))
+
+(fn ws_conn_new (params (1 sock Socket) (w is_client Bool)) (ret WsConn)
+  (body
+    (let (1 rb) (dbuf_new U8 4096))
+    (let (1 fb) (dbuf_new U8 0))
+    (return (WsConn sock rb fb 0 is_client false false))))
+
+; Closes the socket and frees every buffer (no close frame is sent).
+(fn ws_close (params (1 c WsConn)) (ret Unit)
+  (body
+    (unpack c (sock rbuf frag _ _ _ _))
+    (tcp_close sock)
+    (dbuf_free rbuf)
+    (dbuf_free frag)))
+
+(fn ws_is_client (params (read c WsConn)) (ret Bool) (body (return (get c is_client))))
+(fn ws_close_sent (params (read c WsConn)) (ret Bool) (body (return (get c close_sent))))
+(fn ws_close_received (params (read c WsConn)) (ret Bool) (body (return (get c close_received))))
+
+; The TCP socket, for poll_add in event loops.
+(fn ws_socket (params (read c WsConn)) (ret U32) (body (return (net_fd (read (field c sock))))))
+
+; Opens a TCP connection and performs the client handshake for GET path.
+(fn ws_connect (params (read host (DynBuf U8)) (w port U32) (read path (DynBuf U8))) (ret (Res WsConn))
+  (body
+    (try sock (tcp_connect_buf (read host) port))
+    (let (1 key) (dbuf_new U8 32))
+    (let (w kr) (ws_client_key (inout key)))
+    (if (notb (res_unit_is_ok kr))
+      (then
+        (dbuf_free key)
+        (tcp_close sock)
+        (return (Err (res_unit_err kr)))))
+    (let (1 req) (dbuf_new U8 256))
+    (ws_client_request (read host) (read path) (read key) (inout req))
+    (let (w sr) (tcp_send_buf (inout sock) (read req)))
+    (dbuf_free req)
+    (if (notb (res_unit_is_ok sr))
+      (then
+        (dbuf_free key)
+        (tcp_close sock)
+        (return (Err (res_unit_err sr)))))
+    (let (1 raw) (dbuf_new U8 1024))
+    (var hend U32 0)
+    (var err ErrCode ErrNone)
+    (match (http_recv_until_header_end (inout sock) (inout raw) 16384)
+      ((Ok he) (assign hend he))
+      ((Err e) (assign err e)))
+    (if (err_code_eq err ErrNone)
+      (then
+        (let (1 resp) (http_resp_new 200))
+        (let (w pr) (http_parse_resp_head_into (read raw) hend (inout resp)))
+        (if (res_unit_is_ok pr)
+          (then
+            (let (w cr) (ws_check_server_response (read resp) (read key)))
+            (if (notb (res_unit_is_ok cr)) (then (assign err (res_unit_err cr)))))
+          (else (assign err (res_unit_err pr))))
+        (http_resp_free resp)))
+    (dbuf_free key)
+    (if (notb (err_code_eq err ErrNone))
+      (then
+        (dbuf_free raw)
+        (tcp_close sock)
+        (return (Err err))))
+    (let (1 c) (ws_conn_new sock true))
+    ; bytes after the response head are already frames
+    (ws_buf_drop_front (inout raw) (add32 hend 4))
+    (buf_push_buf (inout (field c rbuf)) (read raw))
+    (dbuf_free raw)
+    (return (Ok c))))
+
+(fn ws_connect_str (params (w host Str) (w port U32) (w path Str)) (ret (Res WsConn))
+  (body
+    (let (1 h) (buf_from_str host))
+    (let (1 p) (buf_from_str path))
+    (let (1 r) (ws_connect (read h) port (read p)))
+    (dbuf_free p)
+    (dbuf_free h)
+    (return r)))
+
+; Server side: validates an already parsed request and sends the 101.
+; On a bad request a 400 is sent and the socket is closed.
+(fn ws_upgrade (params (1 sock Socket) (read req HttpRequest)) (ret (Res WsConn))
+  (body
+    (let (1 key) (dbuf_new U8 32))
+    (let (w cr) (ws_server_check_request (read req) (inout key)))
+    (if (notb (res_unit_is_ok cr))
+      (then
+        (dbuf_free key)
+        (let (w _s) (tcp_send_str (inout sock) "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        (tcp_close sock)
+        (return (Err (res_unit_err cr)))))
+    (let (1 out) (dbuf_new U8 256))
+    (ws_server_response (read key) (inout out))
+    (dbuf_free key)
+    (let (w sr) (tcp_send_buf (inout sock) (read out)))
+    (dbuf_free out)
+    (if (notb (res_unit_is_ok sr))
+      (then
+        (tcp_close sock)
+        (return (Err (res_unit_err sr)))))
+    (return (Ok (ws_conn_new sock false)))))
+
+; Server side: reads the client handshake from an accepted socket and
+; answers it. The socket is closed on any failure.
+(fn ws_accept (params (1 sock Socket)) (ret (Res WsConn))
+  (body
+    (let (1 raw) (dbuf_new U8 1024))
+    (var hend U32 0)
+    (var err ErrCode ErrNone)
+    (match (http_recv_until_header_end (inout sock) (inout raw) 16384)
+      ((Ok he) (assign hend he))
+      ((Err e) (assign err e)))
+    (if (notb (err_code_eq err ErrNone))
+      (then
+        (dbuf_free raw)
+        (tcp_close sock)
+        (return (Err err))))
+    (let (1 req) (http_req_new "GET" "/"))
+    (let (w pr) (http_parse_req_head_into (read raw) hend (inout req)))
+    (dbuf_free raw)
+    (if (notb (res_unit_is_ok pr))
+      (then
+        (http_req_free req)
+        (let (w _s) (tcp_send_str (inout sock) "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        (tcp_close sock)
+        (return (Err (res_unit_err pr)))))
+    (let (1 r) (ws_upgrade sock (read req)))
+    (http_req_free req)
+    (return r)))
+
+; ---- Sending ---------------------------------------------------------------
+
+(fn ws_send_frame (params (inout c WsConn) (w fin Bool) (w opcode U32) (read payload (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (get c close_sent) (then (return (ErrUnit ErrEof))))
+    (let (1 wire) (dbuf_new U8 (add32 (dbuf_len payload) 14)))
+    (let (w wr) (ws_frame_write fin opcode (read payload) (get c is_client) (inout wire)))
+    (if (notb (res_unit_is_ok wr))
+      (then
+        (dbuf_free wire)
+        (return wr)))
+    (let (w r) (tcp_send_buf (inout (field c sock)) (read wire)))
+    (dbuf_free wire)
+    (return r)))
+
+(fn ws_send_text (params (inout c WsConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body (return (ws_send_frame (inout c) true (ws_op_text) (read data)))))
+
+(fn ws_send_text_str (params (inout c WsConn) (w s Str)) (ret ResUnit)
+  (body
+    (let (1 b) (buf_from_str s))
+    (let (w r) (ws_send_frame (inout c) true (ws_op_text) (read b)))
+    (dbuf_free b)
+    (return r)))
+
+(fn ws_send_binary (params (inout c WsConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body (return (ws_send_frame (inout c) true (ws_op_binary) (read data)))))
+
+(fn ws_send_ping (params (inout c WsConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 (dbuf_len data) 125) (then (return (ErrUnit ErrOverflow))))
+    (return (ws_send_frame (inout c) true (ws_op_ping) (read data)))))
+
+(fn ws_send_pong (params (inout c WsConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 (dbuf_len data) 125) (then (return (ErrUnit ErrOverflow))))
+    (return (ws_send_frame (inout c) true (ws_op_pong) (read data)))))
+
+; Sends a close frame with code and an (at most 123 byte) UTF-8 reason.
+; Further sends return ErrEof; keep receiving until WsClosed, then ws_close.
+(fn ws_send_close (params (inout c WsConn) (w code U32) (read reason (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 (dbuf_len reason) 123) (then (return (ErrUnit ErrOverflow))))
+    (if (notb (ws_utf8_valid (read reason))) (then (return (ErrUnit ErrInvalid))))
+    (let (1 p) (dbuf_new U8 (add32 (dbuf_len reason) 2)))
+    (if (ne32 code (ws_close_no_status))
+      (then
+        (dbuf_push p (cast U8 (shr32 code 8)))
+        (dbuf_push p (cast U8 code))
+        (buf_push_buf (inout p) (read reason))))
+    (let (w r) (ws_send_frame (inout c) true (ws_op_close) (read p)))
+    (dbuf_free p)
+    (if (res_unit_is_ok r) (then (set! c close_sent true)))
+    (return r)))
+
+; ---- Receiving -------------------------------------------------------------
+
+; Feeds bytes received by the caller (event loops) into the parser buffer.
+(fn ws_feed (params (inout c WsConn) (read bytes (DynBuf U8))) (ret Unit)
+  (body (buf_push_buf (inout (field c rbuf)) (read bytes))))
+
+; Reads the close code of a close payload (1005 when absent).
+(fn ws_close_code_of (params (read p (DynBuf U8))) (ret (Res U32))
+  (body
+    (let (w n) (dbuf_len p))
+    (if (eq32 n 0) (then (return (Ok (ws_close_no_status)))))
+    (if (eq32 n 1) (then (return (Err ErrInvalid))))
+    (let (w code) (or32 (shl32 (cast U32 (dbuf_get p 0)) 8) (cast U32 (dbuf_get p 1))))
+    (if (lt32 code 1000) (then (return (Err ErrInvalid))))
+    (if (orb (eq32 code 1004) (orb (eq32 code 1005) (eq32 code 1006))) (then (return (Err ErrInvalid))))
+    (if (andb (ge32 code 1016) (lt32 code 3000)) (then (return (Err ErrInvalid))))
+    (if (ge32 code 5000) (then (return (Err ErrInvalid))))
+    (let (1 reason) (dbuf_new U8 (sub32 n 2)))
+    (var i U32 2)
+    (while (lt32 i n)
+      (dbuf_push reason (dbuf_get p i))
+      (assign i (add32 i 1)))
+    (let (w ok) (ws_utf8_valid (read reason)))
+    (dbuf_free reason)
+    (if ok (then (return (Ok code))) (else (return (Err ErrInvalid))))))
+
+; Returns the next complete message already buffered, or None. Pings are
+; answered with a pong automatically (and still reported). A close frame is
+; echoed once and reported as WsClosed. Protocol violations return
+; Err ErrInvalid; the connection should then be closed.
+(fn ws_next (params (inout c WsConn) (w max_len U32)) (ret (Res (Opt WsEvent)))
+  (body
+    (var lim U32 max_len)
+    (if (eq32 lim 0) (then (assign lim (ws_default_max_message))))
+    (while true
+      (if (get c close_received) (then (return (Ok None))))
+      (var head WsFrameHead (WsFrameHead false 0 false 0 0 0 0))
+      (match (ws_frame_parse (read (field c rbuf)) 0 lim)
+        (WsNeedMore (return (Ok None)))
+        (WsBad (return (Err ErrInvalid)))
+        ((WsFrame h) (assign head h)))
+      ; a server must receive masked frames, a client unmasked ones
+      (let (w want_mask) (notb (get c is_client)))
+      (if (orb (andb (get head masked) (notb want_mask)) (andb want_mask (notb (get head masked)))) (then (return (Err ErrInvalid))))
+      (let (1 payload) (dbuf_new U8 (get head payload_len)))
+      (ws_frame_payload (read (field c rbuf)) head (inout payload))
+      (ws_buf_drop_front (inout (field c rbuf)) (get head total))
+      (let (w op) (get head opcode))
+      (let (w fin) (get head fin))
+      (if (ge32 op 8)
+        (then
+          (if (eq32 op (ws_op_ping))
+            (then
+              (if (notb (get c close_sent)) (then (let (w _r) (ws_send_pong (inout c) (read payload)))))
+              (return (Ok (Some (WsPing payload))))))
+          (if (eq32 op (ws_op_pong)) (then (return (Ok (Some (WsPong payload))))))
+          ; close
+          (var code U32 0)
+          (match (ws_close_code_of (read payload))
+            ((Ok cd) (assign code cd))
+            ((Err e)
+              (dbuf_free payload)
+              (return (Err e))))
+          (set! c close_received true)
+          (if (notb (get c close_sent))
+            (then
+              (let (1 empty) (dbuf_new U8 0))
+              (var echo U32 code)
+              (if (eq32 echo (ws_close_no_status)) (then (assign echo (ws_close_normal))))
+              (let (w _r) (ws_send_close (inout c) echo (read empty)))
+              (dbuf_free empty)))
+          (dbuf_free payload)
+          (return (Ok (Some (WsClosed code)))))
+        (else
+          (if (eq32 op (ws_op_cont))
+            (then
+              (if (eq32 (get c frag_op) 0)
+                (then
+                  (dbuf_free payload)
+                  (return (Err ErrInvalid))))
+              (if (gt32 (add32 (dbuf_len (field c frag)) (dbuf_len payload)) lim)
+                (then
+                  (dbuf_free payload)
+                  (return (Err ErrOverflow))))
+              (buf_push_buf (inout (field c frag)) (read payload))
+              (dbuf_free payload)
+              (if fin
+                (then
+                  (let (w fop) (get c frag_op))
+                  (set! c frag_op 0)
+                  (let (1 msg) (dbuf_new U8 (dbuf_len (field c frag))))
+                  (buf_push_buf (inout msg) (read (field c frag)))
+                  (dbuf_clear (field c frag))
+                  (if (eq32 fop (ws_op_text))
+                    (then
+                      (if (notb (ws_utf8_valid (read msg)))
+                        (then
+                          (dbuf_free msg)
+                          (return (Err ErrInvalid))))
+                      (return (Ok (Some (WsText msg)))))
+                    (else (return (Ok (Some (WsBinary msg))))))))
+              ; else: more fragments to come, loop
+            )
+            (else
+              ; text or binary
+              (if (ne32 (get c frag_op) 0)
+                (then
+                  (dbuf_free payload)
+                  (return (Err ErrInvalid))))
+              (if fin
+                (then
+                  (if (eq32 op (ws_op_text))
+                    (then
+                      (if (notb (ws_utf8_valid (read payload)))
+                        (then
+                          (dbuf_free payload)
+                          (return (Err ErrInvalid))))
+                      (return (Ok (Some (WsText payload)))))
+                    (else (return (Ok (Some (WsBinary payload)))))))
+                (else
+                  (set! c frag_op op)
+                  (dbuf_clear (field c frag))
+                  (buf_push_buf (inout (field c frag)) (read payload))
+                  (dbuf_free payload))))))))
+    (return (Ok None))))
+
+; Blocking receive: reads from the socket until a whole message (or the
+; close) is available. Err ErrEof when the peer closes the TCP connection.
+(fn ws_recv (params (inout c WsConn) (w max_len U32)) (ret (Res WsEvent))
+  (body
+    (while true
+      (match (ws_next (inout c) max_len)
+        ((Err e) (return (Err e)))
+        ((Ok o)
+          (match o
+            ((Some ev) (return (Ok ev)))
+            (None))))
+      (if (get c close_received) (then (return (Err ErrEof))))
+      (try n (tcp_recv_chunk (inout (field c sock)) (inout (field c rbuf)) 65536))
+      (if (eq32 n 0) (then (return (Err ErrEof)))))
+    (return (Err ErrEof))))
+
+; Sends a close frame (if not yet sent), waits for the peer's close (bounded
+; by a few reads), then closes the socket.
+(fn ws_shutdown (params (1 c WsConn) (w code U32)) (ret Unit)
+  (body
+    (if (notb (get c close_sent))
+      (then
+        (let (1 empty) (dbuf_new U8 0))
+        (let (w _r) (ws_send_close (inout c) code (read empty)))
+        (dbuf_free empty)))
+    (var rounds U32 0)
+    (while (andb (lt32 rounds 8) (notb (get c close_received)))
+      (match (ws_recv (inout c) 0)
+        ((Ok ev) (ws_event_free ev))
+        ((Err _) (assign rounds 8)))
+      (assign rounds (add32 rounds 1)))
+    (ws_close c)))
