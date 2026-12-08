@@ -544,9 +544,10 @@
     (let (w _u_trunc_hdr) (get c used_truncate))
     (let (w _u_tunix_hdr) (get c used_time_unix))
     (let (w _u_tmono_hdr) (get c used_time_mono))
+    (let (w _u_sig_hdr) (orb (orb (get c used_os_signal) (get c used_os_raise)) (orb (get c used_os_sig_pending) (get c used_os_sig_take))))
     (let (w _posix_1) (orb _u_net_hdr _u_fsync_hdr))
     (let (w _posix_2) (orb _u_trunc_hdr _u_tmono_hdr))
-    (let (w _need_posix) (orb _posix_1 _posix_2))
+    (let (w _need_posix) (orb (orb _posix_1 _posix_2) _u_sig_hdr))
     (if _need_posix (then (buf_push_str (inout (field c out_c)) "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200112L\n#endif\n")) (else))
     (buf_push_str (inout (field c out_c)) "#include <stdint.h>\n#include <stdbool.h>\n")
     (let (w _a123) (get c used_file))
@@ -565,6 +566,9 @@
     (let (w _need_time) (orb _u_tunix_hdr _u_tmono_hdr))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
     (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))
+    (if (get c used_net_poll) (then (buf_push_str (inout (field c out_c)) "#include <poll.h>\n")))
+    (if (get c used_net_nonblock) (then (buf_push_str (inout (field c out_c)) "#include <fcntl.h>\n")))
+    (if _u_sig_hdr (then (buf_push_str (inout (field c out_c)) "#include <signal.h>\n#include <string.h>\n")))
     (let (w _un_1) (orb _u_fsync_hdr _u_trunc_hdr))
     (let (w _need_unistd) (orb _u_net_hdr _un_1))
     (if _need_unistd (then (buf_push_str (inout (field c out_c)) "#include <unistd.h>\n")) (else))
@@ -589,7 +593,7 @@
     (let (w _u_net_ty) (get c used_net))
     (if _u_net_ty
       (then
-        (buf_push_str (inout (field c out_c)) "typedef struct { int fd; } KnSocket;\n\n"))
+        (buf_push_str (inout (field c out_c)) "typedef struct { int fd; } KnSocket;\n#ifdef MSG_NOSIGNAL\n#define KN_SEND_FLAGS MSG_NOSIGNAL\n#else\n#define KN_SEND_FLAGS 0\n#endif\n\n"))
       (else))
     ; Two's-complement I32/I64 helpers (only the ones used): total, no signed-overflow UB.
     (let (w _u_int) (get c int_used))
@@ -677,12 +681,12 @@
     (let (w _u_ns) (get c used_net_send))
     (if _u_ns
       (then
-        (buf_push_str (inout (field c out_c)) "static inline bool kn_net_send_buf(KnSocket s, const DynBuf_uint8_t* restrict b) {\n    if (s.fd < 0) return false;\n    size_t off = 0u;\n    size_t total = (size_t)b->len;\n    while (off < total) {\n        ssize_t n = send(s.fd, b->data + off, total - off, 0);\n        if (n < 0) {\n            if (errno == EINTR) continue;\n            return false;\n        }\n        if (n == 0) return false;\n        off += (size_t)n;\n    }\n    return true;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_net_send_buf(KnSocket s, const DynBuf_uint8_t* restrict b) {\n    if (s.fd < 0) return false;\n    size_t off = 0u;\n    size_t total = (size_t)b->len;\n    while (off < total) {\n        ssize_t n = send(s.fd, b->data + off, total - off, KN_SEND_FLAGS);\n        if (n < 0) {\n            if (errno == EINTR) continue;\n            return false;\n        }\n        if (n == 0) return false;\n        off += (size_t)n;\n    }\n    return true;\n}\n\n"))
       (else))
     (let (w _u_nr) (get c used_net_recv))
     (if _u_nr
       (then
-        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_net_recv_buf(KnSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes) {\n    if (s.fd < 0) return 4294967295u;\n    if (max_bytes == 0u) return 0u;\n    uint8_t chunk[4096];\n    size_t want = max_bytes < 4096u ? (size_t)max_bytes : (size_t)4096u;\n    ssize_t n = 0;\n    do {\n        n = recv(s.fd, chunk, want, 0);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) return 4294967295u;\n    if (n == 0) return 0u;\n    for (size_t i = 0u; i < (size_t)n; i++) {\n        DynBuf_uint8_t_push(out, chunk[i]);\n    }\n    return (uint32_t)n;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_net_recv_buf(KnSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes) {\n    if (s.fd < 0) return 4294967295u;\n    if (max_bytes == 0u) return 0u;\n    uint8_t chunk[4096];\n    size_t want = max_bytes < 4096u ? (size_t)max_bytes : (size_t)4096u;\n    ssize_t n = 0;\n    do {\n        n = recv(s.fd, chunk, want, 0);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 4294967294u : 4294967295u;\n    if (n == 0) return 0u;\n    for (size_t i = 0u; i < (size_t)n; i++) {\n        DynBuf_uint8_t_push(out, chunk[i]);\n    }\n    return (uint32_t)n;\n}\n\n"))
       (else))
     (let (w _u_nub) (get c used_net_udp_bind))
     (if _u_nub
@@ -697,13 +701,49 @@
     (let (w _u_nur) (get c used_net_udp_recv))
     (if _u_nur
       (then
-        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_net_udp_recv_from(KnSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes, DynBuf_uint32_t* restrict meta) {\n    meta->len = 0u;\n    if (s.fd < 0) return 4294967295u;\n    size_t want = max_bytes == 0u ? (size_t)1u : (max_bytes > 65535u ? (size_t)65535u : (size_t)max_bytes);\n    uint8_t* tmp = (uint8_t*)malloc(want);\n    if (!tmp) return 4294967295u;\n    struct sockaddr_in from;\n    socklen_t flen = (socklen_t)sizeof(from);\n    memset(&from, 0, sizeof(from));\n    ssize_t n = 0;\n    do {\n        flen = (socklen_t)sizeof(from);\n        n = recvfrom(s.fd, tmp, want, 0, (struct sockaddr*)&from, &flen);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) {\n        free(tmp);\n        return 4294967295u;\n    }\n    uint32_t copy_n = (uint32_t)n;\n    if (copy_n > max_bytes) copy_n = max_bytes;\n    for (uint32_t i = 0u; i < copy_n; i++) {\n        DynBuf_uint8_t_push(out, tmp[i]);\n    }\n    free(tmp);\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohl(from.sin_addr.s_addr));\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohs(from.sin_port));\n    return copy_n;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_net_udp_recv_from(KnSocket s, DynBuf_uint8_t* restrict out, uint32_t max_bytes, DynBuf_uint32_t* restrict meta) {\n    meta->len = 0u;\n    if (s.fd < 0) return 4294967295u;\n    size_t want = max_bytes == 0u ? (size_t)1u : (max_bytes > 65535u ? (size_t)65535u : (size_t)max_bytes);\n    uint8_t* tmp = (uint8_t*)malloc(want);\n    if (!tmp) return 4294967295u;\n    struct sockaddr_in from;\n    socklen_t flen = (socklen_t)sizeof(from);\n    memset(&from, 0, sizeof(from));\n    ssize_t n = 0;\n    do {\n        flen = (socklen_t)sizeof(from);\n        n = recvfrom(s.fd, tmp, want, 0, (struct sockaddr*)&from, &flen);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) {\n        free(tmp);\n        return (errno == EAGAIN || errno == EWOULDBLOCK) ? 4294967294u : 4294967295u;\n    }\n    uint32_t copy_n = (uint32_t)n;\n    if (copy_n > max_bytes) copy_n = max_bytes;\n    for (uint32_t i = 0u; i < copy_n; i++) {\n        DynBuf_uint8_t_push(out, tmp[i]);\n    }\n    free(tmp);\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohl(from.sin_addr.s_addr));\n    DynBuf_uint32_t_push(meta, (uint32_t)ntohs(from.sin_port));\n    return copy_n;\n}\n\n"))
       (else))
     (let (w _u_nto) (get c used_net_timeout))
     (if _u_nto
       (then
         (buf_push_str (inout (field c out_c)) "static inline bool kn_net_set_recv_timeout(KnSocket s, uint32_t timeout_ms) {\n    if (s.fd < 0) return false;\n    struct timeval tv;\n    tv.tv_sec = (time_t)(timeout_ms / 1000u);\n    tv.tv_usec = (suseconds_t)((timeout_ms % 1000u) * 1000u);\n    return setsockopt(s.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof(tv)) == 0;\n}\n\n"))
       (else))
+    (if (get c used_net_nonblock)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_net_set_nonblocking(KnSocket s, bool on) {\n    int fl;\n    if (s.fd < 0) return false;\n    fl = fcntl(s.fd, F_GETFL, 0);\n    if (fl < 0) return false;\n    fl = on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);\n    return fcntl(s.fd, F_SETFL, fl) == 0;\n}\n\n")))
+    (if (get c used_net_fd)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_net_fd(KnSocket s) {\n    return s.fd < 0 ? 4294967295u : (uint32_t)s.fd;\n}\n\n")))
+    (if (get c used_net_poll)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline int kn_poll_timeout(uint32_t ms) {\n    if (ms == 4294967295u) return -1;\n    return ms > 2147483647u ? 2147483647 : (int)ms;\n}\n\nstatic inline uint32_t kn_net_poll(const DynBuf_uint32_t* restrict fds, DynBuf_uint32_t* restrict events, uint32_t timeout_ms) {\n    uint32_t n = fds->len;\n    uint32_t i;\n    uint32_t ready = 0u;\n    int rc;\n    struct pollfd* pf;\n    if (events->len != n) return 4294967295u;\n    if (n == 0u) {\n        rc = poll(NULL, 0, kn_poll_timeout(timeout_ms));\n        if (rc < 0 && errno != EINTR) return 4294967295u;\n        return 0u;\n    }\n    pf = (struct pollfd*)malloc((size_t)n * sizeof(struct pollfd));\n    if (!pf) KN_TRAP();\n    for (i = 0u; i < n; i++) {\n        uint32_t fd = fds->data[i];\n        uint32_t ev = events->data[i];\n        pf[i].fd = fd > 2147483647u ? -1 : (int)fd;\n        pf[i].events = (short)(((ev & 1u) ? POLLIN : 0) | ((ev & 2u) ? POLLOUT : 0));\n        pf[i].revents = 0;\n    }\n    rc = poll(pf, (nfds_t)n, kn_poll_timeout(timeout_ms));\n    if (rc < 0) {\n        int interrupted = errno == EINTR;\n        free(pf);\n        if (!interrupted) return 4294967295u;\n        for (i = 0u; i < n; i++) events->data[i] = 0u;\n        return 0u;\n    }\n    for (i = 0u; i < n; i++) {\n        uint32_t got = 0u;\n        if (pf[i].revents & POLLIN) got |= 1u;\n        if (pf[i].revents & POLLOUT) got |= 2u;\n        if (pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) got |= 4u;\n        events->data[i] = got;\n        if (got) ready++;\n    }\n    free(pf);\n    return ready;\n}\n\n")))
+    (if (get c used_net_send_some)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_net_send_some(KnSocket s, const DynBuf_uint8_t* restrict b, uint32_t off) {\n    ssize_t n;\n    if (s.fd < 0) return 4294967295u;\n    if (off >= b->len) return 0u;\n    do {\n        n = send(s.fd, b->data + off, (size_t)(b->len - off), KN_SEND_FLAGS);\n    } while (n < 0 && errno == EINTR);\n    if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 4294967294u : 4294967295u;\n    return (uint32_t)n;\n}\n\n")))
+    (if (get c used_os_getenv)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_getenv(const DynBuf_uint8_t* restrict name, DynBuf_uint8_t* restrict out) {\n    size_t n = (size_t)name->len;\n    size_t i;\n    char* nm = (char*)malloc(n + 1u);\n    const char* v;\n    if (!nm) KN_TRAP();\n    for (i = 0u; i < n; i++) nm[i] = (char)name->data[i];\n    nm[n] = 0;\n    v = getenv(nm);\n    free(nm);\n    if (!v) return false;\n    for (i = 0u; v[i]; i++) DynBuf_uint8_t_push(out, (uint8_t)v[i]);\n    return true;\n}\n\n")))
+    (if (orb (get c used_os_signal) (orb (get c used_os_sig_pending) (get c used_os_sig_take)))
+      (then
+        (buf_push_str (inout (field c out_c)) "static volatile sig_atomic_t kn_g_signals = 0;\n\n")))
+    (if (get c used_os_signal)
+      (then
+        (buf_push_str (inout (field c out_c)) "static void kn_on_signal(int sig) {\n    if (sig == SIGINT) kn_g_signals |= 1;\n    else if (sig == SIGTERM) kn_g_signals |= 2;\n    else if (sig == SIGHUP) kn_g_signals |= 4;\n}\n\n")))
+    (if (orb (get c used_os_signal) (get c used_os_raise))
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline int kn_signal_of(uint32_t which) {\n    if (which == 1u) return SIGINT;\n    if (which == 2u) return SIGTERM;\n    if (which == 4u) return SIGHUP;\n    return -1;\n}\n\n")))
+    (if (get c used_os_signal)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_signal_watch(uint32_t mask) {\n    struct sigaction sa;\n    bool ok = true;\n    uint32_t bit;\n    memset(&sa, 0, sizeof(sa));\n    sa.sa_handler = kn_on_signal;\n    sigemptyset(&sa.sa_mask);\n    sa.sa_flags = 0;\n    for (bit = 1u; bit <= 4u; bit <<= 1) {\n        if ((mask & bit) && sigaction(kn_signal_of(bit), &sa, NULL) != 0) ok = false;\n    }\n    if (mask & 8u) {\n        struct sigaction ign;\n        memset(&ign, 0, sizeof(ign));\n        ign.sa_handler = SIG_IGN;\n        sigemptyset(&ign.sa_mask);\n        if (sigaction(SIGPIPE, &ign, NULL) != 0) ok = false;\n    }\n    return ok;\n}\n\n")))
+    (if (get c used_os_sig_pending)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_pending(void) {\n    return (uint32_t)kn_g_signals;\n}\n\n")))
+    (if (get c used_os_sig_take)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_take(void) {\n    uint32_t m = (uint32_t)kn_g_signals;\n    kn_g_signals = 0;\n    return m;\n}\n\n")))
+    (if (get c used_os_raise)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_signal_raise(uint32_t which) {\n    int s = kn_signal_of(which);\n    if (s < 0) return false;\n    return raise(s) == 0;\n}\n\n")))
     (let (w _u_orw) (get c used_open_rw))
     (if _u_orw
       (then

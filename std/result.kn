@@ -11,7 +11,8 @@
   (ErrSyntax)
   (ErrType)
   (ErrEof)
-  (ErrFull))
+  (ErrFull)
+  (ErrTimeout))
 
 (enum Ord
   (OrdLt)
@@ -51,7 +52,8 @@
       (ErrSyntax (return 6))
       (ErrType (return 7))
       (ErrEof (return 8))
-      (ErrFull (return 9)))))
+      (ErrFull (return 9))
+      (ErrTimeout (return 10)))))
 
 (fn err_code_eq (params (w a ErrCode) (w b ErrCode)) (ret Bool)
   (body
@@ -72,7 +74,8 @@
       (ErrSyntax (return "syntax"))
       (ErrType (return "type"))
       (ErrEof (return "eof"))
-      (ErrFull (return "full")))))
+      (ErrFull (return "full"))
+      (ErrTimeout (return "timeout")))))
 
 ; ---- Ord -------------------------------------------------------------------
 

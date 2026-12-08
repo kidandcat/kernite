@@ -18,6 +18,17 @@
       (VlSocket (return true))
       (_ (return false)))))
 
+; A (DynBuf (DynBuf T)) needs the typedef of its element buffer emitted first.
+(fn rt_record_nested_dbuf (params (inout c Comp) (w elem_val U32)) (ret Unit)
+  (body
+    (let (w nd) (dbuf_get (field c vals) elem_val))
+    (let (w tg) (get nd tag))
+    (match tg
+      (VlDynBuf
+        (let (w inner_ct) (rt_ctype (inout c) (get nd a)))
+        (if (ne32 inner_ct (none_id)) (then (let (w _) (record_dbuf (inout c) inner_ct)))))
+      (_))))
+
 (fn rt_is_by_ref_read (params (read c Comp) (w val_id U32)) (ret Bool)
   (body
     (let (w nd) (dbuf_get (field c vals) val_id))
@@ -55,7 +66,7 @@
       (VlStr (let (w sp) (pool_intern_str (inout c) "KnStr")) (return sp))
       (VlFile (let (w sp) (pool_intern_str (inout c) "FILE*")) (return sp))
       (VlSocket (let (w sp) (pool_intern_str (inout c) "KnSocket")) (return sp))
-      (VlDynBuf (let (w lin) (rt_is_linear_ty (read c) a)) (let (w ua) (rt_is_unit_or_array (read c) a)) (let (w bad) (orb lin ua)) (if bad (then (return none)) (else)) (let (w ect) (rt_ctype (inout c) a)) (let (w no_e) (eq32 ect none)) (if no_e (then (return none)) (else)) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
+      (VlDynBuf (let (w ua) (rt_is_unit_or_array (read c) a)) (if ua (then (return none)) (else)) (let (w ect) (rt_ctype (inout c) a)) (let (w no_e) (eq32 ect none)) (if no_e (then (return none)) (else)) (rt_record_nested_dbuf (inout c) a) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlStruct (let (w si) (find_struct (read c) a)) (let (w ok) (ne32 si none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlEnum (let (w ei) (find_enum (read c) a)) (let (w ok) (ne32 ei none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlPi (return (rt_fn_ctype (inout c) val_id)))

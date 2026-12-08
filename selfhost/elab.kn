@@ -391,9 +391,12 @@
     (if k1 (then (return "_set")) (else))
     (let (w k2) (eq32 kind 2))
     (if k2 (then (return "_pop")) (else))
+    (let (w k4) (eq32 kind 4))
+    (if k4 (then (return "_take")) (else))
     (return "_trunc")))
 
-; Bounds-checked accessors. kind: 0 = get, 1 = set, 2 = pop, 3 = trunc.
+; Bounds-checked accessors. kind: 0 = get, 1 = set, 2 = pop, 3 = trunc,
+; 4 = take (swap-remove: the last element moves into slot i).
 ; An out-of-range index, a pop on an empty buffer, or a trunc past the length
 ; traps through KN_TRAP() instead of touching memory outside the buffer.
 (fn record_dbuf_checked (params (inout c Comp) (w elem_ct_sp U32) (w kind U32)) (ret U32)
@@ -407,6 +410,7 @@
     (let (w k_set) (eq32 kind 1))
     (let (w k_pop) (eq32 kind 2))
     (let (w k_trunc) (eq32 kind 3))
+    (let (w k_take) (eq32 kind 4))
     (let (1 tmp) (dbuf_new U8 256))
     (buf_push_str (inout tmp) "static inline ")
     (if k_get
@@ -444,6 +448,17 @@
         (buf_push_str (inout tmp) "_trunc(")
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "* b, uint32_t n) {\n    if (n > b->len) KN_TRAP();\n    b->len = n;\n}\n\n"))
+      (else))
+    (if k_take
+      (then
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_take(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t i) {\n    ")
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (buf_push_str (inout tmp) " v;\n    if (i >= b->len) KN_TRAP();\n    v = b->data[i];\n    b->len--;\n    b->data[i] = b->data[b->len];\n    return v;\n}\n\n"))
       (else))
     (buf_push_buf (inout (field c helpers_c)) (read tmp))
     (dbuf_free tmp)

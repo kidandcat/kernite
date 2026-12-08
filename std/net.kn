@@ -122,10 +122,9 @@
 (fn tcp_recv_chunk (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32)) (ret (Res U32))
   (body
     (let (w n) (net_recv_buf sock out max_bytes))
-    (let (w is_err) (eq32 n 4294967295))
-    (if is_err
-      (then (return (Err ErrIo)))
-      (else (return (Ok n))))))
+    (if (eq32 n 4294967295) (then (return (Err ErrIo))))
+    (if (eq32 n 4294967294) (then (return (Err ErrTimeout))))
+    (return (Ok n))))
 
 (fn tcp_recv_exact (params (inout sock Socket) (inout out (DynBuf U8)) (w count U32)) (ret ResUnit)
   (body
@@ -221,10 +220,9 @@
 (fn udp_recv_from (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32) (inout meta_out (DynBuf U32))) (ret (Res U32))
   (body
     (let (w n) (net_udp_recv_from sock out max_bytes meta_out))
-    (let (w is_err) (eq32 n 4294967295))
-    (if is_err
-      (then (return (Err ErrIo)))
-      (else (return (Ok n))))))
+    (if (eq32 n 4294967295) (then (return (Err ErrIo))))
+    (if (eq32 n 4294967294) (then (return (Err ErrTimeout))))
+    (return (Ok n))))
 
 (fn net_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
   (body
