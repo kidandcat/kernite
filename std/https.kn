@@ -17,6 +17,7 @@
 (import "tls.kn")
 (import "http.kn")
 (import "deflate.kn")
+(import "env.kn")
 
 ; ---- Roots and time ---------------------------------------------------------
 
@@ -46,8 +47,18 @@
 ; /etc/ssl/cert.pem (macOS, BSD, Alpine), /etc/ssl/certs/ca-certificates.crt
 ; (Debian/Ubuntu) and /etc/pki/tls/certs/ca-bundle.crt (Fedora/RHEL).
 ; Returns the number of certificates added (0 if none was found).
+; Loads the system root CAs: $SSL_CERT_FILE when set, then the usual bundle
+; locations (macOS/BSD, Debian, RHEL, openSUSE). Returns the number added.
 (fn certpool_add_system_roots (params (inout p CertPool)) (ret U32)
   (body
+    (match (env_get_str "SSL_CERT_FILE")
+      ((Ok f)
+        (let (w r) (certpool_add_pem_file (inout p) (read f)))
+        (dbuf_free f)
+        (match r
+          ((Ok n) (if (gt32 n 0) (then (return n))))
+          ((Err _))))
+      ((Err _)))
     (match (certpool_add_pem_file_str (inout p) "/etc/ssl/cert.pem")
       ((Ok n) (if (gt32 n 0) (then (return n))))
       ((Err _)))
@@ -55,6 +66,9 @@
       ((Ok n) (if (gt32 n 0) (then (return n))))
       ((Err _)))
     (match (certpool_add_pem_file_str (inout p) "/etc/pki/tls/certs/ca-bundle.crt")
+      ((Ok n) (if (gt32 n 0) (then (return n))))
+      ((Err _)))
+    (match (certpool_add_pem_file_str (inout p) "/etc/ssl/ca-bundle.pem")
       ((Ok n) (return n))
       ((Err _)))
     (return 0)))
@@ -292,6 +306,24 @@
   (body
     (let (1 u) (buf_from_str url))
     (let (1 r) (https_get (read u) (read roots) now (inout status)))
+    (dbuf_free u)
+    (return r)))
+
+; GET with the system root CAs and the current time; Err ErrNotFound when no
+; root bundle could be loaded. For callers that do not keep a CertPool.
+(fn https_get_system (params (read url (DynBuf U8)) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 roots) (certpool_new))
+    (let (w n) (certpool_add_system_roots (inout roots)))
+    (if (eq32 n 0) (then (certpool_free roots) (return (Err ErrNotFound))))
+    (let (1 r) (https_get (read url) (read roots) (https_now) (inout status)))
+    (certpool_free roots)
+    (return r)))
+
+(fn https_get_system_str (params (w url Str) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (let (1 r) (https_get_system (read u) (inout status)))
     (dbuf_free u)
     (return r)))
 

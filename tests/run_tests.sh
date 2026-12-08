@@ -5124,4 +5124,23 @@ echo "  [62/$TOTAL] ok: poll_echo_server_example (examples/poll_echo_server.kn b
 # 63. env_test: environment variables and signal flags (std/env.kn).
 unit_suite 63 env_test "9 passed, 0 failed" "std_env (PATH, unset -> ErrNotFound, defaults, U32/bool parsing, SIGTERM/SIGINT/SIGHUP flags raised, observed and taken)"
 
+
+# Live (opt-in, needs network): real TLS 1.3 + system roots against
+# api.steampowered.com, www.google.com and www.cloudflare.com.
+if [ "${KERNITE_LIVE:-}" = "1" ]; then
+    "$KERNC" build "$ROOT/tests/live/https_live.kn" -o "$OUT_DIR/https_live.c"
+    compile_c "$OUT_DIR/https_live.c" "$OUT_DIR/https_live" "-Wextra -Wconversion -Wsign-conversion"
+    set +e
+    live_out="$(run_bin "$OUT_DIR/https_live")"
+    live_rc=$?
+    set -e
+    if [ "$live_rc" -ne 0 ]; then
+        echo "FAIL: https_live (rc=$live_rc):" >&2
+        echo "$live_out" >&2
+        exit 1
+    fi
+    echo "$live_out" | sed 's/^/      /'
+    echo "  [live] ok: https_live (Steam Web API JSON + two reference TLS 1.3 hosts, chains validated against the system roots)"
+fi
+
 echo "ALL $TOTAL TEST GROUPS PASSED!"
