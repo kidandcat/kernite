@@ -259,6 +259,22 @@
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlDynBuf av 0 0 0))
         (return v))
+      (TmHandle
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlHandle av 0 0 0))
+        (return v))
+      (TmScopedHandle
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlScopedHandle av 0 0 0))
+        (return v))
+      (TmSender
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlSender av 0 0 0))
+        (return v))
+      (TmReceiver
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlReceiver av 0 0 0))
+        (return v))
       (TmInt
         (let (w v) (mk_val (inout c) VlInt a 0 0 0))
         (return v))
@@ -636,6 +652,10 @@
         (return (core_sol_bad (inout c) m lo hi (add32 d 1) bv)))
       (VlSucc (return (core_sol_bad (inout c) m lo hi d a)))
       (VlDynBuf (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlHandle (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlScopedHandle (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlSender (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlReceiver (return (core_sol_bad (inout c) m lo hi d a)))
       (VlFin (return (core_sol_bad (inout c) m lo hi d a)))
       (VlPrf (return (core_sol_bad (inout c) m lo hi d a)))
       (VlVec (return (orb (core_sol_bad (inout c) m lo hi d a) (core_sol_bad (inout c) m lo hi d b))))
@@ -895,6 +915,22 @@
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
         (return t))
+      (VlHandle
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmHandle qa 0 0 0))
+        (return t))
+      (VlScopedHandle
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmScopedHandle qa 0 0 0))
+        (return t))
+      (VlSender
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmSender qa 0 0 0))
+        (return t))
+      (VlReceiver
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmReceiver qa 0 0 0))
+        (return t))
       (VlInt (let (w t) (mk_term (inout c) TmInt a 0 0 0)) (return t))
       (VlF64 (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return t))
       (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
@@ -1150,6 +1186,22 @@
       (VlDynBuf
         (match tb
           (VlDynBuf (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlHandle
+        (match tb
+          (VlHandle (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlScopedHandle
+        (match tb
+          (VlScopedHandle (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlSender
+        (match tb
+          (VlSender (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlReceiver
+        (match tb
+          (VlReceiver (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
           (_ (return false))))
       (VlEq
         (match tb
@@ -1413,6 +1465,10 @@
       (TmSucc (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmFin (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmDynBuf (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmHandle (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmScopedHandle (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmSender (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmReceiver (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmEq
         (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
         (let (w m2) (core_mentions_var (read c) b idx)) (if m2 (then (return true)) (else))
@@ -1635,6 +1691,22 @@
       (TmSocket (buf_push_str (inout dst) "Socket"))
       (TmDynBuf
         (buf_push_str (inout dst) "(DynBuf ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmHandle
+        (buf_push_str (inout dst) "(Handle ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmScopedHandle
+        (buf_push_str (inout dst) "(ScopedHandle ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmSender
+        (buf_push_str (inout dst) "(Sender ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmReceiver
+        (buf_push_str (inout dst) "(Receiver ")
         (show_term_to_buf (read c) a (inout names) (inout dst))
         (dbuf_push dst ')'))
       (TmInt (buf_push_str (inout dst) (int_kind_name a)))

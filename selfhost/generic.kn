@@ -97,6 +97,10 @@
     (match tg
       (VlNeu (return true))
       (VlDynBuf (return (val_has_neu (read c) a)))
+      (VlHandle (return (val_has_neu (read c) a)))
+      (VlScopedHandle (return (val_has_neu (read c) a)))
+      (VlSender (return (val_has_neu (read c) a)))
+      (VlReceiver (return (val_has_neu (read c) a)))
       (VlFin (return (val_has_neu (read c) a)))
       (VlArray (return (val_has_neu (read c) a)))
       (_ (return false)))))

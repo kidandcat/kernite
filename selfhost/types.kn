@@ -59,6 +59,10 @@
   (TmFile)
   (TmSocket)
   (TmDynBuf)
+  (TmHandle)
+  (TmScopedHandle)
+  (TmSender)
+  (TmReceiver)
   (TmLit)
   (TmBoolLit)
   (TmStrLit)
@@ -108,6 +112,10 @@
   (VlFile)
   (VlSocket)
   (VlDynBuf)
+  (VlHandle)
+  (VlScopedHandle)
+  (VlSender)
+  (VlReceiver)
   (VlLit)
   (VlBoolLit)
   (VlStrLit)
@@ -409,6 +417,12 @@
   (used_truncate Bool)
   (used_time_unix Bool)
   (used_time_mono Bool)
+  (used_thread Bool)
+  (used_thread_cpu Bool)
+  (used_thread_sleep Bool)
+  (used_thread_yield Bool)
+  (used_thread_id Bool)
+  (used_net_reuseport Bool)
   (dbuf_types (DynBuf U32))
   (dbuf_helpers (DynBuf U32))
   (c_inc_seen (DynBuf U32))
@@ -458,7 +472,11 @@
   (metas (DynBuf MetaNode))
   (elab_nest U32)
   (meta_mark U32)
-  (cur_def_nimp U32))
+  (cur_def_nimp U32)
+  ; Structured concurrency: open thread_scope stack (3 U32s per scope:
+  ; locals_mark, loop_depth, borrows_mark) and frozen local indices.
+  (scope_stack (DynBuf U32))
+  (scope_borrows (DynBuf U32)))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -516,6 +534,8 @@
     (let (1 inds) (dbuf_new IndDef 8))
     (let (1 ind_ctors) (dbuf_new IndCtor 16))
     (let (1 metas) (dbuf_new MetaNode 64))
+    (let (1 scope_stack) (dbuf_new U32 12))
+    (let (1 scope_borrows) (dbuf_new U32 16))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -543,10 +563,11 @@
         false false false false false false false false
         false false false false
         false false false false false false false false false
+        false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
         src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295
-        inds ind_ctors metas 0 0 0))
+        inds ind_ctors metas 0 0 0 scope_stack scope_borrows))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -565,10 +586,13 @@
         _ _ _ _ _ _ _ _
         _ _ _ _
         _ _ _ _ _ _ _ _ _
+        _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
         src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _
-        inds ind_ctors metas _ _ _))
+        inds ind_ctors metas _ _ _ scope_stack scope_borrows))
+    (dbuf_free scope_stack)
+    (dbuf_free scope_borrows)
     (dbuf_free inds)
     (dbuf_free ind_ctors)
     (dbuf_free metas)
