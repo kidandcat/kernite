@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  bootstrap-and-test:
+    name: Bootstrap fixed-point & test suite (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show compiler version
+        run: ${{ matrix.cc }} --version
+
+      - name: Bootstrap 3-stage fixed point and run full test suite
+        env:
+          CC: ${{ matrix.cc }}
+        run: ./bootstrap.sh
+
+      - name: Verify strict C99 warnings on stage2.c
+        run: |
+          ${{ matrix.cc }} -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion \
+            -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 \
+            build/stage2.c -o build/stage2_strict
+
+      - name: Verify canonical formatting
+        run: ./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn

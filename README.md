@@ -1,11 +1,16 @@
 # Kernite: a verified language without a runtime (QTT + MVS → C99) — Self-Hosted
 
+[![CI](https://github.com/kidandcat/kernite/actions/workflows/ci.yml/badge.svg)](https://github.com/kidandcat/kernite/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 *Kernite was called `qtt-lang` until December 2026. The compiler is `kernc` (formerly `qttc`) and source files use the `.kn` extension (formerly `.qtt`). The MCP server still accepts `QTTC` as an alias of `KERNC`.*
 
-Experimental, **self-hosted** prototype of the design *"Verified Language without a Runtime (MVS + QTT) for LLMs and Embedded Systems"*. No external compiler or dependencies:
+Experimental, **self-hosted** programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**, compiling to strict ISO C99 with zero garbage collector, zero reference counting, and zero external dependencies.
+
+> **Case study & benchmarks:** [Rewriting a Production Rust Server in My Own Language (Kernite v0.7.0)](https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html) — head-to-head benchmarks of a real production game backend & deterministic simulator rewritten from Rust (Axum + Tokio + SQLx + SQLite) to pure Kernite.
 
 * **C99 seed (`bootstrap/kernc.c`)**: fixed-point C99 output of the self-hosted compiler (`stage0` is built directly with any ISO C99 compiler such as `cc`, `gcc`, `clang` or `zig cc`);
-* **Self-hosted compiler (`selfhost/`, 11 modules, 17,486 lines)** written entirely in Kernite, with an S-expr parser, NbE kernel, QTT + MVS checker and C99 backend;
+* **Self-hosted compiler (`selfhost/`, 11 modules, 17,933 lines)** written entirely in Kernite, with an S-expr parser, NbE kernel, QTT + MVS checker, formatter, LSP server, and C99 backend;
 * **Built-in standard library (`std/`, 26 modules, 24,187 lines)** written in pure Kernite with no `extern` to external libraries ([`std/README.md`](std/README.md));
 * **Bit-for-bit identical fixed point**: `stage0` (built from `bootstrap/kernc.c`), `stage1` and `stage2` generate exactly the same C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,122,251 bytes**, SHA-256 `e3863e8cdea7df48a5f12117be277c5da62df2a412071e17b04e0bb8596cf2b6`) compiled with `-std=c99 -Wall -Werror -pedantic -O2`.
 
@@ -16,9 +21,33 @@ Main features:
 * **QTT multiplicities** `{0, 1, w}` and **MVS** modes `read` / `inout` with the Law of Exclusivity (including disjoint per-field borrows `(field x f)`), algebraic `enum` types with exhaustive `match`, linear dynamic buffers `(DynBuf T)`, linear file I/O (`File`), linear TCP/UDP sockets (`Socket`) and a minimal C FFI (`extern`, `c_include`);
 * **strict C99** (`cc -std=c99 -Wall -Werror -pedantic`): embedded programs without `DynBuf`/`File`/`Socket` emit no `malloc`, `free`, `stdlib.h`, `stdio.h`, GC, RC or runtime of any kind, and every multiplicity-`0` term disappears completely. `_POSIX_C_SOURCE 200112L` is only emitted if the program uses `Socket`, `io_fsync`, `io_truncate` or `time_now_mono_ms`.
 
+## Quick Start
+
+Only an ISO C99 compiler is required (`cc`, `gcc`, `clang`, or `zig cc`):
+
+```sh
+git clone https://github.com/kidandcat/kernite.git
+cd kernite
+
+# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 66 test groups
+./bootstrap.sh
+
+# Compile and run an example (erased bounds proof + zero-runtime C99 output)
+./build/kernc build examples/set_pixel.kn -o build/set_pixel.c
+cc -std=c99 -Wall -Werror -pedantic -O2 build/set_pixel.c -o build/set_pixel
+./build/set_pixel; echo "exit: $?"   # exit: 7
+```
+
+Or build just the compiler binary in one command without running the full bootstrap:
+
+```sh
+cc -std=c99 -O2 bootstrap/kernc.c -o kernc
+./kernc check examples/proofs.kn
+```
+
 ## Standard library (`std/`)
 
-Modular, verified **v1 + v2 + v3 + v4 + v5** implementation in pure Kernite (no `extern` to third-party libraries; see the full design and roadmap in [`std/README.md`](std/README.md)):
+Modular, verified **v1–v6** implementation in pure Kernite (no `extern` to third-party libraries; see the full design and roadmap in [`std/README.md`](std/README.md)):
 
 | Module | Lines | What it provides |
 |---|---:|---|
@@ -76,6 +105,8 @@ cc -std=c99 -Wall -Werror -pedantic set_pixel.c -o set_pixel && ./set_pixel; ech
 # Run only the test suite manually against a kernc binary
 ./tests/run_tests.sh ./build/stage2
 ```
+
+*Note: on Linux with glibc, programs that use `F64` math primitives (`sqrtf64`, `sinf64`, `powf64`, etc.) emit `#include <math.h>` and should be linked with `-lm`.*
 
 ### Updating the seed (`bootstrap/kernc.c`) after changing `selfhost/*.kn`
 
@@ -212,8 +243,9 @@ The self-hosted compiler follows a *data-oriented* design without GC or RC: ever
 
 The emitted C99 uses only fixed-width types (`uint8_t`, `uint16_t`, `uint32_t`, `uint64_t`, `int32_t`, `int64_t`, `bool`; 64-bit literals through `UINT64_C`/`INT64_C`), unsigned literals (`u`), UB-free arithmetic and explicit conversions independent of `char` signedness and pointer/long size (`ILP32`/`LP64`). It compiles cleanly with `-std=c99 -Wall -Werror -pedantic` (and also with `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition`).
 
-* **Run in v5 (fixed point `bootstrap/kernc.c` + full suite)**:
-  * macOS `arm64` (Apple Clang, native, `60/60`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `60/60` and `leaks --atExit` with `0 leaks`).
+* **Run in v0.7.0 (fixed point `bootstrap/kernc.c` + full suite)**:
+  * macOS `arm64` (Apple Clang, native, `66/66`, including `-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -Werror`, **ASan+UBSan** `66/66` and `leaks --atExit` with `0 leaks`);
+  * Linux `x86_64` (GitHub Actions CI with `gcc` and `clang`, `./bootstrap.sh` `66/66` + strict warnings + canonical formatting check).
 * **Run in earlier phases**:
   * macOS `x86_64` (Apple Clang via Rosetta 2, base suite `19/19`), Linux `aarch64` (GNU GCC 12.2.0 / glibc in a Docker container, `./bootstrap.sh` `19/19`), Linux `i386` (32-bit `ILP32`, `zig cc -target x86-linux-musl` + QEMU), Linux `x86_64` (64-bit `LP64`, `zig cc -target x86_64-linux-musl` + QEMU), and cross-compilation (`riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, `powerpc-linux-musleabihf`).
 
@@ -226,3 +258,11 @@ The emitted C99 uses only fixed-width types (`uint8_t`, `uint16_t`, `uint32_t`, 
 * **TLS, PKI and HTTPS scope (v5).** TLS 1.3 only (no TLS 1.2, so servers such as badssl.com cannot be reached), x25519 key exchange only and no HelloRetryRequest, no session resumption, 0-RTT or `KeyUpdate` (a received `KeyUpdate` ends the connection), no client certificates. The server signs with Ed25519 only (it can send any chain, but its own key is Ed25519). Certificate validation has no revocation (CRL/OCSP), no P-521, Ed448 or RSA-PSS certificate signatures, no policy processing, nameConstraints only for dNSName (other name forms fail closed), and compares issuer/subject names byte for byte (like Go). RSA and ECDSA are verification only and not constant-time (they only see public data). `https_*` opens one connection per request (`Connection: close`, no keep-alive or redirects), and `https_serve_once` serves one connection at a time. Regex matching is byte-oriented (no Unicode classes) without backreferences or lookaround; inside a loop whose body can match empty, a capture may report an earlier iteration than Perl/Python. DEFLATE has no streaming API (whole buffers, with an explicit `max_out`).
 * **Server scope (v6).** The event loop is single-threaded `poll(2)` (no threads, `kqueue`/`epoll` or IPv6); WebSockets run over plain TCP only (`wss://` would need a transport abstraction over `TlsConn`; the handshake and frame codec are transport-independent) and without `permessage-deflate`; HTTP has no keep-alive. Signals are only observed as flags between loop iterations.
 * **Closures are explicit; runtime `Nat`.** There are no capturing `lam`s at runtime: a closure is a struct with its environment and a `Fn` (see the language reference for why), and `fn`s cannot be generic over the environment type, so a higher-order helper that takes closures is written once per closure struct type; a runtime `Nat` is a `uint32_t` whose overflow traps (`KN_TRAP()`) instead of being modeled in the types, so proofs about a runtime `Nat` assume no trap happened.
+
+## Contributing
+
+Contributions, bug reports, and ideas are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for build instructions, formatting rules, and how to regenerate `bootstrap/kernc.c` when changing the compiler.
+
+## License
+
+Kernite is released under the [MIT License](LICENSE).

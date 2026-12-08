@@ -1,1 +1,11 @@
-/build
+/build/
+*.o
+*.out
+*.dSYM/
+.DS_Store
+__pycache__/
+*.py[cod]
+.vscode/
+.idea/
+*.swp
+*~

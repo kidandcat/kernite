@@ -2,9 +2,9 @@
 
 > **Status (2026-12-08): all five steps are done.** Step 0 and the primitives in `d7aa35d`, step 1-2 in `f29bdab`, step 3 in `22a3e26`, step 4 (SHA-1/Base64 in `std/crypto.kn`, `std/ws.kn`, `tests/unit/ws_test.kn`) and step 5 (docs) in the following commits. Deviations from the text below: `WsConn` also carries `frag`/`frag_op` for continuation reassembly; `ws_frame_parse` returns a `WsFrameHead` and `ws_frame_payload` unmasks separately; `ws_upgrade (1 sock) (read req)` was added for servers that already parsed the request; `ws_shutdown` performs the close handshake; `net_tcp_accept` returns a blocking socket even from a non-blocking listener.
 
-Goal: write a real long-running network server (the `de-server` of Desktop
-Empires: WebSocket clients, Steam Web API calls over HTTPS, SQLite-like
-persistence through `std/db`, run under systemd) in pure Kernite. Everything
+Goal: write a real long-running production network server (WebSocket clients,
+external HTTPS API calls with system CA validation, SQLite-like persistence
+through `std/db`, run under systemd) in pure Kernite. Everything
 stays within the project rules: pure `.kn` code, zero `extern` to third-party C
 libraries, strict C99 (`-std=c99 -Wall -Werror -pedantic -O2`), ASan+UBSan
 clean, `leaks --atExit` at 0 and a byte-identical bootstrap fixed point.

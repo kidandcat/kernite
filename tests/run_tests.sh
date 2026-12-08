@@ -40,8 +40,12 @@ compile_c() {
     local cfile="$1"
     local out="$2"
     local extra="${3:-}"
+    local libs=""
+    if grep -Fq "#include <math.h>" "$cfile"; then
+        libs="-lm"
+    fi
     # shellcheck disable=SC2086
-    $CC $CC_ARCH_FLAGS $CC_OPT_FLAGS -std=c99 -Wall -Werror -pedantic $extra "$cfile" -o "$out"
+    $CC $CC_ARCH_FLAGS $CC_OPT_FLAGS -std=c99 -Wall -Werror -pedantic $extra "$cfile" -o "$out" $libs
 }
 
 run_bin() {

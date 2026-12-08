@@ -171,7 +171,11 @@ def tool_test(args):
         rc, out, err = run([KERNC, "test", prog.path, "-o", c_file])
         if rc != 0:
             return output(rc, out, err), True
-        rc, out, err = run([CC, "-std=c99", "-O1", c_file, "-o", exe])
+        cc_cmd = [CC, "-std=c99", "-O1", c_file, "-o", exe]
+        with open(c_file, "r", encoding="utf-8", errors="replace") as cf:
+            if "#include <math.h>" in cf.read():
+                cc_cmd.append("-lm")
+        rc, out, err = run(cc_cmd)
         if rc != 0:
             return "C compiler failed:\n" + output(rc, out, err), True
         rc, out, err = run([exe])
