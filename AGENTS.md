@@ -141,6 +141,7 @@ Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](s
 | TCP, UDP, DNS, HTTP | `std/net.kn` (`tcp_*`, `udp_*`), `std/dns.kn`, `std/http.kn` (`http_*`) |
 | TLS 1.3, HTTPS | `std/tls.kn` (`tls_client_connect_verified`, `tls_server_respond_chain`), `std/https.kn`: `certpool_add_system_roots`, `https_get_str url roots (https_now) (inout status) -> (Res HttpResponse)`, `https_serve_once listener seed chain max handler` |
 | Time, storage, SQL | `std/time.kn`, `std/pager.kn`, `std/db.kn` (`db_exec`) |
+| Multithreading & channels | `std/thread.kn` (`cpu_count`, `sleep_ms`, `par_reduce_*`, `ThreadPool`, `ComputePool`), `std/chan.kn` (`chan_u32_*`, `chan_u64_*`, `chan_bytes_*`); compiler primitives `(thread_spawn f args...) -> (Handle R)`, `(thread_scope [((read x)...)] ...)`, `(scope_spawn f (read x)...) -> (ScopedHandle R)`, `(thread_join h) -> R`, `(chan_new T cap) -> (ChanPair T)`, `(chan_send tx v)`, `(chan_try_send tx v)`, `(chan_recv rx)`, `(chan_try_recv rx)`, `(chan_sender_clone tx)`, `(chan_receiver_clone rx)`, `(chan_sender_close tx)`, `(chan_receiver_close rx)` (link with `-lpthread`) |
 
 ## Error codes
 

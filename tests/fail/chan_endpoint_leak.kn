@@ -1,0 +1,7 @@
+; expect: Linear variable 'tx'
+(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new U32 4))
+    (unpack p (tx rx))
+    (chan_receiver_close rx)
+    (return 0)))

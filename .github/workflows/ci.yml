@@ -31,4 +31,11 @@ jobs:
             build/stage2.c -o build/stage2_strict
 
       - name: Verify canonical formatting
-        run: ./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn
+        run: ./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn tests/unit/*.kn
+
+      - name: Verify multithreading tests under ThreadSanitizer
+        run: |
+          ./build/stage2 test tests/unit/thread_test.kn -o build/thread_test_tsan.c
+          ${{ matrix.cc }} -std=c99 -Wall -Werror -pedantic -O1 -g -fsanitize=thread \
+            -fno-omit-frame-pointer build/thread_test_tsan.c -o build/thread_test_tsan -lpthread
+          ./build/thread_test_tsan

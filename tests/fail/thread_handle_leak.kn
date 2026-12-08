@@ -1,0 +1,7 @@
+; expect: Linear variable 'h'
+(fn work (params (w x U32)) (ret U32)
+  (body (return (add32 x 1))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 h) (thread_spawn work 5))
+    (return 0)))

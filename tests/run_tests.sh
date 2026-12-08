@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=66
+TOTAL=69
 
 check_no_runtime() {
     local cfile="$1"
@@ -42,7 +42,10 @@ compile_c() {
     local extra="${3:-}"
     local libs=""
     if grep -Fq "#include <math.h>" "$cfile"; then
-        libs="-lm"
+        libs="$libs -lm"
+    fi
+    if grep -Fq "#include <pthread.h>" "$cfile"; then
+        libs="$libs -lpthread"
     fi
     # shellcheck disable=SC2086
     $CC $CC_ARCH_FLAGS $CC_OPT_FLAGS -std=c99 -Wall -Werror -pedantic $extra "$cfile" -o "$out" $libs
@@ -1578,7 +1581,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 26 modules)
+# 27. std_all_combined_and_diamond_import (all 28 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1609,6 +1612,8 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "$REL_TO_ROOT/std/https.kn")
 (import "std/env.kn")
 (import "$REL_TO_ROOT/std/ws.kn")
+(import "std/chan.kn")
+(import "$REL_TO_ROOT/std/thread.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1813,7 +1818,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (26 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (28 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -5137,6 +5142,225 @@ unit_suite 65 db_opt_test "3 passed, 0 failed" "std_db_opt (SyncNormal + close s
 
 # 66. f64_test: native IEEE 754 F64 (literals, arithmetic, math, NaN/Inf, bitcasts, total cast/fits, formatting/parsing, containers).
 unit_suite 66 f64_test "4 passed, 0 failed" "f64_native (IEEE 754 literals, arith/math, NaN/Inf/finite, bitcasts, saturating cast/fits with U8..I64/SInt, format/parse, structs/generics/DynBuf/Fn)"
+
+# 67. thread_safety_negatives: QTT + MVS static verification rejects every concurrency hazard.
+assert_fails "thr_neg_use_after_spawn" \
+'(fn wk (params (1 b (DynBuf U8))) (ret U32) (body (let (w n) (dbuf_len b)) (dbuf_free b) (return n)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 h) (thread_spawn wk b))
+    (let (w n) (dbuf_len b))
+    (return (add32 n (thread_join h)))))' \
+"Linear variable 'b' consumed"
+
+assert_fails "thr_neg_use_after_send" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new (DynBuf U8) 4))
+    (unpack p (tx rx))
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 sr) (chan_send tx b))
+    (let (w bad) (dbuf_len b))
+    (match sr (ChanSent) ((ChanRejected r) (dbuf_free r)))
+    (match (chan_recv rx) ((ChanOk r) (dbuf_free r)) (ChanClosed))
+    (chan_sender_close tx)
+    (chan_receiver_close rx)
+    (return bad)))' \
+"Linear variable 'b' consumed"
+
+assert_fails "thr_neg_handle_leak" \
+'(fn wk (params (w x U32)) (ret U32) (body (return x)))
+(fn main (params) (ret U32) (body (let (1 h) (thread_spawn wk 1)) (return 0)))' \
+"Linear variable 'h'"
+
+assert_fails "thr_neg_scoped_handle_leak" \
+'(fn wk (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (thread_scope ((read b))
+      (let (1 h) (scope_spawn wk (read b))))
+    (dbuf_free b)
+    (return 0)))' \
+"Linear variable 'h'"
+
+assert_fails "thr_neg_sender_leak" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new U32 4))
+    (unpack p (tx rx))
+    (chan_receiver_close rx)
+    (return 0)))' \
+"Linear variable 'tx'"
+
+assert_fails "thr_neg_receiver_leak" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new U32 4))
+    (unpack p (tx rx))
+    (chan_sender_close tx)
+    (return 0)))' \
+"Linear variable 'rx'"
+
+assert_fails "thr_neg_unscoped_read" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 h) (thread_spawn r (read b)))
+    (let (w v) (thread_join h))
+    (dbuf_free b)
+    (return v)))' \
+"thread_spawn cannot pass borrowed"
+
+assert_fails "thr_neg_spawn_inout" \
+'(fn m (params (inout b (DynBuf U8))) (ret Unit) (body (dbuf_push b 1)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 h) (thread_spawn m (inout b)))
+    (thread_join h)
+    (dbuf_free b)
+    (return 0)))' \
+"cannot pass inout"
+
+assert_fails "thr_neg_scope_inout" \
+'(fn m (params (inout b (DynBuf U8))) (ret Unit) (body (dbuf_push b 1)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (thread_scope
+      (let (1 h) (scope_spawn m (inout b)))
+      (thread_join h))
+    (dbuf_free b)
+    (return 0)))' \
+"cannot pass inout"
+
+assert_fails "thr_neg_scope_mutate" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (var out U32 0)
+    (thread_scope ((read b))
+      (let (1 h) (scope_spawn r (read b)))
+      (dbuf_push b 7)
+      (assign out (thread_join h)))
+    (dbuf_free b)
+    (return out)))' \
+"cannot mutate or move 'b' while it is immutably borrowed by an active thread_scope"
+
+assert_fails "thr_neg_scope_free" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (var out U32 0)
+    (thread_scope
+      (let (1 h) (scope_spawn r (read b)))
+      (dbuf_free b)
+      (assign out (thread_join h)))
+    (return out)))' \
+"cannot mutate or move 'b' while it is immutably borrowed by an active thread_scope"
+
+assert_fails "thr_neg_scope_inner_borrow" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (var out U32 0)
+    (thread_scope
+      (let (1 inner) (dbuf_new U8 8))
+      (let (1 h) (scope_spawn r (read inner)))
+      (assign out (thread_join h))
+      (dbuf_free inner))
+    (return out)))' \
+"declared inside thread_scope"
+
+assert_fails "thr_neg_scope_escape_dbuf" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 outer) (dbuf_new (ScopedHandle U32) 4))
+    (thread_scope ((read b))
+      (let (1 h) (scope_spawn r (read b)))
+      (dbuf_push outer h))
+    (dbuf_free b)
+    (let (1 h2) (dbuf_pop outer))
+    (let (w v) (thread_join h2))
+    (dbuf_free outer)
+    (return v)))' \
+"cannot move ScopedHandle into a variable declared outside its thread_scope"
+
+assert_fails "thr_neg_scoped_in_sig" \
+'(fn bad (params (1 h (ScopedHandle U32))) (ret U32) (body (return (thread_join h))))
+(fn main (params) (ret U32) (body (return 0)))' \
+"ScopedHandle cannot appear in a fn signature"
+
+assert_fails "thr_neg_scope_return" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (thread_scope ((read b))
+      (let (1 h) (scope_spawn r (read b)))
+      (let (w v) (thread_join h))
+      (return v))
+    (dbuf_free b)
+    (return 0)))' \
+"cannot return from inside thread_scope"
+
+assert_fails "thr_neg_scope_break" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (while true
+      (thread_scope ((read b))
+        (let (1 h) (scope_spawn r (read b)))
+        (let (w _v) (thread_join h))
+        (break)))
+    (dbuf_free b)
+    (return 0)))' \
+"cannot break/continue out of thread_scope"
+
+assert_fails "thr_neg_scope_loop_unfrozen" \
+'(fn r (params (read b (DynBuf U8))) (ret U32) (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (thread_scope
+      (var i U32 0)
+      (while (lt32 i 2)
+        (let (1 h) (scope_spawn r (read b)))
+        (let (w _v) (thread_join h))
+        (assign i (add32 i 1))))
+    (dbuf_free b)
+    (return 0)))' \
+"in scope_spawn inside a loop; freeze it"
+
+assert_fails "thr_neg_chan_linear_rejected_leak" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new (DynBuf U8) 2))
+    (unpack p (tx rx))
+    (chan_receiver_close rx)
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 sr) (chan_send tx b))
+    (chan_sender_close tx)
+    (return 0)))' \
+"Linear variable 'sr'"
+
+echo "  [67/$TOTAL] ok: thread_safety_negatives (18/18 concurrency safety violations rejected: use-after-spawn/send, handle/channel leaks, unscoped read, inout spawn, scope mutation/free/escape/return/break)"
+
+# 68. thread_test: verified multithreading (spawn/join, thread_scope zero-copy read, bounded SPSC/MPSC/pipeline channels, ThreadPool, ComputePool, SO_REUSEPORT).
+unit_suite 68 thread_test "10 passed, 0 failed" "std_thread_chan (spawn/join linear+values, thread_scope zero-copy read borrows, SPSC/MPSC/linear-bytes pipeline, try ops & linear rejection, par_reduce, ThreadPool, ComputePool, SO_REUSEPORT)"
+
+# 69. parallel_bench_example: multi-core speedup benchmark builds cleanly with strict warnings.
+"$KERNC" build "$ROOT/examples/parallel_bench.kn" -o "$OUT_DIR/parallel_bench.c"
+compile_c "$OUT_DIR/parallel_bench.c" "$OUT_DIR/parallel_bench" "-Wextra -Wconversion -Wsign-conversion"
+echo "  [69/$TOTAL] ok: parallel_bench_example (examples/parallel_bench.kn builds with strict warnings)"
 
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against

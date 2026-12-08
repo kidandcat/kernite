@@ -1,0 +1,13 @@
+; expect: Linear variable 'buf' consumed
+(fn take_buf (params (1 b (DynBuf U8))) (ret U32)
+  (body
+    (let (w n) (dbuf_len b))
+    (dbuf_free b)
+    (return n)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 buf) (dbuf_new U8 16))
+    (let (1 h) (thread_spawn take_buf buf))
+    (let (w bad) (dbuf_len buf))
+    (let (w r) (thread_join h))
+    (return (add32 bad r))))

@@ -173,8 +173,11 @@ def tool_test(args):
             return output(rc, out, err), True
         cc_cmd = [CC, "-std=c99", "-O1", c_file, "-o", exe]
         with open(c_file, "r", encoding="utf-8", errors="replace") as cf:
-            if "#include <math.h>" in cf.read():
+            c_src = cf.read()
+            if "#include <math.h>" in c_src:
                 cc_cmd.append("-lm")
+            if "#include <pthread.h>" in c_src:
+                cc_cmd.append("-lpthread")
         rc, out, err = run(cc_cmd)
         if rc != 0:
             return "C compiler failed:\n" + output(rc, out, err), True

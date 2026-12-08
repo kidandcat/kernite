@@ -16,7 +16,7 @@ From the repository root, run the full three-stage self-hosting bootstrap and te
 ./bootstrap.sh
 ```
 
-This compiles `bootstrap/kernc.c` into `build/stage0`, compiles `selfhost/kernc.kn` twice (`stage1` and `stage2`), checks that `stage1.c == stage2.c == bootstrap/kernc.c` byte for byte, and runs all 66 test groups in `tests/run_tests.sh`.
+This compiles `bootstrap/kernc.c` into `build/stage0`, compiles `selfhost/kernc.kn` twice (`stage1` and `stage2`), checks that `stage1.c == stage2.c == bootstrap/kernc.c` byte for byte, and runs all 69 test groups in `tests/run_tests.sh`.
 
 To run only the test suite against an existing compiler binary:
 

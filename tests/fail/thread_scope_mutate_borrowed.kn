@@ -1,0 +1,13 @@
+; expect: cannot mutate or move 'data' while it is immutably borrowed by an active thread_scope
+(fn reader (params (read b (DynBuf U8))) (ret U32)
+  (body (return (dbuf_len b))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 data) (dbuf_new U8 16))
+    (var out U32 0)
+    (thread_scope ((read data))
+      (let (1 h) (scope_spawn reader (read data)))
+      (dbuf_push data 1)
+      (assign out (thread_join h)))
+    (dbuf_free data)
+    (return out)))

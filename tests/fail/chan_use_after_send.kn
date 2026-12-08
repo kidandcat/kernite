@@ -1,0 +1,13 @@
+; expect: Linear variable 'buf' consumed
+(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new (DynBuf U8) 4))
+    (unpack p (tx rx))
+    (let (1 buf) (dbuf_new U8 8))
+    (let (1 sr) (chan_send tx buf))
+    (let (w bad) (dbuf_len buf))
+    (match sr (ChanSent) ((ChanRejected b) (dbuf_free b)))
+    (match (chan_recv rx) ((ChanOk b) (dbuf_free b)) (ChanClosed))
+    (chan_sender_close tx)
+    (chan_receiver_close rx)
+    (return bad)))
