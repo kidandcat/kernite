@@ -1,0 +1,10 @@
+; expect: parameter has linear type
+(fn (idw T) (params (w x T)) (ret T)
+  (body (return x)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (let (1 b2) (idw b))
+    (dbuf_free b2)
+    (return 0)))

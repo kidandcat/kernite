@@ -1,0 +1,5 @@
+; expect: inside defer
+(fn main (params) (ret U32)
+  (body
+    (defer (return 1))
+    (return 0)))

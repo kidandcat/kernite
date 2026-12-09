@@ -1,0 +1,164 @@
+; Unit tests for monomorphized generic functions: type inference, explicit
+; instantiation, auto-mode (~), higher-order Fn params, first-class (@ gfn T),
+; recursion, place borrows, and multithreading.
+(import "../../std/result.kn")
+(import "../../std/str.kn")
+
+(struct (GPair A B) (a A) (b B))
+(struct GHolder linear (items (DynBuf U32)))
+
+(fn (g_id T) (params (~ x T)) (ret T)
+  (body (return x)))
+
+(fn (g_make_empty T) (params) (ret (DynBuf T))
+  (body (return (dbuf_new T 4))))
+
+(fn (g_swap_pair A B) (params (~ p (GPair A B))) (ret (GPair B A))
+  (body
+    (unpack p (a b))
+    (return (GPair b a))))
+
+(fn (g_buf_is_empty T) (params (read b (DynBuf T))) (ret Bool)
+  (body (return (eq32 (dbuf_len b) 0))))
+
+(fn (g_push_twice T) (params (inout b (DynBuf T)) (w v T)) (ret Unit)
+  (body
+    (dbuf_push b v)
+    (dbuf_push b v)))
+
+(fn (g_res_unwrap_or T) (params (~ r (Res T)) (~ d T)) (ret T)
+  (body
+    (match r
+      ((Ok v) (return v))
+      ((Err _) (return d)))))
+
+(fn (g_map_buf A B) (params (read src (DynBuf A)) (w f (Fn (A) B))) (ret (DynBuf B))
+  (body
+    (let (1 out) (dbuf_new B (dbuf_len src)))
+    (for (i 0.. (dbuf_len src))
+      (dbuf_push out (f (dbuf_get src i))))
+    (return out)))
+
+(fn (g_fold_buf A B) (params (read src (DynBuf A)) (w init B) (w f (Fn (B A) B))) (ret B)
+  (body
+    (var acc B init)
+    (for (i 0.. (dbuf_len src))
+      (assign acc (f acc (dbuf_get src i))))
+    (return acc)))
+
+(fn (g_rec_len T) (params (read b (DynBuf T)) (w idx U32)) (ret U32)
+  (body
+    (if (ge32 idx (dbuf_len b))
+      (then (return 0))
+      (else (return (add32 1 (g_rec_len (read b) (add32 idx 1))))))))
+
+(fn (g_pair_same T) (params (w a T) (w b T)) (ret (GPair T T))
+  (body (return (GPair a b))))
+
+(fn (g_chan_echo T) (params (1 rx (Receiver T)) (1 tx (Sender T))) (ret (Opt T))
+  (body
+    (defer (chan_sender_close tx))
+    (defer (chan_receiver_close rx))
+    (match (chan_recv rx)
+      ((ChanOk v)
+        (match (chan_send tx v)
+          (ChanSent (return None))
+          ((ChanRejected rem) (return (Some rem)))))
+      (ChanClosed (return None)))))
+
+(fn g_u32_to_u64_x3 (params (w x U32)) (ret U64)
+  (body (return (mul64 (cast U64 x) 3))))
+
+(fn g_sum64 (params (w acc U64) (w x U64)) (ret U64)
+  (body (return (add64 acc x))))
+
+(fn test_gfn_id_and_auto_mode (params) (ret Bool)
+  (body
+    (let (w a) (g_id 42))
+    (let (w b U64) (g_id 100))
+    (let (w s) (g_id "hi"))
+    (let (1 buf) (dbuf_new U8 4))
+    (dbuf_push buf 'Z')
+    (let (1 buf2) (g_id buf))
+    (defer (dbuf_free buf2))
+    (return (andb (eq32 a 42) (andb (eq64 b 100) (andb (str_eq s "hi") (eq8 (dbuf_get buf2 0) 'Z')))))))
+
+(fn test_gfn_explicit_and_return_infer (params) (ret Bool)
+  (body
+    (let (1 b1) ((g_make_empty U8)))
+    (defer (dbuf_free b1))
+    (let (1 b2 (DynBuf U32)) (g_make_empty))
+    (defer (dbuf_free b2))
+    (let (w v) ((g_id U64) 7))
+    (return (andb (g_buf_is_empty (read b1)) (andb (g_buf_is_empty (read b2)) (eq64 v 7))))))
+
+(fn test_gfn_nested_struct_enum (params) (ret Bool)
+  (body
+    (let (1 p) (GPair :a (dbuf_new U8 4) :b 12))
+    (let (1 sw) (g_swap_pair p))
+    (unpack sw (:a n :b b))
+    (defer (dbuf_free b))
+    (let (w r1 (Res U64)) (Ok 9))
+    (let (w r2 (Res U64)) (Err ErrIo))
+    (let (w u1) (g_res_unwrap_or r1 0))
+    (let (w u2) (g_res_unwrap_or r2 5))
+    (return (andb (eq32 n 12) (andb (eq64 u1 9) (eq64 u2 5))))))
+
+(fn test_gfn_higher_order_map_fold (params) (ret Bool)
+  (body
+    (let (1 xs) (dbuf_new U32 4))
+    (defer (dbuf_free xs))
+    (dbuf_push xs 2)
+    (dbuf_push xs 4)
+    (dbuf_push xs 6)
+    (let (1 ys) (g_map_buf (read xs) g_u32_to_u64_x3))
+    (defer (dbuf_free ys))
+    (let (w total) (g_fold_buf (read ys) 0 g_sum64))
+    ; (2+4+6)*3 = 36
+    (let (w id32) (@ g_id U32))
+    (let (1 xs2) (g_map_buf (read xs) id32))
+    (defer (dbuf_free xs2))
+    (return (andb (eq64 total 36) (eq32 (dbuf_get xs2 2) 6)))))
+
+(fn test_gfn_recursive_and_place_borrows (params) (ret Bool)
+  (body
+    (let (1 h) (GHolder :items (dbuf_new U32 4)))
+    (g_push_twice (inout (field h items)) 9)
+    (let (w n) (g_rec_len (read (field h items)) 0))
+    (let (w v) (dbuf_get (field h items) 1))
+    (unpack h (items))
+    (dbuf_free items)
+    (return (andb (eq32 n 2) (eq32 v 9)))))
+
+(fn test_gfn_two_pass_literal_infer (params) (ret Bool)
+  (body
+    (let (w x U64) 99)
+    (let (w pr) (g_pair_same 1 x))
+    (return (andb (eq64 (get pr a) 1) (eq64 (get pr b) 99)))))
+
+(fn test_gfn_thread_spawn_and_chan (params) (ret Bool)
+  (body
+    (let (1 c1) (chan_new (DynBuf U8) 2))
+    (let (1 c2) (chan_new (DynBuf U8) 2))
+    (unpack c1 (tx1 rx1))
+    (unpack c2 (tx2 rx2))
+    (defer (chan_sender_close tx1))
+    (defer (chan_receiver_close rx2))
+    (let (1 h) (thread_spawn g_chan_echo rx1 tx2))
+    (let (1 msg) (dbuf_new U8 8))
+    (buf_push_str (inout msg) "echo")
+    (var sent Bool false)
+    (match (chan_send tx1 msg)
+      (ChanSent (assign sent true))
+      ((ChanRejected m) (dbuf_free m)))
+    (var w_ok Bool false)
+    (match (thread_join h)
+      ((Some dropped) (dbuf_free dropped))
+      (None (assign w_ok true)))
+    (var ok Bool false)
+    (match (chan_recv rx2)
+      ((ChanOk got)
+        (defer (dbuf_free got))
+        (assign ok (buf_eq_str (read got) "echo")))
+      (ChanClosed))
+    (return (andb sent (andb w_ok ok)))))

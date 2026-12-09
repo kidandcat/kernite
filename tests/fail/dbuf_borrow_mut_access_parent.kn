@@ -1,0 +1,9 @@
+; expect: while an element is mutably borrowed
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 1)
+    (dbuf_borrow_mut b 0 x
+      (dbuf_push b 2))
+    (dbuf_free b)
+    (return 0)))

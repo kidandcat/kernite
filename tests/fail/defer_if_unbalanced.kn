@@ -1,0 +1,8 @@
+; expect: consumed in one branch
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (if true
+      (then (defer (dbuf_free b)))
+      (else))
+    (return 0)))

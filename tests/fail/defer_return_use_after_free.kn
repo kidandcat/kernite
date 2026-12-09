@@ -1,0 +1,12 @@
+; expect: consumed at statement
+(fn make_bad (params) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (defer (dbuf_free b))
+    (return b)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (make_bad))
+    (dbuf_free b)
+    (return 0)))

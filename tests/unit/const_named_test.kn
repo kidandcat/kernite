@@ -1,0 +1,73 @@
+; Unit tests for module constants (const) and named struct construction / unpack.
+(import "../../std/result.kn")
+
+(const C_U8 U8 200)
+(const C_U16 U16 50000)
+(const C_U32 U32 1000)
+(const C_U64 U64 0x0001_0000_0000)
+(const C_I32 I32 -42)
+(const C_I64 I64 -9000000000)
+(const C_F64 F64 2.5)
+(const C_BOOL Bool true)
+(const C_STR Str "kernite")
+(const C_NAT Nat 4)
+(const C_U32_ALIAS U32 C_U32)
+
+(struct BigRec (a U32) (b U32) (c U32) (d U32) (e U32) (f U32) (g Str) (h Bool))
+(struct LinRec linear (tag U32) (flags U32) (buf (DynBuf U8)) (meta Str))
+(struct (NPair A B) (first A) (second B))
+
+(fn test_const_all_scalars (params) (ret Bool)
+  (body
+    (local arr (Array C_NAT U32) 0)
+    (for (i C_NAT)
+      (arr_set arr i 1))
+    (var arr_sum U32 0)
+    (for (i C_NAT)
+      (assign arr_sum (add32 arr_sum (arr_get arr i))))
+    (let (w ok1) (andb (eq8 C_U8 200) (andb (eq16 C_U16 50000) (eq32 C_U32 C_U32_ALIAS))))
+    (let (w ok2) (andb (eq64 C_U64 4294967296) (andb (eqi32 C_I32 -42) (eqi64 C_I64 -9000000000))))
+    (let (w ok3) (andb (eqf64 C_F64 2.5) (andb C_BOOL (andb (str_eq C_STR "kernite") (eq32 arr_sum 4)))))
+    (return (andb ok1 (andb ok2 ok3)))))
+
+(fn test_const_in_generics_and_for (params) (ret Bool)
+  (body
+    (let (w o) (Some C_U64))
+    (var got U64 0)
+    (match o
+      ((Some v) (assign got v))
+      (None))
+    (var cnt U32 0)
+    (for (i 0..C_U32)
+      (if (eq32 i 5) (then (break)))
+      (assign cnt (add32 cnt 1)))
+    (return (andb (eq64 got C_U64) (eq32 cnt 5)))))
+
+(fn test_named_struct_any_order_and_anf (params) (ret Bool)
+  (body
+    (let (w r) (BigRec
+        :h C_BOOL
+        :g C_STR
+        :f (add32 5 1)
+        :e 5
+        :d 4
+        :c (add32 1 2)
+        :b 2
+        :a 1))
+    (unpack r (:a ra :f rf :g rg :h rh))
+    (return (andb (eq32 ra 1) (andb (eq32 rf 6) (andb (str_eq rg "kernite") rh))))))
+
+(fn test_named_struct_linear_and_generic (params) (ret Bool)
+  (body
+    (let (1 lr) (LinRec
+        :meta "m"
+        :buf (dbuf_new U8 4)
+        :flags 7
+        :tag 99))
+    ; Named unpack on linear struct: bind linear field :buf and optional :tag, omit copyable :flags and :meta!
+    (unpack lr (:buf lb :tag lt))
+    (defer (dbuf_free lb))
+    (dbuf_push lb 'x')
+    ; Generic struct with named fields in reversed order
+    (let (w np) (NPair :second C_STR :first C_U64))
+    (return (andb (eq32 lt 99) (andb (eq32 (dbuf_len lb) 1) (andb (eq64 (get np first) C_U64) (str_eq (get np second) "kernite")))))))

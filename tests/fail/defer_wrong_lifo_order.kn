@@ -1,0 +1,11 @@
+; expect: consumed at statement
+(fn peek_b (params (read b (DynBuf U8))) (ret Unit)
+  (body
+    (let (w _n) (dbuf_len b))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (defer (peek_b (read b)))
+    (defer (dbuf_free b))
+    (return 0)))

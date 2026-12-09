@@ -1,0 +1,7 @@
+; expect: missing field 'y'
+(struct Pt (x U32) (y U32))
+
+(fn main (params) (ret U32)
+  (body
+    (let (w p) (Pt :x 1))
+    (return (get p x))))

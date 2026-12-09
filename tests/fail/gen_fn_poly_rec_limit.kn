@@ -1,0 +1,10 @@
+; expect: exceeded 64 monomorphized instances
+(enum (Box1 T) (Wrap T) (Empty))
+
+(fn (boom T) (params (w x T)) (ret U32)
+  (body
+    (let (w y (Box1 T)) (Wrap x))
+    (return (boom y))))
+
+(fn main (params) (ret U32)
+  (body (return (boom 1))))

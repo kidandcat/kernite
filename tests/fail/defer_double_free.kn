@@ -1,0 +1,7 @@
+; expect: consumed at statement
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (defer (dbuf_free b))
+    (dbuf_free b)
+    (return 0)))

@@ -1,0 +1,7 @@
+; expect: cannot borrow or mutate const
+(const LIMIT U32 10)
+
+(fn main (params) (ret U32)
+  (body
+    (assign LIMIT 20)
+    (return LIMIT)))

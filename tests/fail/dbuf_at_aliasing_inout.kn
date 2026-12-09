@@ -1,0 +1,12 @@
+; expect: borrowed as 'inout' while already borrowed as 'inout'
+(fn touch2 (params (inout a U32) (inout b U32)) (ret Unit)
+  (body))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 1)
+    (dbuf_push b 2)
+    (touch2 (inout (at b 0)) (inout (at b 1)))
+    (dbuf_free b)
+    (return 0)))

@@ -1,0 +1,12 @@
+; expect: cannot match a linear enum in-place
+(enum LinOpt linear (LSome (DynBuf U8)) (LNone))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new LinOpt 4))
+    (dbuf_push b (LSome (dbuf_new U8 4)))
+    (match (at b 0)
+      ((LSome x) (dbuf_free x))
+      (LNone))
+    (dbuf_free b)
+    (return 0)))

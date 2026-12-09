@@ -1,0 +1,98 @@
+; Unit tests for ergonomic range for loops (0..n, a..b, a .. b, a b, int n)
+; alongside Fin/Nat backwards compatibility.
+(enum StepAct (SaAdd) (SaSkip) (SaBreak))
+
+(fn test_for_dotdot_forms (params) (ret Bool)
+  (body
+    (var s1 U32 0)
+    (for (i 0..10)
+      (assign s1 (add32 s1 i)))
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free b))
+    (dbuf_push b 10)
+    (dbuf_push b 20)
+    (dbuf_push b 30)
+    (var s2 U32 0)
+    (for (i 0.. (dbuf_len b))
+      (assign s2 (add32 s2 (dbuf_get b i))))
+    (var s3 U32 0)
+    (for (i 1 .. (dbuf_len b))
+      (assign s3 (add32 s3 (dbuf_get b i))))
+    ; s1 = 45, s2 = 60, s3 = 50
+    (return (andb (eq32 s1 45) (andb (eq32 s2 60) (eq32 s3 50))))))
+
+(fn test_for_two_bounds_and_single_int (params) (ret Bool)
+  (body
+    (var s1 U32 0)
+    (for (i 2 6)
+      (assign s1 (add32 s1 i)))
+    (var s2 U32 0)
+    (for (i (range 1 5))
+      (assign s2 (add32 s2 i)))
+    (var s3 U32 0)
+    (let (w n U32) 5)
+    (for (i n)
+      (assign s3 (add32 s3 i)))
+    (var s4 U32 0)
+    (for (i (.. 3 6))
+      (assign s4 (add32 s4 i)))
+    ; s1 = 2+3+4+5 = 14, s2 = 1+2+3+4 = 10, s3 = 0+1+2+3+4 = 10, s4 = 3+4+5 = 12
+    (return (andb (eq32 s1 14) (andb (eq32 s2 10) (andb (eq32 s3 10) (eq32 s4 12)))))))
+
+(fn test_for_all_int_widths (params) (ret Bool)
+  (body
+    (var s8 U8 0)
+    (let (w n8 U8) 5)
+    (for (i 0..n8) (assign s8 (add8 s8 i)))
+    (var s16 U16 0)
+    (let (w n16 U16) 5)
+    (for (i 0..n16) (assign s16 (add16 s16 i)))
+    (var s64 U64 0)
+    (let (w n64 U64) 6)
+    (for (i 0..n64) (assign s64 (add64 s64 i)))
+    (var si32 I32 0)
+    (for (i -3..4) (assign si32 (addi32 si32 i)))
+    (var si64 I64 0)
+    (let (w lo64 I64) -2)
+    (let (w hi64 I64) 3)
+    (for (i lo64..hi64) (assign si64 (addi64 si64 i)))
+    ; s8=10, s16=10, s64=15, si32=-3-2-1+0+1+2+3=0, si64=-2-1+0+1+2=0
+    (return (andb (eq8 s8 10) (andb (eq16 s16 10) (andb (eq64 s64 15) (andb (eqi32 si32 0) (eqi64 si64 0))))))))
+
+(fn test_for_empty_and_end_eval_once (params) (ret Bool)
+  (body
+    (var cnt U32 0)
+    (for (i 5..5) (assign cnt (add32 cnt 1)))
+    (for (i 8..3) (assign cnt (add32 cnt 1)))
+    (var lim U32 4)
+    (for (i 0..lim)
+      (assign lim 100)
+      (assign cnt (add32 cnt 1)))
+    (return (eq32 cnt 4))))
+
+(fn test_for_break_continue_match_and_wild (params) (ret Bool)
+  (body
+    (var acc U32 0)
+    (for (i 0..10)
+      (var act StepAct SaAdd)
+      (if (eq32 i 2) (then (assign act SaSkip)))
+      (if (eq32 i 5) (then (assign act SaBreak)))
+      (match act
+        (SaSkip (continue))
+        (SaBreak (break))
+        (SaAdd (assign acc (add32 acc i)))))
+    ; 0+1+3+4 = 8
+    (var ticks U32 0)
+    (for (_ 0..3)
+      (assign ticks (add32 ticks 1)))
+    (return (andb (eq32 acc 8) (eq32 ticks 3)))))
+
+(fn test_for_fin_backcompat (params) (ret Bool)
+  (body
+    (local arr (Array 4 U32) 0)
+    (for (i 4)
+      (arr_set arr i (fin_to_u32 i)))
+    (var sum U32 0)
+    (for (i 4)
+      (assign sum (add32 sum (arr_get arr i))))
+    (return (eq32 sum 6))))

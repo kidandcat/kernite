@@ -1,0 +1,8 @@
+; expect: cannot be consumed inside a loop body
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (for (i 0..3)
+      (defer (dbuf_free b)))
+    (dbuf_free b)
+    (return 0)))

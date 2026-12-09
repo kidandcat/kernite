@@ -1,0 +1,8 @@
+; expect: must be bound in named unpack
+(struct Holder linear (id U32) (buf (DynBuf U8)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 h) (Holder :id 1 :buf (dbuf_new U8 4)))
+    (unpack h (:id x))
+    (return x)))

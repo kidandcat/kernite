@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=72
+TOTAL=77
 
 check_no_runtime() {
     local cfile="$1"
@@ -5602,6 +5602,55 @@ echo "  [71/$TOTAL] ok: c_symbol_hygiene (locals/fns/structs/enums colliding wit
 # request smuggling (TE+CL conflict, duplicate CL/TE, exact final chunked token,
 # RFC 7230 tchar header names, no bare CR/LF/NUL/DEL in header values).
 unit_suite 72 http_smuggling_test "7 passed, 0 failed" "std_http_smuggling (TE+CL, dup CL, dup TE, xchunked/non-final chunked, bad header names/values rejected)"
+
+# 73. defer_test: QTT-verified lexical defer (LIFO, early return, try, loops,
+# break/continue, shadowing, File/Socket/ChanPair, thread_scope, dbuf_borrow_mut).
+unit_suite 73 defer_test "8 passed, 0 failed" "defer_qtt (LIFO, return/try/break/continue, shadowing, File/Socket/Chan, thread_scope, dbuf_borrow_mut)"
+
+# 74. gen_fn_test: monomorphized generic functions (auto ~, two-pass structural
+# inference, explicit ((f T) ...), (@ f T) Fn values, higher-order, recursion, threads).
+unit_suite 74 gen_fn_test "7 passed, 0 failed" "generic_fns (monomorphized fn templates, structural inference, ~ mode, higher-order, (@ f T), threads)"
+
+# 75. dbuf_borrow_test: indexed DynBuf borrows ((at buf i) + dbuf_borrow_read/mut)
+# plus out-of-bounds KN_TRAP() runtime check.
+unit_suite 75 dbuf_borrow_test "7 passed, 0 failed" "dbuf_indexed_borrow ((at buf i) places, linear elements in-place, nested matrix, dbuf_borrow_read/mut, thread_scope)"
+cat > "$OUT_DIR/at_oob.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free b))
+    (dbuf_push b 10)
+    (dbuf_borrow_read b 5 x
+      (return x))))
+EOF
+"$KERNC" build "$OUT_DIR/at_oob.kn" -o "$OUT_DIR/at_oob.c"
+compile_c "$OUT_DIR/at_oob.c" "$OUT_DIR/at_oob" "-DKN_TRAP()=exit(77)"
+set +e
+run_bin "$OUT_DIR/at_oob"
+oob_rc=$?
+set -e
+if [ "$oob_rc" -ne 77 ]; then
+    echo "FAIL: at_oob returned $oob_rc, expected 77 (KN_TRAP)" >&2
+    exit 1
+fi
+
+# 76. for_range_test: ergonomic range for loops (0..n, a..b, a .. b, a b, int n,
+# all integer widths U8..I64, end evaluated once, break/continue/match, Fin backcompat).
+unit_suite 76 for_range_test "6 passed, 0 failed" "for_ranges (0..n, a..b, a .. b, a b, U8..I64, end-once, break/continue/match, Fin backcompat)"
+
+# 77. const_named_test: module constants (const) and named struct construction / unpack,
+# plus kernc sig/doc visibility for const and generic fn.
+unit_suite 77 const_named_test "4 passed, 0 failed" "const_and_named_structs (scalar/Nat const, named struct ctor & partial/linear named unpack)"
+sig_out="$("$KERNC" sig "$ROOT/tests/unit/const_named_test.kn" C_U32)"
+if ! printf '%s\n' "$sig_out" | grep -Fq "(const C_U32 U32 1000)"; then
+    echo "FAIL: kernc sig did not show const C_U32: $sig_out" >&2
+    exit 1
+fi
+sig_gfn="$("$KERNC" sig "$ROOT/tests/unit/gen_fn_test.kn" g_map_buf)"
+if ! printf '%s\n' "$sig_gfn" | grep -Fq "(fn (g_map_buf A B)"; then
+    echo "FAIL: kernc sig did not show generic fn g_map_buf: $sig_gfn" >&2
+    exit 1
+fi
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

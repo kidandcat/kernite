@@ -1,0 +1,130 @@
+; Unit tests for indexed DynBuf element borrows: (at buf i) places and
+; scoped (dbuf_borrow_read ...) / (dbuf_borrow_mut ...), including linear
+; elements, nested buffers, disjoint fields, and thread_scope.
+(struct ValPair (x U32) (y U32))
+(struct ConnItem linear (id U32) (payload (DynBuf U8)))
+(struct DualBufs linear (a (DynBuf U32)) (b (DynBuf U32)))
+
+(fn vp_bump (params (inout p ValPair) (w dx U32)) (ret Unit)
+  (body
+    (set! p x (add32 (get p x) dx))
+    (set! p y (add32 (get p y) 1))))
+
+(fn vp_sum (params (read p ValPair)) (ret U32)
+  (body (return (add32 (get p x) (get p y)))))
+
+(fn u32_add_both (params (inout a U32) (inout b U32)) (ret Unit)
+  (body
+    (let (w _s) (add32 a b))))
+
+(fn conn_append (params (inout c ConnItem) (w ch U8)) (ret Unit)
+  (body
+    (dbuf_push (inout (field c payload)) ch)
+    (set! c id (add32 (get c id) 1))))
+
+(fn conn_metric (params (read c ConnItem)) (ret U32)
+  (body (return (add32 (get c id) (dbuf_len (read (field c payload)))))))
+
+(fn read_u32_ref (params (read v U32)) (ret U32)
+  (body (return v)))
+
+(fn test_at_read_and_inout_value_struct (params) (ret Bool)
+  (body
+    (let (1 bs) (dbuf_new ValPair 4))
+    (defer (dbuf_free bs))
+    (dbuf_push bs (ValPair :x 10 :y 2))
+    (dbuf_push bs (ValPair :x 20 :y 3))
+    (vp_bump (inout (at bs 0)) 5)
+    (set! (at bs 1) y 7)
+    (let (w s0) (vp_sum (read (at bs 0))))
+    (let (w s1) (add32 (get (at bs 1) x) (get (at bs 1) y)))
+    ; s0 = 15+3 = 18, s1 = 20+7 = 27
+    (return (andb (eq32 s0 18) (eq32 s1 27)))))
+
+(fn test_at_linear_struct_inplace (params) (ret Bool)
+  (body
+    (let (1 conns) (dbuf_new ConnItem 4))
+    (defer (dbuf_free conns))
+    (dbuf_push conns (ConnItem :id 10 :payload (dbuf_new U8 4)))
+    (dbuf_push conns (ConnItem :id 20 :payload (dbuf_new U8 4)))
+    (for (i 0.. (dbuf_len conns))
+      (conn_append (inout (at conns i)) 'K')
+      (dbuf_push (inout (field (at conns i) payload)) '!'))
+    (let (w m0) (conn_metric (read (at conns 0))))
+    (let (w m1) (conn_metric (read (at conns 1))))
+    ; m0 = 11+2 = 13, m1 = 21+2 = 23
+    (return (andb (eq32 m0 13) (eq32 m1 23)))))
+
+(fn test_at_nested_matrix (params) (ret Bool)
+  (body
+    (let (1 mat) (dbuf_new (DynBuf U32) 2))
+    (defer (dbuf_free mat))
+    (dbuf_push mat (dbuf_new U32 4))
+    (dbuf_push mat (dbuf_new U32 4))
+    (dbuf_push (inout (at mat 0)) 10)
+    (dbuf_push (inout (at mat 0)) 20)
+    (dbuf_push (inout (at mat 1)) 30)
+    (let (w len0) (dbuf_len (read (at mat 0))))
+    (let (w v10) (read_u32_ref (read (at (at mat 1) 0))))
+    (return (andb (eq32 len0 2) (eq32 v10 30)))))
+
+(fn test_at_disjoint_fields_allowed (params) (ret Bool)
+  (body
+    (let (1 bs) (dbuf_new ValPair 2))
+    (defer (dbuf_free bs))
+    (dbuf_push bs (ValPair :x 1 :y 2))
+    ; Distinct fields x and y on (at bs ...) are always disjoint!
+    (u32_add_both (inout (field (at bs 0) x)) (inout (field (at bs 0) y)))
+    ; Distinct buffer fields on one struct are disjoint!
+    (let (1 db) (DualBufs :a (dbuf_new U32 2) :b (dbuf_new U32 2)))
+    (dbuf_push (inout (field db a)) 5)
+    (dbuf_push (inout (field db b)) 6)
+    (u32_add_both (inout (at (field db a) 0)) (inout (at (field db b) 0)))
+    (unpack db (a b))
+    (dbuf_free a)
+    (dbuf_free b)
+    (return true)))
+
+(fn test_at_anf_nested_index (params) (ret Bool)
+  (body
+    (let (1 bs) (dbuf_new ValPair 4))
+    (defer (dbuf_free bs))
+    (dbuf_push bs (ValPair :x 1 :y 1))
+    (dbuf_push bs (ValPair :x 2 :y 2))
+    (set! (at bs (sub32 (dbuf_len bs) 1)) x 99)
+    (return (eq32 (get (at bs (sub32 (dbuf_len bs) 1)) x) 99))))
+
+(fn test_borrow_mut_and_read_blocks (params) (ret Bool)
+  (body
+    (let (1 conns) (dbuf_new ConnItem 2))
+    (defer (dbuf_free conns))
+    (dbuf_push conns (ConnItem :id 5 :payload (dbuf_new U8 4)))
+    (dbuf_borrow_mut conns 0 c
+      (set! c id 50)
+      (dbuf_push (inout (field c payload)) 'A')
+      (dbuf_push (inout (field c payload)) 'B'))
+    (var got U32 0)
+    (dbuf_borrow_read conns 0 c1
+      (dbuf_borrow_read conns 0 c2
+        (assign got (add32 (conn_metric (read c1)) (get c2 id)))))
+    ; 52 + 50 = 102
+    (return (eq32 got 102))))
+
+(fn test_at_scope_spawn_zero_copy (params) (ret Bool)
+  (body
+    (let (1 conns) (dbuf_new ConnItem 2))
+    (defer (dbuf_free conns))
+    (dbuf_push conns (ConnItem :id 7 :payload (dbuf_new U8 4)))
+    (dbuf_push conns (ConnItem :id 13 :payload (dbuf_new U8 4)))
+    (dbuf_push (inout (field (at conns 0) payload)) 'a')
+    (dbuf_push (inout (field (at conns 1) payload)) 'b')
+    (dbuf_push (inout (field (at conns 1) payload)) 'c')
+    (var r0 U32 0)
+    (var r1 U32 0)
+    (thread_scope ((read conns))
+      (let (1 h0) (scope_spawn conn_metric (read (at conns 0))))
+      (let (1 h1) (scope_spawn conn_metric (read (at conns 1))))
+      (assign r0 (thread_join h0))
+      (assign r1 (thread_join h1)))
+    ; r0 = 8, r1 = 15
+    (return (andb (eq32 r0 8) (eq32 r1 15)))))
