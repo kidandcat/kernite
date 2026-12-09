@@ -301,7 +301,8 @@
   (bound_at U32)
   (loop_depth U32)
   (uses U32)
-  (ptr Bool))
+  (ptr Bool)
+  (trap_id U32))
 
 (struct PlaceRes
   (root_idx U32)
@@ -518,7 +519,12 @@
   (in_defer Bool)
   (defer_cap U32)
   (defer_exec_start U32)
-  (defer_bf_cap U32))
+  (defer_bf_cap U32)
+  ; Per-thread trap isolation & linear resource unwinding (active when the
+  ; program uses thread_join_try or thread_trap).
+  (has_thread_trap Bool)
+  (trap_ctr U32)
+  (loop_trap_marks (DynBuf U32)))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -584,6 +590,7 @@
     (let (1 borrow_frozen) (dbuf_new U32 16))
     (let (1 defers) (dbuf_new DeferItem 16))
     (let (1 loop_defers) (dbuf_new U32 16))
+    (let (1 loop_trap_marks) (dbuf_new U32 16))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -616,7 +623,8 @@
         tmp_u32 tmp_str
         src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
         inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows borrow_frozen
-        defers loop_defers false 4294967295 0 4294967295))
+        defers loop_defers false 4294967295 0 4294967295
+        false 0 loop_trap_marks))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -640,7 +648,9 @@
         tmp_u32 tmp_str
         src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
         inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows borrow_frozen
-        defers loop_defers _ _ _ _))
+        defers loop_defers _ _ _ _
+        _ _ loop_trap_marks))
+    (dbuf_free loop_trap_marks)
     (dbuf_free scope_stack)
     (dbuf_free scope_borrows)
     (dbuf_free borrow_frozen)

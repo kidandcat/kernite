@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=79
+TOTAL=80
 
 check_no_runtime() {
     local cfile="$1"
@@ -5662,6 +5662,10 @@ unit_suite 78 db_overflow_vacuum_test "6 passed, 0 failed" "std_db_overflow_vacu
 # (max_conns cap, idle timeout reaping, NetServerMetrics), full HTTP/1.1 & HTTPS
 # clients (GET/POST/PUT/DELETE, custom headers, chunked req/resp, http_client_fetch, HttpMetrics).
 unit_suite 79 net_http_client_test "5 passed, 0 failed" "std_net_http_client (SO_RCVTIMEO/SO_SNDTIMEO, ConnTracker cap/idle, HTTP/HTTPS GET/POST/PUT/DELETE, chunked, metrics)"
+
+# 80. thread_trap_test: per-thread KN_TRAP() isolation (thread_join_try, thread_trap,
+# automatic LIFO unwinding of linear resources & thread_scope without leaks or deadlocks).
+unit_suite 80 thread_trap_test "6 passed, 0 failed" "thread_trap_isolation (thread_join_try on Handle/ScopedHandle/Unit, bounds/div0/nat-ovf traps, LIFO resource unwind, 0 leaks/races)"
 
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against

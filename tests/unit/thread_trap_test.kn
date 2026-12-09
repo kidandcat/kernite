@@ -1,0 +1,279 @@
+; Native unit tests for per-thread trap isolation (thread_join_try, thread_trap,
+; and automatic LIFO unwinding of linear resources on KN_TRAP()).
+; Run: kernc test tests/unit/thread_trap_test.kn -o t.c && cc -std=c99 -pthread t.c -o t && ./t
+(import "../../std/str.kn")
+(import "../../std/net.kn")
+(import "../../std/thread.kn")
+
+(fn worker_ok_u32 (params (w x U32)) (ret U32)
+  (body (return (add32 x 10))))
+
+(fn worker_ok_buf (params (w n U32)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 n))
+    (for (i 0..n)
+      (dbuf_push b (cast U8 (add32 65 (mod32 i 26)))))
+    (return b)))
+
+(fn worker_ok_unit (params (w x U32)) (ret Unit)
+  (body
+    (let (1 b) (dbuf_new U8 x))
+    (defer (dbuf_free b))
+    (dbuf_push b 1)))
+
+(fn test_join_try_ok_values_and_linear (params) (ret Bool)
+  (body
+    (let (1 h1) (thread_spawn worker_ok_u32 32))
+    (var ok Bool true)
+    (match (thread_join_try h1)
+      ((JoinOk v) (if (ne32 v 42) (then (assign ok false))))
+      ((JoinTrapped _) (assign ok false)))
+    (let (1 h2) (thread_spawn worker_ok_buf 16))
+    (match (thread_join_try h2)
+      ((JoinOk b)
+        (if (ne32 (dbuf_len b) 16) (then (assign ok false)))
+        (if (ne8 (dbuf_get b 0) 'A') (then (assign ok false)))
+        (dbuf_free b))
+      ((JoinTrapped _) (assign ok false)))
+    (let (1 h3) (thread_spawn worker_ok_unit 8))
+    (match (thread_join_try h3)
+      (JoinUnitOk)
+      ((JoinUnitTrapped _) (assign ok false)))
+    (return ok)))
+
+(fn worker_oob_get (params (w idx U32)) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (defer (dbuf_free b))
+    (dbuf_push b 11)
+    (dbuf_push b 22)
+    (return (cast U32 (dbuf_get b idx)))))
+
+(fn worker_oob_borrow (params (w idx U32)) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free b))
+    (dbuf_push b 7)
+    (dbuf_borrow_read b idx x
+      (return x))))
+
+(fn worker_pop_empty (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free b))
+    (return (dbuf_pop b))))
+
+(fn test_join_try_bounds_traps (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    (let (1 h1) (thread_spawn worker_oob_get 99))
+    (match (thread_join_try h1)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 1) (then (assign ok false)))))
+    (let (1 h2) (thread_spawn worker_oob_borrow 50))
+    (match (thread_join_try h2)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 1) (then (assign ok false)))))
+    (let (1 h3) (thread_spawn worker_pop_empty))
+    (match (thread_join_try h3)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 1) (then (assign ok false)))))
+    (return ok)))
+
+(fn checked_div32 (params (w a U32) (w b U32)) (ret U32)
+  (body
+    (if (eq32 b 0) (then (thread_trap 2)))
+    (return (div32 a b))))
+
+(fn worker_div_zero (params (w a U32) (w b U32)) (ret U32)
+  (body
+    (let (1 tmp) (buf_from_str "dividing"))
+    (defer (dbuf_free tmp))
+    (return (checked_div32 a b))))
+
+(fn worker_nat_overflow (params) (ret U32)
+  (body
+    (let (1 tmp) (dbuf_new U8 32))
+    (defer (dbuf_free tmp))
+    (let (w big) (u32_to_nat 4294967295))
+    (let (w one) (u32_to_nat 1))
+    (let (w sum) (nat_add big one))
+    (return (nat_to_u32 sum))))
+
+(fn worker_unit_trap (params (w code U32)) (ret Unit)
+  (body
+    (let (1 tmp) (buf_from_str "unit trap"))
+    (defer (dbuf_free tmp))
+    (thread_trap code)))
+
+(fn test_join_try_div_zero_and_nat_overflow (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    (let (1 h1) (thread_spawn worker_div_zero 100 0))
+    (match (thread_join_try h1)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 2) (then (assign ok false)))))
+    (let (1 h2) (thread_spawn worker_div_zero 100 4))
+    (match (thread_join_try h2)
+      ((JoinOk v) (if (ne32 v 25) (then (assign ok false))))
+      ((JoinTrapped _) (assign ok false)))
+    (let (1 h3) (thread_spawn worker_nat_overflow))
+    (match (thread_join_try h3)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 1) (then (assign ok false)))))
+    (let (1 h4) (thread_spawn worker_unit_trap 7))
+    (match (thread_join_try h4)
+      (JoinUnitOk (assign ok false))
+      ((JoinUnitTrapped code) (if (ne32 code 7) (then (assign ok false)))))
+    (return ok)))
+
+(fn deep_trapper (params (1 owned_b (DynBuf U8)) (read nested (DynBuf (DynBuf U8)))) (ret U32)
+  (body
+    (let (1 inner) (buf_from_str "inner frame buffer that must not leak"))
+    (defer (dbuf_free inner))
+    (let (w bad) (dbuf_get owned_b (add32 (dbuf_len nested) 999)))
+    (dbuf_free owned_b)
+    (return (cast U32 bad))))
+
+(fn worker_deep_resources_trap (params (1 tx (Sender (DynBuf U8)))) (ret Unit)
+  (body
+    ; Loop allocating and freeing buffers to stress kn_trap_pop_to on every iteration.
+    (for (i 0..100)
+      (let (1 scratch) (dbuf_new U8 32))
+      (dbuf_push scratch (cast U8 i))
+      (dbuf_free scratch))
+    (let (1 b1) (buf_from_str "owned param buffer"))
+    (let (1 nested) (dbuf_new (DynBuf U8) 4))
+    (for (k 0..4)
+      (let (1 item) (buf_from_str "nested element payload"))
+      (dbuf_push nested item))
+    (let (1 path) (buf_from_str "/dev/null"))
+    (let (1 f) (io_open_read path))
+    (dbuf_free path)
+    (let (1 lres) (tcp_listen_loopback 0))
+    (match lres
+      ((Ok sock)
+        (let (w _v) (deep_trapper b1 (read nested)))
+        (tcp_close sock))
+      ((Err _)
+        (dbuf_free b1)))
+    (io_close f)
+    (dbuf_free nested)
+    (chan_sender_close tx)))
+
+(fn test_join_try_deep_linear_cleanup_no_deadlock (params) (ret Bool)
+  (body
+    (let (1 cp) (chan_new (DynBuf U8) 4))
+    (unpack cp (tx rx))
+    (let (1 h) (thread_spawn worker_deep_resources_trap tx))
+    (var ok Bool true)
+    ; Because unwinding closes `tx`, `chan_recv` sees ChanClosed instead of deadlocking.
+    (match (chan_recv (inout rx))
+      ((ChanOk b) (dbuf_free b) (assign ok false))
+      (ChanClosed))
+    (chan_receiver_close rx)
+    (match (thread_join_try h)
+      (JoinUnitOk (assign ok false))
+      ((JoinUnitTrapped code) (if (ne32 code 1) (then (assign ok false)))))
+    (return ok)))
+
+(fn scoped_reader_slow (params (read data (DynBuf U8))) (ret U32)
+  (body
+    (sleep_ms 15)
+    (var sum U32 0)
+    (let (w n) (dbuf_len data))
+    (for (i 0..n)
+      (assign sum (add32 sum (cast U32 (dbuf_get data i)))))
+    (return sum)))
+
+(fn scoped_trapper (params (read data (DynBuf U8))) (ret U32)
+  (body
+    (let (1 local_b) (buf_from_str "scoped worker local"))
+    (defer (dbuf_free local_b))
+    (return (cast U32 (dbuf_get data (add32 (dbuf_len data) 10))))))
+
+; Worker opens a thread_scope borrowing `buf`, spawns a slow child reader, and
+; traps BEFORE leaving thread_scope: unwinding must join the slow child reader
+; BEFORE freeing `buf` (zero use-after-free, zero TSan race, zero leaks).
+(fn worker_trap_inside_scope (params) (ret U32)
+  (body
+    (let (1 buf) (buf_from_str "borrowed by child scoped thread"))
+    (defer (dbuf_free buf))
+    (thread_scope ((read buf))
+      (let (1 child) (scope_spawn scoped_reader_slow (read buf)))
+      (let (1 local_b) (buf_from_str "inside scope local"))
+      (defer (dbuf_free local_b))
+      (thread_trap 5)
+      (let (w _r) (thread_join child)))
+    (return 0)))
+
+(fn test_join_try_scoped_and_nested_scope_unwind (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    (let (1 shared) (buf_from_str "hello"))
+    (defer (dbuf_free shared))
+    (thread_scope ((read shared))
+      (let (1 sh1) (scope_spawn scoped_trapper (read shared)))
+      (let (1 sh2) (scope_spawn scoped_reader_slow (read shared)))
+      (match (thread_join_try sh1)
+        ((JoinOk _) (assign ok false))
+        ((JoinTrapped code) (if (ne32 code 1) (then (assign ok false)))))
+      (match (thread_join_try sh2)
+        ((JoinOk v) (if (ne32 v 532) (then (assign ok false))))
+        ((JoinTrapped _) (assign ok false))))
+    (let (1 h) (thread_spawn worker_trap_inside_scope))
+    (match (thread_join_try h)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 5) (then (assign ok false)))))
+    (return ok)))
+
+(fn grandchild_trap (params (w code U32)) (ret U32)
+  (body
+    (let (1 g) (buf_from_str "grandchild"))
+    (defer (dbuf_free g))
+    (thread_trap code)
+    (return 0)))
+
+(fn parent_classic_join_propagates (params (w code U32)) (ret U32)
+  (body
+    (let (1 own) (buf_from_str "middle worker buffer"))
+    (defer (dbuf_free own))
+    (let (1 gc) (thread_spawn grandchild_trap code))
+    (return (thread_join gc))))
+
+(fn stress_worker (params (w idx U32)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (buf_from_str "stress-worker-payload"))
+    (if (eq32 (mod32 idx 2) 0)
+      (then
+        (let (w _bad) (dbuf_get b 999))
+        (return b))
+      (else
+        (dbuf_push b (cast U8 (add32 48 idx)))
+        (return b)))))
+
+(fn test_join_try_propagation_and_concurrent_stress (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    (let (1 hp) (thread_spawn parent_classic_join_propagates 9))
+    (match (thread_join_try hp)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 9) (then (assign ok false)))))
+    (let (1 handles) (dbuf_new (Handle (DynBuf U8)) 8))
+    (for (i 0..8)
+      (dbuf_push handles (thread_spawn stress_worker i)))
+    (var ok_cnt U32 0)
+    (var trap_cnt U32 0)
+    (while (gt32 (dbuf_len handles) 0)
+      (let (1 h) (dbuf_pop handles))
+      (match (thread_join_try h)
+        ((JoinOk b)
+          (if (ne32 (dbuf_len b) 22) (then (assign ok false)))
+          (dbuf_free b)
+          (assign ok_cnt (add32 ok_cnt 1)))
+        ((JoinTrapped code)
+          (if (ne32 code 1) (then (assign ok false)))
+          (assign trap_cnt (add32 trap_cnt 1)))))
+    (dbuf_free handles)
+    (if (orb (ne32 ok_cnt 4) (ne32 trap_cnt 4)) (then (assign ok false)))
+    (return ok)))

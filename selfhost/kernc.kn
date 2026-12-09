@@ -460,6 +460,16 @@
           (let (w _a93) (add32 i 1))
           (assign i _a93))))))
 
+(fn ast_has_thread_trap (params (read c Comp)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field c sexps)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (orb (sexp_head_is (read c) i "thread_join_try") (sexp_head_is (read c) i "thread_trap"))
+        (then (return true)))
+      (assign i (add32 i 1)))
+    (return false)))
+
 (fn compile_program (params (inout c Comp) (read src (DynBuf U8)) (read base_dir (DynBuf U8)) (w main_sp U32)) (ret Bool)
   (body
     ; File 0 is the built-in prelude, file 1 the main file; imports follow.
@@ -474,6 +484,7 @@
     (buf_push_str (inout prel_src) "(enum (ChanTryRecv T) (TryRecvOk T) (TryRecvEmpty) (TryRecvClosed))\n")
     (buf_push_str (inout prel_src) "(enum (ChanSend T) (ChanSent) (ChanRejected T))\n")
     (buf_push_str (inout prel_src) "(enum (ChanTrySend T) (TrySent) (TrySendFull T) (TrySendClosed T))\n")
+    (buf_push_str (inout prel_src) "(enum (JoinRes T) (JoinOk T) (JoinTrapped U32))\n")
     (let (1 prel_forms) (dbuf_new U32 8))
     (let (w pok1) (parse_src (inout c) (read prel_src) (inout prel_forms)))
     (dbuf_free prel_src)
@@ -491,6 +502,15 @@
     (dbuf_free raw_forms)
     (let (w _a96) (notb eok))
     (if _a96 (then (dbuf_free user_forms) (dbuf_free prel_forms) (return false)) (else))
+    (if (ast_has_thread_trap (read c))
+      (then
+        (set! c has_thread_trap true)
+        (set! c used_thread true)
+        (let (1 ju_src) (dbuf_new U8 64))
+        (buf_push_str (inout ju_src) "(enum JoinUnit (JoinUnitOk) (JoinUnitTrapped U32))\n")
+        (let (w jpok) (parse_src (inout c) (read ju_src) (inout prel_forms)))
+        (dbuf_free ju_src)
+        (if (notb jpok) (then (dbuf_free user_forms) (dbuf_free prel_forms) (return false)))))
     (var ok Bool true)
     (let (w np) (dbuf_len prel_forms))
     (var i U32 0)
@@ -595,7 +615,8 @@
     (let (w _u_sig_hdr) (orb (orb (get c used_os_signal) (get c used_os_raise)) (orb (get c used_os_sig_pending) (get c used_os_sig_take))))
     (let (w _posix_1) (orb _u_net_hdr _u_fsync_hdr))
     (let (w _posix_2) (orb _u_trunc_hdr _u_tmono_hdr))
-    (let (w _u_thr_hdr) (get c used_thread))
+    (let (w _u_ttrap) (get c has_thread_trap))
+    (let (w _u_thr_hdr) (orb (get c used_thread) _u_ttrap))
     (let (w _u_tcpu_hdr) (get c used_thread_cpu))
     (let (w _u_tslp_hdr) (get c used_thread_sleep))
     (let (w _u_tyld_hdr) (get c used_thread_yield))
@@ -619,18 +640,24 @@
     (let (w _a126) (get c used_file))
     (let (w _a126b) (orb (orb _a126 _u_net_hdr) _f64_stdlib))
     (let (w _a127) (orb (orb _a125 _a126b) _u_thr_hdr))
-    (if _a127 (then (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n#ifndef KN_TRAP\n#define KN_TRAP() abort()\n#endif\n")) (else))
+    (if _a127
+      (then
+        (if _u_ttrap
+          (then (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n"))
+          (else (buf_push_str (inout (field c out_c)) "#include <stdlib.h>\n#ifndef KN_TRAP\n#define KN_TRAP() abort()\n#endif\n"))))
+      (else))
     (if (ne32 (and32 _u_f64 1) 0) (then (buf_push_str (inout (field c out_c)) "#include <math.h>\n")))
     (if (andb (ne32 (and32 _u_f64 6) 0) (notb (orb _u_net_hdr _u_sig_hdr))) (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n")))
     ; Only the Nat overflow trap: a freestanding build defines KN_TRAP and
     ; never sees <stdlib.h>.
-    (if (andb (notb _a127) (ne32 (and32 (get c int_used) 4194304) 0))
+    (if (andb (notb _a127) (andb (notb _u_ttrap) (ne32 (and32 (get c int_used) 4194304) 0)))
       (then (buf_push_str (inout (field c out_c)) "#ifndef KN_TRAP\n#include <stdlib.h>\n#define KN_TRAP() abort()\n#endif\n")))
     (let (w _need_time) (orb (orb _u_tunix_hdr _u_tmono_hdr) _u_tslp_hdr))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
     (if (andb (orb _u_tslp_hdr _u_flock_hdr) (notb _u_net_hdr)) (then (buf_push_str (inout (field c out_c)) "#include <errno.h>\n")))
     (if _u_tyld_hdr (then (buf_push_str (inout (field c out_c)) "#include <sched.h>\n")))
     (if _u_thr_hdr (then (buf_push_str (inout (field c out_c)) "#include <pthread.h>\n")))
+    (if _u_ttrap (then (buf_push_str (inout (field c out_c)) "#include <setjmp.h>\n")))
     (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))
     (if (get c used_net_poll) (then (buf_push_str (inout (field c out_c)) "#include <poll.h>\n")))
     (if (orb (get c used_net_nonblock) (orb _u_fsync_hdr _u_flock_hdr)) (then (buf_push_str (inout (field c out_c)) "#include <fcntl.h>\n")))
@@ -641,6 +668,9 @@
     (if _need_unistd (then (buf_push_str (inout (field c out_c)) "#include <unistd.h>\n")) (else))
     (buf_push_buf (inout (field c out_c)) (read (field c c_includes_c)))
     (dbuf_push (field c out_c) '\n')
+    (if _u_ttrap
+      (then
+        (buf_push_str (inout (field c out_c)) "typedef struct KnTrapCleanup {\n    struct KnTrapCleanup* prev;\n    void (*drop_fn)(void*);\n    void* ptr;\n    int active;\n} KnTrapCleanup;\n\ntypedef struct KnTrapFrame {\n    sigjmp_buf env;\n    KnTrapCleanup* cleanups;\n    uint32_t code;\n} KnTrapFrame;\n\nstatic pthread_key_t kn_trap_key;\nstatic pthread_once_t kn_trap_once = PTHREAD_ONCE_INIT;\n\nstatic void kn_trap_key_init(void) {\n    (void)pthread_key_create(&kn_trap_key, NULL);\n}\n\nstatic inline KnTrapFrame* kn_trap_current(void) {\n    (void)pthread_once(&kn_trap_once, kn_trap_key_init);\n    return (KnTrapFrame*)pthread_getspecific(kn_trap_key);\n}\n\nstatic inline void kn_trap_enter(KnTrapFrame* tf) {\n    (void)pthread_once(&kn_trap_once, kn_trap_key_init);\n    (void)pthread_setspecific(kn_trap_key, tf);\n}\n\nstatic inline void kn_trap_leave(void) {\n    (void)pthread_setspecific(kn_trap_key, NULL);\n}\n\nstatic inline KnTrapCleanup* kn_trap_mark(void) {\n    KnTrapFrame* tf = kn_trap_current();\n    return tf ? tf->cleanups : NULL;\n}\n\nstatic inline void kn_trap_pop_to(KnTrapCleanup* saved) {\n    KnTrapFrame* tf = kn_trap_current();\n    if (tf) tf->cleanups = saved;\n}\n\nstatic inline void kn_trap_reg(KnTrapCleanup* node, void (*drop_fn)(void*), void* ptr) {\n    KnTrapFrame* tf = kn_trap_current();\n    node->drop_fn = drop_fn;\n    node->ptr = ptr;\n    if (tf) {\n        node->prev = tf->cleanups;\n        node->active = 1;\n        tf->cleanups = node;\n    } else {\n        node->prev = NULL;\n        node->active = 0;\n    }\n}\n\nstatic inline void kn_trap_disarm(KnTrapCleanup* node) {\n    node->active = 0;\n}\n\nstatic inline void kn_trap_unwind(KnTrapFrame* tf) {\n    while (tf->cleanups) {\n        KnTrapCleanup* cur = tf->cleanups;\n        tf->cleanups = cur->prev;\n        if (cur->active) {\n            cur->active = 0;\n            cur->drop_fn(cur->ptr);\n        }\n    }\n}\n\nstatic inline void kn_trap_raise(uint32_t code) {\n    KnTrapFrame* tf = kn_trap_current();\n    if (tf) {\n        tf->code = code ? code : 1u;\n        kn_trap_leave();\n        kn_trap_unwind(tf);\n        siglongjmp(tf->env, 1);\n    }\n    abort();\n}\n\n#ifndef KN_TRAP\n#define KN_TRAP() kn_trap_raise(1u)\n#endif\n\n")))
     (let (w _a128) (get c used_str))
     (if _a128
       (then

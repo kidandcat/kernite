@@ -565,7 +565,10 @@
           (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_join(KnScopeLink* n) {\n    (void)pthread_mutex_lock(&kn_scope_mu);\n    while (n->state == 1) (void)pthread_cond_wait(&kn_scope_cv, &kn_scope_mu);\n    if (n->state == 0) {\n        n->state = 1;\n        (void)pthread_mutex_unlock(&kn_scope_mu);\n        if (pthread_join(n->tid, NULL) != 0) KN_TRAP();\n        (void)pthread_mutex_lock(&kn_scope_mu);\n        n->state = 2;\n        (void)pthread_cond_broadcast(&kn_scope_cv);\n    }\n    kn_scope_unlink(n);\n    (void)pthread_mutex_unlock(&kn_scope_mu);\n}\n\n")))
         (return)))
     (if (dbuf_helper_claim (inout c) key "_end")
-      (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_end(KnScopeLink* s) {\n    (void)pthread_mutex_lock(&kn_scope_mu);\n    while (s->next != s) {\n        KnScopeLink* n = s->next;\n        if (n->state == 1) {\n            (void)pthread_cond_wait(&kn_scope_cv, &kn_scope_mu);\n            continue;\n        }\n        n->state = 1;\n        (void)pthread_mutex_unlock(&kn_scope_mu);\n        if (pthread_join(n->tid, NULL) != 0) KN_TRAP();\n        (void)pthread_mutex_lock(&kn_scope_mu);\n        n->state = 2;\n        kn_scope_unlink(n);\n        (void)pthread_cond_broadcast(&kn_scope_cv);\n    }\n    (void)pthread_mutex_unlock(&kn_scope_mu);\n}\n\n")))))
+      (then
+        (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_end(KnScopeLink* s) {\n    (void)pthread_mutex_lock(&kn_scope_mu);\n    while (s->next != s) {\n        KnScopeLink* n = s->next;\n        if (n->state == 1) {\n            (void)pthread_cond_wait(&kn_scope_cv, &kn_scope_mu);\n            continue;\n        }\n        n->state = 1;\n        (void)pthread_mutex_unlock(&kn_scope_mu);\n        if (pthread_join(n->tid, NULL) != 0) KN_TRAP();\n        (void)pthread_mutex_lock(&kn_scope_mu);\n        n->state = 2;\n        kn_scope_unlink(n);\n        (void)pthread_cond_broadcast(&kn_scope_cv);\n    }\n    (void)pthread_mutex_unlock(&kn_scope_mu);\n}\n\n")
+        (if (get c has_thread_trap)
+          (then (buf_push_str (inout (field c helpers_c)) "static void kn_scope_end_v(void* p) { kn_scope_end((KnScopeLink*)p); }\n\n")))))))
 
 ; Emits KnHandleCore_<M> and KnHandle_<M> typedefs once into types_c.
 ; Returns the C type span KnHandle_<M>.
@@ -586,6 +589,8 @@
       (then
         (let (1 tmp) (dbuf_new U8 256))
         (buf_push_str (inout tmp) "typedef struct {\n    KnScopeLink link;\n")
+        (if (get c has_thread_trap)
+          (then (buf_push_str (inout tmp) "    uint32_t trapped;\n")))
         (if (notb is_void)
           (then
             (buf_push_str (inout tmp) "    ")
@@ -644,12 +649,46 @@
         (buf_push_str (inout tmp) "_join(")
         (span_push_to (read c) (inout tmp) h_sp)
         (buf_push_str (inout tmp) " h) {\n    kn_scope_join(&h.core->link);\n")
+        (if (get c has_thread_trap)
+          (then (buf_push_str (inout tmp) "    if (h.core->trapped != 0u) { uint32_t code = h.core->trapped; free(h.core); kn_trap_raise(code); }\n")))
         (if is_void
           (then (buf_push_str (inout tmp) "    free(h.core);\n}\n\n"))
           (else
             (buf_push_str (inout tmp) "    ")
             (span_push_to (read c) (inout tmp) elem_ct_sp)
             (buf_push_str (inout tmp) " res = h.core->result;\n    free(h.core);\n    return res;\n}\n\n")))
+        (buf_push_buf (inout (field c helpers_c)) (read tmp))
+        (dbuf_free tmp)))
+    (return h_sp)))
+
+; Emits KnHandle_<M>_join_try once into helpers_c. Returns KnHandle_<M>.
+(fn record_handle_join_try (params (inout c Comp) (w elem_ct_sp U32) (w is_void Bool) (w ret_ct_sp U32)) (ret U32)
+  (body
+    (let (w h_sp) (record_handle_ty (inout c) elem_ct_sp is_void))
+    (record_scope_rt (inout c) 5)
+    (if (dbuf_helper_claim (inout c) h_sp "_join_try")
+      (then
+        (let (1 tmp) (dbuf_new U8 384))
+        (buf_push_str (inout tmp) "static inline ")
+        (span_push_to (read c) (inout tmp) ret_ct_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) h_sp)
+        (buf_push_str (inout tmp) "_join_try(")
+        (span_push_to (read c) (inout tmp) h_sp)
+        (buf_push_str (inout tmp) " h) {\n    kn_scope_join(&h.core->link);\n    ")
+        (span_push_to (read c) (inout tmp) ret_ct_sp)
+        (buf_push_str (inout tmp) " out;\n    if (h.core->trapped != 0u) {\n        out.tag = ")
+        (span_push_to (read c) (inout tmp) ret_ct_sp)
+        (if is_void
+          (then
+            (buf_push_str (inout tmp) "_JoinUnitTrapped;\n        out.data.JoinUnitTrapped._0 = h.core->trapped;\n    } else {\n        out.tag = ")
+            (span_push_to (read c) (inout tmp) ret_ct_sp)
+            (buf_push_str (inout tmp) "_JoinUnitOk;\n    }\n"))
+          (else
+            (buf_push_str (inout tmp) "_JoinTrapped;\n        out.data.JoinTrapped._0 = h.core->trapped;\n    } else {\n        out.tag = ")
+            (span_push_to (read c) (inout tmp) ret_ct_sp)
+            (buf_push_str (inout tmp) "_JoinOk;\n        out.data.JoinOk._0 = h.core->result;\n    }\n")))
+        (buf_push_str (inout tmp) "    free(h.core);\n    return out;\n}\n\n")
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp)))
     (return h_sp)))
