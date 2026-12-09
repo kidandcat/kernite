@@ -1,0 +1,539 @@
+; Unit & stress tests for std/db & std/pager v0.10.0:
+; overflow pages (>4KB rows & KV up to 256KB), persistent freelist reuse,
+; massive INSERT+DELETE stabilization, DROP TABLE reclamation, crash-safe
+; db_vacuum / SQL VACUUM, v0.9 backward compatibility, WAL crash durability,
+; and lightweight PagerStats / DbStats metrics.
+; Run: kernc test tests/unit/db_overflow_vacuum_test.kn -o t.c && cc -std=c99 t.c -o t && ./t
+(import "../../std/db.kn")
+(import "../../std/fs.kn")
+
+(fn make_pattern (params (w seed U32) (w len U32)) (ret (DynBuf U8))
+  (body
+    (let (1 out) (dbuf_new U8 len))
+    (for (i 0..len)
+      ; Printable ASCII 'A'..'Z' (no quotes, SQL-literal safe)
+      (let (w code) (add32 65 (mod32 (add32 (mul32 i 7) seed) 26)))
+      (dbuf_push out (u32_to_u8 code)))
+    (return out)))
+
+(fn check_pattern (params (read b (DynBuf U8)) (w seed U32) (w exp_len U32)) (ret Bool)
+  (body
+    (if (ne32 (dbuf_len b) exp_len) (then (return false)))
+    (for (i 0..exp_len)
+      (let (w exp) (u32_to_u8 (add32 65 (mod32 (add32 (mul32 i 7) seed) 26))))
+      (if (ne8 (dbuf_get b i) exp) (then (return false))))
+    (return true)))
+
+(fn exec_ok (params (inout db Db) (w sql Str)) (ret Bool)
+  (body
+    (match (db_exec (inout db) sql)
+      ((Err _) (return false))
+      ((Ok r) (db_result_free r) (return true)))))
+
+(fn exec_buf_ok (params (inout db Db) (read sql (DynBuf U8))) (ret Bool)
+  (body
+    (match (db_exec_buf (inout db) (read sql))
+      ((Err _) (return false))
+      ((Ok r) (db_result_free r) (return true)))))
+
+(fn build_insert_doc_sql (params (w id U32) (w tag Str) (read body_txt (DynBuf U8)) (inout sql (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear sql)
+    (buf_push_str (inout sql) "INSERT INTO docs (id, tag, body) VALUES (")
+    (buf_push_u32 (inout sql) id)
+    (buf_push_str (inout sql) ", '")
+    (buf_push_str (inout sql) tag)
+    (buf_push_str (inout sql) "', '")
+    (buf_push_buf (inout sql) (read body_txt))
+    (buf_push_str (inout sql) "');")))
+
+(fn build_update_doc_sql (params (w id U32) (read body_txt (DynBuf U8)) (inout sql (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear sql)
+    (buf_push_str (inout sql) "UPDATE docs SET body = '")
+    (buf_push_buf (inout sql) (read body_txt))
+    (buf_push_str (inout sql) "' WHERE id = ")
+    (buf_push_u32 (inout sql) id)
+    (buf_push_str (inout sql) ";")))
+
+(fn file_size_str (params (w path Str)) (ret U32)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (defer (dbuf_free pb))
+    (let (1 f) (io_open_read pb))
+    (defer (io_close f))
+    (if (notb (io_is_valid f)) (then (return 0)))
+    (return (io_file_size f))))
+
+(fn remove_db_files (params (w path Str) (w wal_path Str)) (ret Unit)
+  (body
+    (let (w _a) (fs_remove_str path))
+    (let (w _b) (fs_remove_str wal_path))))
+
+(fn verify_doc_body (params (inout db Db) (w sql Str) (w seed U32) (w exp_len U32)) (ret Bool)
+  (body
+    (match (db_exec (inout db) sql)
+      ((Err _) (return false))
+      ((Ok r)
+        (defer (db_result_free r))
+        (if (ne32 (db_result_row_count (read r)) 1) (then (return false)))
+        (let (1 txt) (dbuf_new U8 exp_len))
+        (defer (dbuf_free txt))
+        (if (notb (db_result_cell_text_push (read r) 0 0 (inout txt))) (then (return false)))
+        (return (check_pattern (read txt) seed exp_len))))))
+
+; 1. Overflow rows (10 KB, 100 KB, 256 KB) + indexed lookups + inline<->overflow updates + reopen
+(fn test_overflow_rows_10kb_100kb_256kb (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_v10_ovf_rows.db")
+    (let (w wpath) "/tmp/kn_v10_ovf_rows.db-wal")
+    (remove_db_files path wpath)
+    (defer (remove_db_files path wpath))
+
+    (let (1 p_small) (make_pattern 1 64))
+    (defer (dbuf_free p_small))
+    (let (1 p_10k) (make_pattern 2 10240))
+    (defer (dbuf_free p_10k))
+    (let (1 p_100k) (make_pattern 3 102400))
+    (defer (dbuf_free p_100k))
+    (let (1 p_256k) (make_pattern 4 262144))
+    (defer (dbuf_free p_256k))
+    (let (1 p_12k) (make_pattern 5 12288))
+    (defer (dbuf_free p_12k))
+    (let (1 p_65k) (make_pattern 6 66560))
+    (defer (dbuf_free p_65k))
+    (let (1 p_tiny) (make_pattern 7 40))
+    (defer (dbuf_free p_tiny))
+    (let (1 sql) (dbuf_new U8 300000))
+    (defer (dbuf_free sql))
+
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db)
+        (defer (db_close db))
+        (if (notb (exec_ok (inout db) "CREATE TABLE docs (id INT PRIMARY KEY, tag TEXT, body TEXT);")) (then (return false)))
+        (if (notb (exec_ok (inout db) "CREATE INDEX idx_docs_tag ON docs(tag);")) (then (return false)))
+
+        (build_insert_doc_sql 1 "small" (read p_small) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (build_insert_doc_sql 2 "tenk" (read p_10k) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (build_insert_doc_sql 3 "hundredk" (read p_100k) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (build_insert_doc_sql 4 "huge" (read p_256k) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+
+        ; Full scan + PK index + secondary index lookups
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 1;" 1 64)) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 2;" 2 10240)) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE tag = 'hundredk';" 3 102400)) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE tag = 'huge';" 4 262144)) (then (return false)))
+
+        ; Update inline -> overflow (12 KB) -> larger overflow (65 KB) -> shrink back to inline (40 B)
+        (build_update_doc_sql 1 (read p_12k) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 1;" 5 12288)) (then (return false)))
+
+        (build_update_doc_sql 1 (read p_65k) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 1;" 6 66560)) (then (return false)))
+
+        (build_update_doc_sql 1 (read p_tiny) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 1;" 7 40)) (then (return false)))
+        ; Shrinking 65 KB overflow row back to inline must have freed overflow pages
+        (if (lt32 (db_free_pages (read db)) 10) (then (return false)))))
+
+    ; Reopen and verify full persistence of all rows (inline + 10K + 100K + 256K)
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db2)
+        (defer (db_close db2))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 1;" 7 40)) (then (return false)))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 2;" 2 10240)) (then (return false)))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 3;" 3 102400)) (then (return false)))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE tag = 'huge';" 4 262144)) (then (return false)))
+        (return true)))))
+
+; 2. Persistent KV store with >4KB values (10 KB, 100 KB) & >4KB keys + page reclamation
+(fn test_kv_overflow_10kb_100kb (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_v10_kv_ovf.db")
+    (let (w wpath) "/tmp/kn_v10_kv_ovf.db-wal")
+    (remove_db_files path wpath)
+    (defer (remove_db_files path wpath))
+
+    (let (1 k_big) (make_pattern 11 5000))
+    (defer (dbuf_free k_big))
+    (let (1 v_10k) (make_pattern 12 10240))
+    (defer (dbuf_free v_10k))
+    (let (1 v_100k) (make_pattern 13 102400))
+    (defer (dbuf_free v_100k))
+    (let (1 v_short) (buf_from_str "small-replacement"))
+    (defer (dbuf_free v_short))
+    (let (1 k_10k) (buf_from_str "blob:10k"))
+    (defer (dbuf_free k_10k))
+    (let (1 k_100k) (buf_from_str "blob:100k"))
+    (defer (dbuf_free k_100k))
+    (let (1 out) (dbuf_new U8 1024))
+    (defer (dbuf_free out))
+
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db)
+        (defer (db_close db))
+        (if (notb (res_unit_is_ok (db_kv_put_buf (inout db) (read k_10k) (read v_10k)))) (then (return false)))
+        (if (notb (res_unit_is_ok (db_kv_put_buf (inout db) (read k_100k) (read v_100k)))) (then (return false)))
+        (if (notb (res_unit_is_ok (db_kv_put_buf (inout db) (read k_big) (read v_10k)))) (then (return false)))
+
+        (dbuf_clear out)
+        (match (db_kv_get_buf (inout db) (read k_100k) (inout out))
+          ((Err _) (return false))
+          ((Ok found) (if (notb found) (then (return false)))))
+        (if (notb (check_pattern (read out) 13 102400)) (then (return false)))
+
+        (dbuf_clear out)
+        (match (db_kv_get_buf (inout db) (read k_big) (inout out))
+          ((Err _) (return false))
+          ((Ok found) (if (notb found) (then (return false)))))
+        (if (notb (check_pattern (read out) 12 10240)) (then (return false)))
+
+        ; Overwrite 100 KB KV entry with 17 bytes -> frees ~26 overflow pages
+        (if (notb (res_unit_is_ok (db_kv_put_buf (inout db) (read k_100k) (read v_short)))) (then (return false)))
+        (if (lt32 (db_free_pages (read db)) 20) (then (return false)))
+
+        ; Delete 10 KB entry
+        (match (db_kv_delete_buf (inout db) (read k_10k))
+          ((Err _) (return false))
+          ((Ok del) (if (notb del) (then (return false)))))
+
+        (match (db_kv_count (inout db))
+          ((Err _) (return false))
+          ((Ok cnt) (if (ne32 cnt 2) (then (return false)))))))
+
+    ; Reopen and verify surviving entries
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db2)
+        (defer (db_close db2))
+        (dbuf_clear out)
+        (match (db_kv_get_buf (inout db2) (read k_100k) (inout out))
+          ((Err _) (return false))
+          ((Ok found) (if (notb found) (then (return false)))))
+        (if (notb (buf_eq_str (read out) "small-replacement")) (then (return false)))
+        (dbuf_clear out)
+        (match (db_kv_get_buf (inout db2) (read k_big) (inout out))
+          ((Err _) (return false))
+          ((Ok found) (if (notb found) (then (return false)))))
+        (return (check_pattern (read out) 12 10240))))))
+
+; 3. Massive INSERT + DELETE cycles: freelist reuse stabilizes page count & DROP TABLE frees pages
+(fn test_massive_insert_delete_stabilization (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_v10_stress_reuse.db")
+    (let (w wpath) "/tmp/kn_v10_stress_reuse.db-wal")
+    (remove_db_files path wpath)
+    (defer (remove_db_files path wpath))
+
+    (let (1 med) (make_pattern 21 300))
+    (defer (dbuf_free med))
+    (let (1 big) (make_pattern 22 12288))
+    (defer (dbuf_free big))
+    (let (1 sql) (dbuf_new U8 16384))
+    (defer (dbuf_free sql))
+
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db)
+        (defer (db_close db))
+        (db_set_sync_mode (inout db) SyncNormal)
+        (if (notb (exec_ok (inout db) "CREATE TABLE docs (id INT PRIMARY KEY, tag TEXT, body TEXT);")) (then (return false)))
+
+        (var pc_after_c2 U32 0)
+        (var loop_ok Bool true)
+        (for (round 0..40)
+          (if (notb (res_unit_is_ok (db_begin (inout db)))) (then (assign loop_ok false) (break)))
+          (let (w base_id) (mul32 round 100))
+          (for (k 0..20)
+            (build_insert_doc_sql (add32 base_id k) "m" (read med) (inout sql))
+            (if (notb (exec_buf_ok (inout db) (read sql))) (then (assign loop_ok false) (break))))
+          (if (notb loop_ok) (then (break)))
+          (build_insert_doc_sql (add32 base_id 50) "b1" (read big) (inout sql))
+          (if (notb (exec_buf_ok (inout db) (read sql))) (then (assign loop_ok false) (break)))
+          (build_insert_doc_sql (add32 base_id 51) "b2" (read big) (inout sql))
+          (if (notb (exec_buf_ok (inout db) (read sql))) (then (assign loop_ok false) (break)))
+          (if (notb (res_unit_is_ok (db_commit (inout db)))) (then (assign loop_ok false) (break)))
+
+          (if (eq32 round 1) (then (assign pc_after_c2 (db_page_count (read db)))))
+
+          ; Delete every row in the table -> all data + overflow pages return to freelist
+          (if (notb (exec_ok (inout db) "DELETE FROM docs;")) (then (assign loop_ok false) (break))))
+        (if (notb loop_ok) (then (return false)))
+
+        (let (w pc_after_c40) (db_page_count (read db)))
+        (let (w st) (db_stats (read db)))
+        ; Without freelist reuse, 40 rounds * ~10 pages = 400+ pages; with reuse it stays flat!
+        (if (gt32 pc_after_c40 (add32 pc_after_c2 2)) (then (return false)))
+        (if (lt64 (get st pages_reused) 200) (then (return false)))
+        (if (lt64 (get st pages_freed) 200) (then (return false)))
+
+        ; Also verify DROP TABLE reclaims both data & overflow pages
+        (build_insert_doc_sql 9001 "drop1" (read big) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (let (w fp_before_drop) (db_free_pages (read db)))
+        (if (notb (exec_ok (inout db) "DROP TABLE docs;")) (then (return false)))
+        (let (w fp_after_drop) (db_free_pages (read db)))
+        (if (le32 fp_after_drop fp_before_drop) (then (return false)))
+        (return true)))))
+
+; 4. db_vacuum & SQL VACUUM compact disk file, preserve inline+overflow+KV+indexes
+(fn test_db_vacuum_and_sql_vacuum_compaction (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_v10_vacuum.db")
+    (let (w wpath) "/tmp/kn_v10_vacuum.db-wal")
+    (remove_db_files path wpath)
+    (defer (remove_db_files path wpath))
+
+    (let (1 med) (make_pattern 31 500))
+    (defer (dbuf_free med))
+    (let (1 ovf) (make_pattern 32 16384))
+    (defer (dbuf_free ovf))
+    (let (1 kv_big) (make_pattern 33 20000))
+    (defer (dbuf_free kv_big))
+    (let (1 sql) (dbuf_new U8 24576))
+    (defer (dbuf_free sql))
+
+    (var sz_before U32 0)
+    (var sz_after U32 0)
+
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db)
+        (defer (db_close db))
+        (db_set_sync_mode (inout db) SyncNormal)
+        (if (notb (exec_ok (inout db) "CREATE TABLE docs (id INT PRIMARY KEY, tag TEXT, body TEXT);")) (then (return false)))
+        (if (notb (exec_ok (inout db) "CREATE INDEX idx_docs_tag ON docs(tag);")) (then (return false)))
+
+        ; Insert 100 medium rows + 15 large 16 KB overflow rows
+        (var v_ok Bool true)
+        (if (notb (res_unit_is_ok (db_begin (inout db)))) (then (return false)))
+        (for (i 1..101)
+          (build_insert_doc_sql i "med" (read med) (inout sql))
+          (if (notb (exec_buf_ok (inout db) (read sql))) (then (assign v_ok false) (break))))
+        (if (notb v_ok) (then (return false)))
+        (for (j 101..116)
+          (build_insert_doc_sql j "ovf" (read ovf) (inout sql))
+          (if (notb (exec_buf_ok (inout db) (read sql))) (then (assign v_ok false) (break))))
+        (if (notb v_ok) (then (return false)))
+        (if (notb (res_unit_is_ok (db_commit (inout db)))) (then (return false)))
+
+        ; Insert 10 KV entries including a 20 KB one
+        (let (1 k_keep) (buf_from_str "keep:big"))
+        (defer (dbuf_free k_keep))
+        (if (notb (res_unit_is_ok (db_kv_put_buf (inout db) (read k_keep) (read kv_big)))) (then (return false)))
+        (for (k 0..9)
+          (let (1 kk) (dbuf_new U8 16))
+          (buf_push_str (inout kk) "drop:")
+          (buf_push_u32 (inout kk) k)
+          (let (w r) (db_kv_put_buf (inout db) (read kk) (read ovf)))
+          (dbuf_free kk)
+          (if (notb (res_unit_is_ok r)) (then (assign v_ok false) (break))))
+        (if (notb v_ok) (then (return false)))
+
+        ; Delete most rows (leaving scattered survivors: id 1..5 and id 115) & 9 KV entries
+        (if (notb (exec_ok (inout db) "DELETE FROM docs WHERE id > 5 AND id < 115;")) (then (return false)))
+        (for (k 0..9)
+          (let (1 kk) (dbuf_new U8 16))
+          (buf_push_str (inout kk) "drop:")
+          (buf_push_u32 (inout kk) k)
+          (let (w r) (db_kv_delete_buf (inout db) (read kk)))
+          (dbuf_free kk)
+          (match r ((Err _) (assign v_ok false) (break)) ((Ok _))))
+        (if (notb v_ok) (then (return false)))
+
+        (if (notb (res_unit_is_ok (db_checkpoint (inout db)))) (then (return false)))
+        (assign sz_before (file_size_str path))
+
+        ; VACUUM inside explicit tx must fail with ErrInvalid
+        (if (notb (res_unit_is_ok (db_begin (inout db)))) (then (return false)))
+        (let (w bad_v) (db_vacuum (inout db)))
+        (if (res_unit_is_ok bad_v) (then (return false)))
+        (if (notb (err_code_eq (res_unit_err bad_v) ErrInvalid)) (then (return false)))
+        (if (notb (res_unit_is_ok (db_rollback (inout db)))) (then (return false)))
+
+        ; Run SQL VACUUM;
+        (if (notb (exec_ok (inout db) "VACUUM;")) (then (return false)))
+        (assign sz_after (file_size_str path))
+        (let (w wal_sz) (file_size_str wpath))
+
+        ; Disk file must shrink by more than 4x and WAL must be reset to 32 bytes
+        (if (ge32 (mul32 sz_after 4) sz_before) (then (return false)))
+        (if (ne32 wal_sz 32) (then (return false)))
+        (if (ne32 (db_free_pages (read db)) 0) (then (return false)))
+
+        ; Verify all surviving rows (inline + overflow) & secondary index & KV
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 1;" 31 500)) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE id = 5;" 31 500)) (then (return false)))
+        (if (notb (verify_doc_body (inout db) "SELECT body FROM docs WHERE tag = 'ovf';" 32 16384)) (then (return false)))
+        (let (1 kv_out) (dbuf_new U8 20000))
+        (defer (dbuf_free kv_out))
+        (match (db_kv_get_buf (inout db) (read k_keep) (inout kv_out))
+          ((Err _) (return false))
+          ((Ok found) (if (notb found) (then (return false)))))
+        (if (notb (check_pattern (read kv_out) 33 20000)) (then (return false)))))
+
+    ; Reopen compacted DB from disk and verify everything intact
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db2)
+        (defer (db_close db2))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 1;" 31 500)) (then (return false)))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 115;" 32 16384)) (then (return false)))
+        (match (db_exec (inout db2) "SELECT COUNT(*) FROM docs;")
+          ((Err _) (return false))
+          ((Ok cr)
+            (defer (db_result_free cr))
+            (match (db_result_cell_u32 (read cr) 0 0)
+              (None (return false))
+              ((Some n) (if (ne32 n 6) (then (return false)))))))
+        (return true)))))
+
+; 5. Backward compatibility with v0.7/v0.8/v0.9 database files (zeroed Page 0 ext bytes)
+(fn test_backward_compat_v09_format (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_v10_backcompat.db")
+    (let (w wpath) "/tmp/kn_v10_backcompat.db-wal")
+    (remove_db_files path wpath)
+    (defer (remove_db_files path wpath))
+
+    ; Create a normal small DB and checkpoint it
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db)
+        (defer (db_close db))
+        (if (notb (exec_ok (inout db) "CREATE TABLE notes (id INT PRIMARY KEY, body TEXT);")) (then (return false)))
+        (if (notb (exec_ok (inout db) "INSERT INTO notes VALUES (1, 'legacy-row-one'), (2, 'legacy-row-two');")) (then (return false)))
+        (if (notb (res_unit_is_ok (db_checkpoint (inout db)))) (then (return false)))))
+
+    ; Rewrite Page 0 on disk using legacy pager_build_page0 (bytes 40..4095 all zero, no FREE magic)
+    (let (1 pb) (buf_from_str path))
+    (defer (dbuf_free pb))
+    (let (1 f) (io_open_rw pb))
+    (if (notb (io_is_valid f)) (then (io_close f) (return false)))
+    (let (1 p0) (dbuf_new U8 4096))
+    (defer (dbuf_free p0))
+    (let (w r0) (io_read_buf f p0 4096))
+    (if (ne32 r0 4096) (then (io_close f) (return false)))
+    (let (w pc) (pager_read_le32 (read p0) 16))
+    (let (w m0) (pager_read_le32 (read p0) 20))
+    (let (w m1) (pager_read_le32 (read p0) 24))
+    (let (w m2) (pager_read_le32 (read p0) 28))
+    (let (w cseq) (pager_read_le32 (read p0) 32))
+    (pager_build_page0 pc m0 m1 m2 cseq (inout p0))
+    (let (w ok_w) (andb (io_seek f 0) (andb (io_write_buf f p0) (io_fsync f))))
+    (io_close f)
+    (if (notb ok_w) (then (return false)))
+
+    ; Open legacy v0.9 file with v0.10.0, read old rows, add 16 KB overflow row, delete old row, vacuum
+    (let (1 big) (make_pattern 41 16384))
+    (defer (dbuf_free big))
+    (let (1 sql) (dbuf_new U8 17000))
+    (defer (dbuf_free sql))
+    (buf_push_str (inout sql) "INSERT INTO notes VALUES (3, '")
+    (buf_push_buf (inout sql) (read big))
+    (buf_push_str (inout sql) "');")
+
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db2)
+        (defer (db_close db2))
+        (if (ne32 (db_free_pages (read db2)) 0) (then (return false)))
+        (match (db_exec (inout db2) "SELECT body FROM notes WHERE id = 1;")
+          ((Err _) (return false))
+          ((Ok r)
+            (defer (db_result_free r))
+            (let (1 t) (dbuf_new U8 32))
+            (defer (dbuf_free t))
+            (if (notb (db_result_cell_text_push (read r) 0 0 (inout t))) (then (return false)))
+            (if (notb (buf_eq_str (read t) "legacy-row-one")) (then (return false)))))
+        (if (notb (exec_buf_ok (inout db2) (read sql))) (then (return false)))
+        (if (notb (exec_ok (inout db2) "DELETE FROM notes WHERE id = 2;")) (then (return false)))
+        (if (notb (res_unit_is_ok (db_vacuum (inout db2)))) (then (return false)))
+        (match (db_exec (inout db2) "SELECT body FROM notes WHERE id = 3;")
+          ((Err _) (return false))
+          ((Ok r3)
+            (defer (db_result_free r3))
+            (let (1 t3) (dbuf_new U8 16384))
+            (defer (dbuf_free t3))
+            (if (notb (db_result_cell_text_push (read r3) 0 0 (inout t3))) (then (return false)))
+            (return (check_pattern (read t3) 41 16384))))))))
+
+; 6. Crash durability for overflow rows, WAL-only freelist recovery, torn WAL tail & metrics
+(fn test_crash_durability_overflow_and_stats (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_v10_crash.db")
+    (let (w wpath) "/tmp/kn_v10_crash.db-wal")
+    (remove_db_files path wpath)
+    (defer (remove_db_files path wpath))
+
+    (let (1 p1) (make_pattern 51 16384))
+    (defer (dbuf_free p1))
+    (let (1 p2) (make_pattern 52 32768))
+    (defer (dbuf_free p2))
+    (let (1 sql) (dbuf_new U8 34000))
+    (defer (dbuf_free sql))
+
+    ; Commit two overflow rows & delete the first WITHOUT checkpointing (WAL-only state)
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db)
+        (defer (db_close db))
+        (db_set_auto_checkpoint (inout db) 0)
+        (if (notb (exec_ok (inout db) "CREATE TABLE docs (id INT PRIMARY KEY, tag TEXT, body TEXT);")) (then (return false)))
+        (build_insert_doc_sql 1 "first" (read p1) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (build_insert_doc_sql 2 "second" (read p2) (inout sql))
+        (if (notb (exec_buf_ok (inout db) (read sql))) (then (return false)))
+        (if (notb (exec_ok (inout db) "DELETE FROM docs WHERE id = 1;")) (then (return false)))
+        (if (eq32 (db_wal_frames (read db)) 0) (then (return false)))
+        (if (eq32 (db_free_pages (read db)) 0) (then (return false)))))
+
+    ; Simulate crash mid-write by appending 700 garbage bytes (torn WAL frame) to -wal
+    (let (1 wpb) (buf_from_str wpath))
+    (defer (dbuf_free wpb))
+    (let (1 wf) (io_open_append wpb))
+    (if (notb (io_is_valid wf)) (then (io_close wf) (return false)))
+    (let (1 garbage) (dbuf_new U8 700))
+    (defer (dbuf_free garbage))
+    (buf_push_repeat (inout garbage) (u32_to_u8 0xA5) 700)
+    (let (w wrote_g) (andb (io_write_buf wf garbage) (io_fsync wf)))
+    (io_close wf)
+    (if (notb wrote_g) (then (return false)))
+
+    ; Reopen after crash: torn tail must be ignored/truncated, row 2 (32 KB) intact,
+    ; row 1 gone, freelist count recovered from WAL Page 0, and cache/pager stats populated!
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db2)
+        (defer (db_close db2))
+        (if (lt32 (db_free_pages (read db2)) 4) (then (return false)))
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 2;" 52 32768)) (then (return false)))
+        ; Read again to trigger page cache hits
+        (if (notb (verify_doc_body (inout db2) "SELECT body FROM docs WHERE id = 2;" 52 32768)) (then (return false)))
+        (match (db_exec (inout db2) "SELECT COUNT(*) FROM docs;")
+          ((Err _) (return false))
+          ((Ok cr)
+            (defer (db_result_free cr))
+            (match (db_result_cell_u32 (read cr) 0 0)
+              (None (return false))
+              ((Some n) (if (ne32 n 1) (then (return false)))))))
+        ; Insert another row to verify freelist recovered from WAL is actively reused
+        (build_insert_doc_sql 3 "reused" (read p1) (inout sql))
+        (if (notb (exec_buf_ok (inout db2) (read sql))) (then (return false)))
+        (let (w st) (db_stats (read db2)))
+        (if (eq64 (get st cache_hits) 0) (then (return false)))
+        (if (eq64 (get st cache_misses) 0) (then (return false)))
+        (if (eq64 (get st pages_reused) 0) (then (return false)))
+        (if (eq64 (get st wal_commits) 0) (then (return false)))
+        (if (ne32 (get st table_count) 1) (then (return false)))
+        (return true)))))

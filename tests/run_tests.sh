@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=77
+TOTAL=79
 
 check_no_runtime() {
     local cfile="$1"
@@ -5651,6 +5651,18 @@ if ! printf '%s\n' "$sig_gfn" | grep -Fq "(fn (g_map_buf A B)"; then
     echo "FAIL: kernc sig did not show generic fn g_map_buf: $sig_gfn" >&2
     exit 1
 fi
+
+# 78. db_overflow_vacuum_test: overflow pages (>4KB rows & KV up to 256KB),
+# persistent freelist reuse, 40-cycle INSERT+DELETE stabilization, DROP TABLE
+# page reclamation, crash-safe db_vacuum / SQL VACUUM compaction, v0.9
+# backward compatibility, WAL crash durability, and PagerStats/DbStats metrics.
+unit_suite 78 db_overflow_vacuum_test "6 passed, 0 failed" "std_db_overflow_vacuum (>4KB overflow rows/KV up to 256KB, freelist reuse, 40-cycle stress, VACUUM, v0.9 compat, WAL crash, stats)"
+
+# 79. net_http_client_test: SO_RCVTIMEO/SO_SNDTIMEO timeouts, PollSet ConnTracker
+# (max_conns cap, idle timeout reaping, NetServerMetrics), full HTTP/1.1 & HTTPS
+# clients (GET/POST/PUT/DELETE, custom headers, chunked req/resp, http_client_fetch, HttpMetrics).
+unit_suite 79 net_http_client_test "5 passed, 0 failed" "std_net_http_client (SO_RCVTIMEO/SO_SNDTIMEO, ConnTracker cap/idle, HTTP/HTTPS GET/POST/PUT/DELETE, chunked, metrics)"
+
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.
