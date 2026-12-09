@@ -422,6 +422,7 @@
   (used_net_udp_send Bool)
   (used_net_udp_recv Bool)
   (used_net_timeout Bool)
+  (used_net_send_timeout Bool)
   (used_net_nonblock Bool)
   (used_net_fd Bool)
   (used_net_poll Bool)
@@ -607,7 +608,7 @@
         locals rt_env rt_types rt_names loop_scopes cnames fn_out
         false false false false false false false false false
         false false false false false false false false false
-        false false false false false false false false
+        false false false false false false false false false
         false false false false
         false false false false false false false false false
         false false false false false false false false
@@ -631,7 +632,7 @@
         locals rt_env rt_types rt_names loop_scopes cnames fn_out
         _ _ _ _ _ _ _ _ _
         _ _ _ _ _ _ _ _ _
-        _ _ _ _ _ _ _ _
+        _ _ _ _ _ _ _ _ _
         _ _ _ _
         _ _ _ _ _ _ _ _ _
         _ _ _ _ _ _ _ _
