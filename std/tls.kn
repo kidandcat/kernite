@@ -59,7 +59,7 @@
   (body
     (unpack p (sock c_priv ch_bytes _cs))
     (dbuf_free ch_bytes)
-    (dbuf_free c_priv)
+    (secure_zero c_priv) (dbuf_free c_priv)
     (tcp_close sock)))
 
 (fn res_tls_client_pending_free (params (1 r (Res TlsClientPending))) (ret Unit)
@@ -72,13 +72,13 @@
   (body
     (unpack p (sock _cs c_hs_ts c_hs_key c_hs_iv c_ap_key c_ap_iv s_ap_key s_ap_iv h_sf))
     (dbuf_free h_sf)
-    (dbuf_free s_ap_iv)
-    (dbuf_free s_ap_key)
-    (dbuf_free c_ap_iv)
-    (dbuf_free c_ap_key)
-    (dbuf_free c_hs_iv)
-    (dbuf_free c_hs_key)
-    (dbuf_free c_hs_ts)
+    (secure_zero s_ap_iv) (dbuf_free s_ap_iv)
+    (secure_zero s_ap_key) (dbuf_free s_ap_key)
+    (secure_zero c_ap_iv) (dbuf_free c_ap_iv)
+    (secure_zero c_ap_key) (dbuf_free c_ap_key)
+    (secure_zero c_hs_iv) (dbuf_free c_hs_iv)
+    (secure_zero c_hs_key) (dbuf_free c_hs_key)
+    (secure_zero c_hs_ts) (dbuf_free c_hs_ts)
     (tcp_close sock)))
 
 (fn res_tls_server_pending_free (params (1 r (Res TlsServerPending))) (ret Unit)
@@ -90,10 +90,10 @@
 (fn tls_close (params (1 c TlsConn)) (ret Unit)
   (body
     (unpack c (sock _cs sk siv rk riv _shi _slo _rhi _rlo _cl))
-    (dbuf_free riv)
-    (dbuf_free rk)
-    (dbuf_free siv)
-    (dbuf_free sk)
+    (secure_zero riv) (dbuf_free riv)
+    (secure_zero rk) (dbuf_free rk)
+    (secure_zero siv) (dbuf_free siv)
+    (secure_zero sk) (dbuf_free sk)
     (tcp_close sock)))
 
 (fn res_tls_conn_free (params (1 r (Res TlsConn))) (ret Unit)
@@ -262,9 +262,9 @@
     (dbuf_free eh)
     (let (w ok) (res_unit_is_ok r))
     (let (w nok) (notb ok))
-    (if nok (then (dbuf_free derived) (return r)) (else))
+    (if nok (then (secure_zero derived) (dbuf_free derived) (return r)) (else))
     (let (w hs) (hkdf_sha256_extract (read derived) (read shared32)))
-    (dbuf_free derived)
+    (secure_zero derived) (dbuf_free derived)
     (dbuf_clear out32)
     (sha256_digest_to_bytes hs (inout out32))
     (return OkUnit)))
@@ -282,12 +282,12 @@
     (dbuf_free eh)
     (let (w ok) (res_unit_is_ok r))
     (let (w nok) (notb ok))
-    (if nok (then (dbuf_free derived) (return r)) (else))
+    (if nok (then (secure_zero derived) (dbuf_free derived) (return r)) (else))
     (let (1 z32) (dbuf_new U8 32))
     (buf_push_repeat (inout z32) 0 32)
     (let (w ms) (hkdf_sha256_extract (read derived) (read z32)))
     (dbuf_free z32)
-    (dbuf_free derived)
+    (secure_zero derived) (dbuf_free derived)
     (dbuf_clear out32)
     (sha256_digest_to_bytes ms (inout out32))
     (return OkUnit)))
@@ -317,9 +317,9 @@
     (dbuf_free empty_ctx)
     (let (w ok) (res_unit_is_ok r))
     (let (w nok) (notb ok))
-    (if nok (then (dbuf_free fkey) (return r)) (else))
+    (if nok (then (secure_zero fkey) (dbuf_free fkey) (return r)) (else))
     (let (w d) (hmac_sha256_buf (read fkey) (read thash32)))
-    (dbuf_free fkey)
+    (secure_zero fkey) (dbuf_free fkey)
     (dbuf_clear vd32_out)
     (sha256_digest_to_bytes d (inout vd32_out))
     (return OkUnit)))
@@ -988,7 +988,7 @@
     (let (w badr) (notb okr))
     (if badr
       (then
-        (dbuf_free c_priv) (dbuf_free c_rand) (tcp_close sock)
+        (secure_zero c_priv) (dbuf_free c_priv) (dbuf_free c_rand) (tcp_close sock)
         (return (Err ErrIo)))
       (else))
     (let (1 c_pub) (dbuf_new U8 32))
@@ -997,7 +997,7 @@
     (let (w xbad) (notb xok))
     (if xbad
       (then
-        (dbuf_free c_pub) (dbuf_free c_priv) (dbuf_free c_rand) (tcp_close sock)
+        (dbuf_free c_pub) (secure_zero c_priv) (dbuf_free c_priv) (dbuf_free c_rand) (tcp_close sock)
         (return (Err ErrInvalid)))
       (else))
 
@@ -1057,7 +1057,7 @@
     (let (w sbad) (notb sok))
     (if sbad
       (then
-        (dbuf_free ch_msg) (dbuf_free c_priv) (tcp_close sock)
+        (dbuf_free ch_msg) (secure_zero c_priv) (dbuf_free c_priv) (tcp_close sock)
         (return (Err ErrIo)))
       (else))
     (let (1 pend) (TlsClientPending sock c_priv ch_msg preferred_cs))
@@ -1309,7 +1309,7 @@
     (let (w rxp) (x25519_base (read s_priv) (inout s_pub)))
     (let (1 shared) (dbuf_new U8 32))
     (let (w rsh) (x25519 (read s_priv) (read c_pub) (inout shared)))
-    (dbuf_free s_priv)
+    (secure_zero s_priv) (dbuf_free s_priv)
     (dbuf_free c_pub)
     (let (w zshared) (x25519_is_zero (read shared)))
     (let (w nz_sh) (notb zshared))
@@ -1324,7 +1324,7 @@
     (let (w s_bad) (notb s_ok))
     (if s_bad
       (then
-        (dbuf_free shared) (dbuf_free s_pub) (dbuf_free s_rand) (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock)
+        (secure_zero shared) (dbuf_free shared) (dbuf_free s_pub) (dbuf_free s_rand) (dbuf_free sid_echo) (dbuf_free ch_rec) (tcp_close sock)
         (return (Err ErrInvalid)))
       (else))
 
@@ -1351,7 +1351,7 @@
     (let (w sh_bad) (notb sh_ok))
     (if sh_bad
       (then
-        (dbuf_free sh_msg) (dbuf_free shared) (dbuf_free ch_rec) (tcp_close sock)
+        (dbuf_free sh_msg) (secure_zero shared) (dbuf_free shared) (dbuf_free ch_rec) (tcp_close sock)
         (return (Err ErrIo)))
       (else))
 
@@ -1370,7 +1370,7 @@
     (let (1 hs) (dbuf_new U8 32))
     (let (w rhs) (tls13_handshake_secret (read early) (read shared) (inout hs)))
     (dbuf_free early)
-    (dbuf_free shared)
+    (secure_zero shared) (dbuf_free shared)
     (let (1 c_hs_ts) (dbuf_new U8 32))
     (let (1 s_hs_ts) (dbuf_new U8 32))
     (let (w rct) (tls13_derive_secret (read hs) "c hs traffic" (read h_sh) (inout c_hs_ts)))
@@ -1396,8 +1396,8 @@
     (let (w bad_kd) (notb ok_kd))
     (if bad_kd
       (then
-        (dbuf_free s_hs_iv) (dbuf_free s_hs_key) (dbuf_free c_hs_iv) (dbuf_free c_hs_key)
-        (dbuf_free s_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs) (dbuf_free tr)
+        (secure_zero s_hs_iv) (dbuf_free s_hs_iv) (secure_zero s_hs_key) (dbuf_free s_hs_key) (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key)
+        (secure_zero s_hs_ts) (dbuf_free s_hs_ts) (secure_zero c_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs) (dbuf_free tr)
         (tcp_close sock)
         (return (Err ErrInvalid)))
       (else))
@@ -1452,7 +1452,7 @@
     (let (1 s_fin_vd) (dbuf_new U8 32))
     (let (w r_sfv) (tls13_finished_verify_data (read s_hs_ts) (read h_cv) (inout s_fin_vd)))
     (dbuf_free h_cv)
-    (dbuf_free s_hs_ts)
+    (secure_zero s_hs_ts) (dbuf_free s_hs_ts)
     (let (1 sfin_msg) (dbuf_new U8 36))
     (tls13_wrap_hs_msg 20 (read s_fin_vd) (inout sfin_msg))
     (dbuf_free s_fin_vd)
@@ -1460,8 +1460,8 @@
     (let (w r_sf) (tls13_send_enc_record (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout s_seq) 22 (read sfin_msg)))
     (dbuf_free sfin_msg)
     (dbuf_free s_seq)
-    (dbuf_free s_hs_iv)
-    (dbuf_free s_hs_key)
+    (secure_zero s_hs_iv) (dbuf_free s_hs_iv)
+    (secure_zero s_hs_key) (dbuf_free s_hs_key)
 
     (let (1 h_sf) (dbuf_new U8 32))
     (tls13_hash_buf (read tr) (inout h_sf))
@@ -1481,8 +1481,8 @@
     (let (1 s_ap_iv) (dbuf_new U8 12))
     (let (w r_cak) (tls13_derive_traffic_keys (read c_ap_ts) chosen_cs (inout c_ap_key) (inout c_ap_iv)))
     (let (w r_sak) (tls13_derive_traffic_keys (read s_ap_ts) chosen_cs (inout s_ap_key) (inout s_ap_iv)))
-    (dbuf_free s_ap_ts)
-    (dbuf_free c_ap_ts)
+    (secure_zero s_ap_ts) (dbuf_free s_ap_ts)
+    (secure_zero c_ap_ts) (dbuf_free c_ap_ts)
 
     (let (w ok1) (res_unit_is_ok r_ee))
     (let (w ok2) (res_unit_is_ok r_cert_der))
@@ -1505,9 +1505,9 @@
     (let (w any_bad) (notb all_ok))
     (if any_bad
       (then
-        (dbuf_free h_sf) (dbuf_free s_ap_iv) (dbuf_free s_ap_key)
-        (dbuf_free c_ap_iv) (dbuf_free c_ap_key)
-        (dbuf_free c_hs_iv) (dbuf_free c_hs_key) (dbuf_free c_hs_ts)
+        (dbuf_free h_sf) (secure_zero s_ap_iv) (dbuf_free s_ap_iv) (secure_zero s_ap_key) (dbuf_free s_ap_key)
+        (secure_zero c_ap_iv) (dbuf_free c_ap_iv) (secure_zero c_ap_key) (dbuf_free c_ap_key)
+        (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key) (secure_zero c_hs_ts) (dbuf_free c_hs_ts)
         (tcp_close sock)
         (return (Err ErrIo)))
       (else
@@ -1640,7 +1640,7 @@
     (let (w nr_ok) (notb rok))
     (let (w rbad) (orb nr_ok small_sh))
     (if rbad
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (secure_zero c_priv) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (let (w shtype) (dbuf_get sh_rec 0))
     (let (w sh_hlen) (tls_read_be24 (read sh_rec) 1))
@@ -1649,7 +1649,7 @@
     (let (w nshl) (ne32 sh_tot sh_len))
     (let (w bad_sh_h) (orb nsht nshl))
     (if bad_sh_h
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (secure_zero c_priv) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
 
     ; Parse ServerHello
@@ -1664,7 +1664,7 @@
     (let (w oob_sh) (gt32 ext_s sh_len))
     (let (w bad_sh_f) (orb big_sid oob_sh))
     (if bad_sh_f
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (secure_zero c_priv) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (let (w chosen_cs) (tls_read_be16 (read sh_rec) cs_off))
     (let (w cs_kl) (tls13_key_len chosen_cs))
@@ -1674,7 +1674,7 @@
     (let (w bad_exte) (ne32 ext_e sh_len))
     (let (w bad_sh_tail) (orb bad_cs bad_exte))
     (if bad_sh_tail
-      (then (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
+      (then (dbuf_free sh_rec) (dbuf_free tr) (secure_zero c_priv) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrSyntax)))
       (else))
     (var has_v13 Bool false)
     (var has_ks Bool false)
@@ -1728,7 +1728,7 @@
     (let (w sh_valid) (andb shv1 has_ks))
     (let (w bad_sh_v) (notb sh_valid))
     (if bad_sh_v
-      (then (dbuf_free s_pub) (dbuf_free sh_rec) (dbuf_free tr) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrInvalid)))
+      (then (dbuf_free s_pub) (dbuf_free sh_rec) (dbuf_free tr) (secure_zero c_priv) (dbuf_free c_priv) (tcp_close sock) (return (Err ErrInvalid)))
       (else))
 
     (buf_push_buf (inout tr) (read sh_rec))
@@ -1736,14 +1736,14 @@
     (let (1 shared) (dbuf_new U8 32))
     (let (w rsh) (x25519 (read c_priv) (read s_pub) (inout shared)))
     (dbuf_free s_pub)
-    (dbuf_free c_priv)
+    (secure_zero c_priv) (dbuf_free c_priv)
     (let (w zshared) (x25519_is_zero (read shared)))
     (let (w rsh_ok) (res_unit_is_ok rsh))
     (let (w nz_sh) (notb zshared))
     (let (w xok) (andb rsh_ok nz_sh))
     (let (w xbad) (notb xok))
     (if xbad
-      (then (dbuf_free shared) (dbuf_free tr) (tcp_close sock) (return (Err ErrInvalid)))
+      (then (secure_zero shared) (dbuf_free shared) (dbuf_free tr) (tcp_close sock) (return (Err ErrInvalid)))
       (else))
 
     (let (1 h_sh) (dbuf_new U8 32))
@@ -1755,7 +1755,7 @@
     (let (1 hs) (dbuf_new U8 32))
     (let (w rhs) (tls13_handshake_secret (read early) (read shared) (inout hs)))
     (dbuf_free early)
-    (dbuf_free shared)
+    (secure_zero shared) (dbuf_free shared)
     (let (1 c_hs_ts) (dbuf_new U8 32))
     (let (1 s_hs_ts) (dbuf_new U8 32))
     (let (w rct) (tls13_derive_secret (read hs) "c hs traffic" (read h_sh) (inout c_hs_ts)))
@@ -1776,8 +1776,8 @@
     (let (w bad_kd) (notb kd_ok))
     (if bad_kd
       (then
-        (dbuf_free s_hs_iv) (dbuf_free s_hs_key) (dbuf_free c_hs_iv) (dbuf_free c_hs_key)
-        (dbuf_free s_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs) (dbuf_free tr)
+        (secure_zero s_hs_iv) (dbuf_free s_hs_iv) (secure_zero s_hs_key) (dbuf_free s_hs_key) (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key)
+        (secure_zero s_hs_ts) (dbuf_free s_hs_ts) (secure_zero c_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs) (dbuf_free tr)
         (tcp_close sock)
         (return (Err ErrInvalid)))
       (else))
@@ -1904,15 +1904,15 @@
     (dbuf_free msg)
     (dbuf_free hs_buf)
     (dbuf_free rseq)
-    (dbuf_free s_hs_iv)
-    (dbuf_free s_hs_key)
-    (dbuf_free s_hs_ts)
+    (secure_zero s_hs_iv) (dbuf_free s_hs_iv)
+    (secure_zero s_hs_key) (dbuf_free s_hs_key)
+    (secure_zero s_hs_ts) (dbuf_free s_hs_ts)
     (dbuf_free tr)
 
     (let (w hs_bad) (notb step_ok))
     (if hs_bad
       (then
-        (dbuf_free h_sf) (dbuf_free c_hs_iv) (dbuf_free c_hs_key) (dbuf_free c_hs_ts) (dbuf_free hs)
+        (dbuf_free h_sf) (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key) (secure_zero c_hs_ts) (dbuf_free c_hs_ts) (dbuf_free hs)
         (tcp_close sock)
         (return (Err ErrInvalid)))
       (else))
@@ -1920,7 +1920,7 @@
     ; Send Client Finished
     (let (1 c_fin_vd) (dbuf_new U8 32))
     (let (w r_cfv) (tls13_finished_verify_data (read c_hs_ts) (read h_sf) (inout c_fin_vd)))
-    (dbuf_free c_hs_ts)
+    (secure_zero c_hs_ts) (dbuf_free c_hs_ts)
     (let (1 cfin_msg) (dbuf_new U8 36))
     (tls13_wrap_hs_msg 20 (read c_fin_vd) (inout cfin_msg))
     (dbuf_free c_fin_vd)
@@ -1929,8 +1929,8 @@
     (let (w r_cf) (tls13_send_enc_record (inout sock) chosen_cs (read c_hs_key) (read c_hs_iv) (inout cseq) 22 (read cfin_msg)))
     (dbuf_free cseq)
     (dbuf_free cfin_msg)
-    (dbuf_free c_hs_iv)
-    (dbuf_free c_hs_key)
+    (secure_zero c_hs_iv) (dbuf_free c_hs_iv)
+    (secure_zero c_hs_key) (dbuf_free c_hs_key)
 
     (let (1 ms) (dbuf_new U8 32))
     (let (w r_ms) (tls13_master_secret (read hs) (inout ms)))
@@ -1947,8 +1947,8 @@
     (let (1 s_ap_iv) (dbuf_new U8 12))
     (let (w r_cak) (tls13_derive_traffic_keys (read c_ap_ts) chosen_cs (inout c_ap_key) (inout c_ap_iv)))
     (let (w r_sak) (tls13_derive_traffic_keys (read s_ap_ts) chosen_cs (inout s_ap_key) (inout s_ap_iv)))
-    (dbuf_free s_ap_ts)
-    (dbuf_free c_ap_ts)
+    (secure_zero s_ap_ts) (dbuf_free s_ap_ts)
+    (secure_zero c_ap_ts) (dbuf_free c_ap_ts)
 
     (let (w o1) (res_unit_is_ok r_cfv)) (let (w o2) (res_unit_is_ok r_cf))
     (let (w o3) (res_unit_is_ok r_ms)) (let (w o4) (res_unit_is_ok r_cat))
@@ -1959,8 +1959,8 @@
     (let (w fin_bad) (notb fin_ok))
     (if fin_bad
       (then
-        (dbuf_free s_ap_iv) (dbuf_free s_ap_key)
-        (dbuf_free c_ap_iv) (dbuf_free c_ap_key)
+        (secure_zero s_ap_iv) (dbuf_free s_ap_iv) (secure_zero s_ap_key) (dbuf_free s_ap_key)
+        (secure_zero c_ap_iv) (dbuf_free c_ap_iv) (secure_zero c_ap_key) (dbuf_free c_ap_key)
         (tcp_close sock)
         (return (Err ErrIo)))
       (else
@@ -2005,8 +2005,8 @@
     (let (w rm) (tls13_next_hs_msg (inout sock) cs (read c_hs_key) (read c_hs_iv) (inout rseq) (inout hs_buf) (inout msg)))
     (dbuf_free hs_buf)
     (dbuf_free rseq)
-    (dbuf_free c_hs_iv)
-    (dbuf_free c_hs_key)
+    (secure_zero c_hs_iv) (dbuf_free c_hs_iv)
+    (secure_zero c_hs_key) (dbuf_free c_hs_key)
     (var ok Bool false)
     (let (w rm_ok) (res_unit_is_ok rm))
     (if rm_ok
@@ -2033,12 +2033,12 @@
       (else))
     (dbuf_free msg)
     (dbuf_free h_sf)
-    (dbuf_free c_hs_ts)
+    (secure_zero c_hs_ts) (dbuf_free c_hs_ts)
     (let (w bad) (notb ok))
     (if bad
       (then
-        (dbuf_free s_ap_iv) (dbuf_free s_ap_key)
-        (dbuf_free c_ap_iv) (dbuf_free c_ap_key)
+        (secure_zero s_ap_iv) (dbuf_free s_ap_iv) (secure_zero s_ap_key) (dbuf_free s_ap_key)
+        (secure_zero c_ap_iv) (dbuf_free c_ap_iv) (secure_zero c_ap_key) (dbuf_free c_ap_key)
         (tcp_close sock)
         (return (Err ErrInvalid)))
       (else
