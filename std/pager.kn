@@ -6,12 +6,29 @@
 (import "str.kn")
 (import "map.kn")
 
+(const PAGER_PAGE_SIZE U32 4096)
+(const PAGER_FREE_PAGE_MAGIC U32 1263420994)
+(const PAGER_EXT_FREE_MAGIC U32 1179796805)
+
 (fn pager_page_size (params) (ret U32)
-  (body (return 4096)))
+  (body (return PAGER_PAGE_SIZE)))
 
 (enum PagerSync
   (SyncFull)
   (SyncNormal))
+
+(struct PagerStats
+  (page_count U32)
+  (free_pages U32)
+  (wal_frames U32)
+  (checkpoint_seq U32)
+  (cache_entries U32)
+  (cache_hits U64)
+  (cache_misses U64)
+  (pages_alloc U64)
+  (pages_freed U64)
+  (pages_reused U64)
+  (wal_commits U64))
 
 ; ---- Little-Endian 32-bit Helpers & IEEE 802.3 CRC32 ----------------------
 
@@ -119,6 +136,26 @@
     (pager_push_le32 (inout out) hcrc)
     (buf_push_repeat (inout out) (u32_to_u8 0) 4056)))
 
+(fn pager_build_page0_ext_tbl (params (read tbl (DynBuf U32)) (w page_count U32) (w m0 U32) (w m1 U32) (w m2 U32) (w cseq U32) (w free_head U32) (w free_count U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (buf_push_str (inout out) "KERNDB01")
+    (pager_push_le32 (inout out) 1)
+    (pager_push_le32 (inout out) 4096)
+    (pager_push_le32 (inout out) page_count)
+    (pager_push_le32 (inout out) m0)
+    (pager_push_le32 (inout out) m1)
+    (pager_push_le32 (inout out) m2)
+    (pager_push_le32 (inout out) cseq)
+    (let (w hcrc) (crc32_buf_range_tbl (read tbl) (read out) 0 36))
+    (pager_push_le32 (inout out) hcrc)
+    (pager_push_le32 (inout out) free_head)
+    (pager_push_le32 (inout out) free_count)
+    (pager_push_le32 (inout out) PAGER_EXT_FREE_MAGIC)
+    (let (w ecrc) (crc32_buf_range_tbl (read tbl) (read out) 40 12))
+    (pager_push_le32 (inout out) ecrc)
+    (buf_push_repeat (inout out) (u32_to_u8 0) 4040)))
+
 (fn pager_validate_page0 (params (read p0 (DynBuf U8))) (ret Bool)
   (body
     (if (lt32 (dbuf_len p0) 40) (then (return false)))
@@ -128,7 +165,28 @@
     (let (w pc) (pager_read_le32 (read p0) 16))
     (let (w hdr_crc) (pager_read_le32 (read p0) 36))
     (let (w calc_crc) (crc32_buf_range (read p0) 0 36))
-    (return (andb (andb (eq32 ver 1) (eq32 ps 4096)) (andb (ge32 pc 1) (eq32 hdr_crc calc_crc))))))
+    (if (notb (andb (andb (eq32 ver 1) (eq32 ps 4096)) (andb (ge32 pc 1) (eq32 hdr_crc calc_crc))))
+      (then (return false)))
+    (if (ge32 (dbuf_len p0) 56)
+      (then
+        (if (eq32 (pager_read_le32 (read p0) 48) PAGER_EXT_FREE_MAGIC)
+          (then
+            (let (w ecrc) (pager_read_le32 (read p0) 52))
+            (let (w calc_ecrc) (crc32_buf_range (read p0) 40 12))
+            (if (ne32 ecrc calc_ecrc) (then (return false)))))))
+    (return true)))
+
+(fn pager_page0_free_head (params (read p0 (DynBuf U8))) (ret U32)
+  (body
+    (if (andb (ge32 (dbuf_len p0) 56) (eq32 (pager_read_le32 (read p0) 48) PAGER_EXT_FREE_MAGIC))
+      (then (return (pager_read_le32 (read p0) 40))))
+    (return 0)))
+
+(fn pager_page0_free_count (params (read p0 (DynBuf U8))) (ret U32)
+  (body
+    (if (andb (ge32 (dbuf_len p0) 56) (eq32 (pager_read_le32 (read p0) 48) PAGER_EXT_FREE_MAGIC))
+      (then (return (pager_read_le32 (read p0) 44))))
+    (return 0)))
 
 (fn pager_build_wal_header (params (w chk_seq U32) (w salt U32) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -210,7 +268,18 @@
   (cache_max U32)
   (cache_next U32)
   (wal_scratch (DynBuf U8))
-  (p0_scratch (DynBuf U8)))
+  (p0_scratch (DynBuf U8))
+  (free_head U32)
+  (free_count U32)
+  (tx_free_head U32)
+  (tx_free_count U32)
+  (tx_compacted Bool)
+  (stat_cache_hits U64)
+  (stat_cache_misses U64)
+  (stat_pages_alloc U64)
+  (stat_pages_freed U64)
+  (stat_pages_reused U64)
+  (stat_wal_commits U64))
 
 (fn res_pager_free (params (1 r (Res Pager))) (ret Unit)
   (body
@@ -220,7 +289,7 @@
 
 (fn pager_close (params (1 p Pager)) (ret Unit)
   (body
-    (unpack p (df wf dbp walp _ _ _ _ _ _ _ wfc wi _ _ _ _ _ dids ddata sm _ ctbl cmap cpids cdata _ _ wscr p0scr))
+    (unpack p (df wf dbp walp _ _ _ _ _ _ _ wfc wi _ _ _ _ _ dids ddata sm _ ctbl cmap cpids cdata _ _ wscr p0scr _ _ _ _ _ _ _ _ _ _ _))
     (match sm
       (SyncNormal
         (if (gt32 wfc 0)
@@ -291,6 +360,8 @@
     (var m1 U32 0)
     (var m2 U32 0)
     (var cseq U32 0)
+    (var fhead U32 0)
+    (var fcnt U32 0)
     (var chk_seq U32 1)
     (var salt U32 1)
     (var frame_cnt U32 0)
@@ -332,6 +403,8 @@
             (assign m1 (pager_read_le32 (read p0) 24))
             (assign m2 (pager_read_le32 (read p0) 28))
             (assign cseq (pager_read_le32 (read p0) 32))
+            (assign fhead (pager_page0_free_head (read p0)))
+            (assign fcnt (pager_page0_free_count (read p0)))
             (dbuf_free p0))
           (else
             (dbuf_free p0)
@@ -425,7 +498,9 @@
                     (assign m0 (pager_read_le32 (read wp0) 20))
                     (assign m1 (pager_read_le32 (read wp0) 24))
                     (assign m2 (pager_read_le32 (read wp0) 28))
-                    (assign cseq (pager_read_le32 (read wp0) 32))))
+                    (assign cseq (pager_read_le32 (read wp0) 32))
+                    (assign fhead (pager_page0_free_head (read wp0)))
+                    (assign fcnt (pager_page0_free_count (read wp0)))))
                 (dbuf_free wp0)))))))
 
     (let (1 db_path) (buf_clone (read path)))
@@ -444,7 +519,9 @@
         dids ddata
         SyncFull 256 ctbl
         cmap cpids cdata 512 0
-        wscr p0scr))
+        wscr p0scr
+        fhead fcnt fhead fcnt false
+        0 0 0 0 0 0))
     (return (Ok p))))
 
 (fn pager_open_str (params (w path Str)) (ret (Res Pager))
@@ -485,6 +562,27 @@
 
 (fn pager_checkpoint_seq (params (read p Pager)) (ret U32)
   (body (return (get p checkpoint_seq))))
+
+(fn pager_free_count (params (read p Pager)) (ret U32)
+  (body
+    (if (get p in_tx)
+      (then (return (get p tx_free_count)))
+      (else (return (get p free_count))))))
+
+(fn pager_stats (params (read p Pager)) (ret PagerStats)
+  (body
+    (return (PagerStats
+        :page_count (pager_page_count (read p))
+        :free_pages (pager_free_count (read p))
+        :wal_frames (get p wal_frame_count)
+        :checkpoint_seq (get p checkpoint_seq)
+        :cache_entries (intmap_len (read (field p cache_map)))
+        :cache_hits (get p stat_cache_hits)
+        :cache_misses (get p stat_cache_misses)
+        :pages_alloc (get p stat_pages_alloc)
+        :pages_freed (get p stat_pages_freed)
+        :pages_reused (get p stat_pages_reused)
+        :wal_commits (get p stat_wal_commits)))))
 
 (fn pager_wal_frames (params (read p Pager)) (ret U32)
   (body (return (get p wal_frame_count))))
@@ -559,9 +657,26 @@
     (set! p tx_meta0 (get p meta0))
     (set! p tx_meta1 (get p meta1))
     (set! p tx_meta2 (get p meta2))
+    (set! p tx_free_head (get p free_head))
+    (set! p tx_free_count (get p free_count))
+    (set! p tx_compacted false)
     (dbuf_clear (field p dirty_ids))
     (dbuf_clear (field p dirty_data))
     (set! p in_tx true)
+    (return OkUnit)))
+
+; Resets transactional page allocation to page 1 (empty freelist) for an
+; atomic WAL-logged compaction. Requires an active tx and clean WAL (0 frames).
+(fn pager_reset_for_compact (params (inout p Pager)) (ret ResUnit)
+  (body
+    (if (notb (get p in_tx)) (then (return (ErrUnit ErrInvalid))))
+    (if (ne32 (get p wal_frame_count) 0) (then (return (ErrUnit ErrInvalid))))
+    (set! p tx_page_count 1)
+    (set! p tx_free_head 0)
+    (set! p tx_free_count 0)
+    (set! p tx_compacted true)
+    (dbuf_clear (field p dirty_ids))
+    (dbuf_clear (field p dirty_data))
     (return OkUnit)))
 
 (fn pager_set_meta (params (inout p Pager) (w m0 U32) (w m1 U32) (w m2 U32)) (ret ResUnit)
@@ -584,12 +699,52 @@
 (fn pager_alloc_page (params (inout p Pager)) (ret (Res U32))
   (body
     (if (notb (get p in_tx)) (then (return (Err ErrInvalid))))
+    (let (w fh) (get p tx_free_head))
+    (if (ne32 fh 0)
+      (then
+        (if (ge32 fh (get p tx_page_count)) (then (return (Err ErrSyntax))))
+        (let (1 fpg) (dbuf_new U8 4096))
+        (defer (dbuf_free fpg))
+        (let (w rr) (pager_read_page (inout p) fh (inout fpg)))
+        (if (notb (res_unit_is_ok rr)) (then (return (Err (res_unit_err rr)))))
+        (if (ne32 (pager_read_le32 (read fpg) 0) PAGER_FREE_PAGE_MAGIC)
+          (then (return (Err ErrSyntax))))
+        (let (w nxt) (pager_read_le32 (read fpg) 4))
+        (dbuf_clear fpg)
+        (buf_push_repeat (inout fpg) (u32_to_u8 0) 4096)
+        (let (w wr) (pager_write_page (inout p) fh (read fpg)))
+        (if (notb (res_unit_is_ok wr)) (then (return (Err (res_unit_err wr)))))
+        (set! p tx_free_head nxt)
+        (let (w fc) (get p tx_free_count))
+        (if (gt32 fc 0) (then (set! p tx_free_count (sub32 fc 1))))
+        (set! p stat_pages_reused (add64 (get p stat_pages_reused) 1))
+        (return (Ok fh))))
     (let (w pid) (get p tx_page_count))
     (if (ge32 pid 1048575) (then (return (Err ErrOverflow))))
     (set! p tx_page_count (add32 pid 1))
     (dbuf_push (field p dirty_ids) pid)
     (buf_push_repeat (inout (field p dirty_data)) (u32_to_u8 0) 4096)
+    (set! p stat_pages_alloc (add64 (get p stat_pages_alloc) 1))
     (return (Ok pid))))
+
+; Returns page_id (1 <= page_id < page_count) to the persistent freelist.
+; Transactional: takes effect on commit and rolls back automatically on abort.
+(fn pager_free_page (params (inout p Pager) (w page_id U32)) (ret ResUnit)
+  (body
+    (if (notb (get p in_tx)) (then (return (ErrUnit ErrInvalid))))
+    (if (orb (eq32 page_id 0) (ge32 page_id (get p tx_page_count)))
+      (then (return (ErrUnit ErrOutOfBounds))))
+    (let (1 fpg) (dbuf_new U8 4096))
+    (defer (dbuf_free fpg))
+    (pager_push_le32 (inout fpg) PAGER_FREE_PAGE_MAGIC)
+    (pager_push_le32 (inout fpg) (get p tx_free_head))
+    (buf_push_repeat (inout fpg) (u32_to_u8 0) 4088)
+    (let (w wr) (pager_write_page (inout p) page_id (read fpg)))
+    (if (notb (res_unit_is_ok wr)) (then (return wr)))
+    (set! p tx_free_head page_id)
+    (set! p tx_free_count (add32 (get p tx_free_count) 1))
+    (set! p stat_pages_freed (add64 (get p stat_pages_freed) 1))
+    (return OkUnit)))
 
 ; Ensure page_id is loaded in p.cache_data and return its byte offset, or 4294967295
 ; if the page is currently dirty in an active transaction (caller should use pager_read_page).
@@ -602,9 +757,12 @@
           (None)
           ((Some _) (return (Ok 4294967295))))))
     (match (intmap_get (read (field p cache_map)) page_id)
-      ((Some slot) (return (Ok (mul32 slot 4096))))
+      ((Some slot)
+        (set! p stat_cache_hits (add64 (get p stat_cache_hits) 1))
+        (return (Ok (mul32 slot 4096))))
       (None))
     (if (eq32 (get p cache_max) 0) (then (return (Ok 4294967295))))
+    (set! p stat_cache_misses (add64 (get p stat_cache_misses) 1))
     (dbuf_clear (field p p0_scratch))
     (var in_wal Bool false)
     (var w_fidx U32 0)
@@ -640,9 +798,11 @@
             (return OkUnit)))))
     (match (intmap_get (read (field p cache_map)) page_id)
       ((Some slot)
+        (set! p stat_cache_hits (add64 (get p stat_cache_hits) 1))
         (buf_push_span (inout out) (read (field p cache_data)) (StrSpan (mul32 slot 4096) 4096))
         (return OkUnit))
       (None))
+    (set! p stat_cache_misses (add64 (get p stat_cache_misses) 1))
     (var in_wal Bool false)
     (var w_fidx U32 0)
     (match (intmap_get (read (field p wal_index)) page_id)
@@ -682,6 +842,9 @@
 (fn pager_rollback_tx (params (inout p Pager)) (ret ResUnit)
   (body
     (if (notb (get p in_tx)) (then (return (ErrUnit ErrInvalid))))
+    (set! p tx_free_head (get p free_head))
+    (set! p tx_free_count (get p free_count))
+    (set! p tx_compacted false)
     (dbuf_clear (field p dirty_ids))
     (dbuf_clear (field p dirty_data))
     (set! p in_tx false)
@@ -699,10 +862,14 @@
     (let (w om0) (get p meta0))
     (let (w om1) (get p meta1))
     (let (w om2) (get p meta2))
-    (let (w any_chg)
-      (orb
-        (orb (orb (ne32 tpc opc) (ne32 tm0 om0)) (orb (ne32 tm1 om1) (ne32 tm2 om2)))
-        (gt32 nd 0)))
+    (let (w tfh) (get p tx_free_head))
+    (let (w tfc) (get p tx_free_count))
+    (let (w ofh) (get p free_head))
+    (let (w ofc) (get p free_count))
+    (let (w was_compacted) (get p tx_compacted))
+    (let (w meta_chg) (orb (orb (ne32 tpc opc) (ne32 tm0 om0)) (orb (ne32 tm1 om1) (ne32 tm2 om2))))
+    (let (w free_chg) (orb (ne32 tfh ofh) (ne32 tfc ofc)))
+    (let (w any_chg) (orb (orb meta_chg free_chg) (orb was_compacted (gt32 nd 0))))
     (if (notb any_chg)
       (then
         (dbuf_clear (field p dirty_ids))
@@ -723,7 +890,7 @@
       (let (w pid) (dbuf_get (field p dirty_ids) i))
       (pager_append_wal_frame_tbl (read (field p crc_table)) pid 0 new_cseq salt (read (field p dirty_data)) (mul32 i 4096) (inout (field p wal_scratch)))
       (assign i (add32 i 1)))
-    (pager_build_page0_tbl (read (field p crc_table)) tpc tm0 tm1 tm2 new_cseq (inout (field p p0_scratch)))
+    (pager_build_page0_ext_tbl (read (field p crc_table)) tpc tm0 tm1 tm2 new_cseq tfh tfc (inout (field p p0_scratch)))
     (pager_append_wal_frame_tbl (read (field p crc_table)) 0 tpc new_cseq salt (read (field p p0_scratch)) 0 (inout (field p wal_scratch)))
 
     (if (notb (io_write_buf (field p wal_file) (field p wal_scratch)))
@@ -738,6 +905,14 @@
         (if (notb (io_fsync (field p wal_file))) (then (return (ErrUnit ErrIo)))))
       (else
         (if (notb (io_flush (field p wal_file))) (then (return (ErrUnit ErrIo))))))
+
+    ; On compaction, clear stale page cache entries before loading compacted pages
+    (if (orb was_compacted (lt32 tpc opc))
+      (then
+        (intmap_clear (inout (field p cache_map)))
+        (dbuf_clear (field p cache_pids))
+        (dbuf_clear (field p cache_data))
+        (set! p cache_next 0)))
 
     ; Update WAL index and page cache for committed dirty pages
     (var fidx U32 fc0)
@@ -759,7 +934,11 @@
     (set! p meta0 tm0)
     (set! p meta1 tm1)
     (set! p meta2 tm2)
+    (set! p free_head tfh)
+    (set! p free_count tfc)
+    (set! p tx_compacted false)
     (set! p commit_seq new_cseq)
+    (set! p stat_wal_commits (add64 (get p stat_wal_commits) 1))
     (dbuf_clear (field p dirty_ids))
     (dbuf_clear (field p dirty_data))
     (set! p in_tx false)
@@ -774,32 +953,43 @@
   (body
     (if (get p in_tx) (then (return (ErrUnit ErrInvalid))))
     (if (eq32 (get p wal_frame_count) 0) (then (return OkUnit)))
+    (match (get p sync_mode)
+      (SyncNormal
+        (if (notb (io_fsync (field p wal_file))) (then (return (ErrUnit ErrIo)))))
+      (SyncFull))
+    (let (w pc) (get p page_count))
     (let (w nslots) (intmap_slot_count (read (field p wal_index))))
     (let (1 pbuf) (dbuf_new U8 4096))
     (var io_err Bool false)
-    (var i U32 0)
-    (while (lt32 i nslots)
+    (for (i 0..nslots)
       (if (intmap_slot_occupied (read (field p wal_index)) i)
         (then
           (let (w pid) (intmap_slot_key (read (field p wal_index)) i))
-          (let (w fidx) (intmap_slot_val (read (field p wal_index)) i))
-          (dbuf_clear pbuf)
-          (var got_ok Bool false)
-          (match (intmap_get (read (field p cache_map)) pid)
-            ((Some slot)
-              (buf_push_span (inout pbuf) (read (field p cache_data)) (StrSpan (mul32 slot 4096) 4096))
-              (assign got_ok true))
-            (None
-              (let (w woff) (add32 (add32 32 (mul32 fidx 4120)) 24))
-              (let (w sw) (io_seek (field p wal_file) woff))
-              (let (w rg) (io_read_buf (field p wal_file) pbuf 4096))
-              (assign got_ok (andb sw (eq32 rg 4096)))))
-          (let (w sd) (io_seek (field p db_file) (mul32 pid 4096)))
-          (let (w wd) (io_write_buf (field p db_file) pbuf))
-          (if (notb (andb got_ok (andb sd wd))) (then (assign io_err true) (break)))))
-      (assign i (add32 i 1)))
+          (if (lt32 pid pc)
+            (then
+              (let (w fidx) (intmap_slot_val (read (field p wal_index)) i))
+              (dbuf_clear pbuf)
+              (var got_ok Bool false)
+              (match (intmap_get (read (field p cache_map)) pid)
+                ((Some slot)
+                  (buf_push_span (inout pbuf) (read (field p cache_data)) (StrSpan (mul32 slot 4096) 4096))
+                  (assign got_ok true))
+                (None
+                  (let (w woff) (add32 (add32 32 (mul32 fidx 4120)) 24))
+                  (let (w sw) (io_seek (field p wal_file) woff))
+                  (let (w rg) (io_read_buf (field p wal_file) pbuf 4096))
+                  (assign got_ok (andb sw (eq32 rg 4096)))))
+              (let (w sd) (io_seek (field p db_file) (mul32 pid 4096)))
+              (let (w wd) (io_write_buf (field p db_file) pbuf))
+              (if (notb (andb got_ok (andb sd wd))) (then (assign io_err true) (break))))))))
     (dbuf_free pbuf)
     (if io_err (then (return (ErrUnit ErrIo))))
+    (let (w cur_sz) (io_file_size (field p db_file)))
+    (let (w target_sz) (mul32 pc 4096))
+    (if (andb (ne32 cur_sz 4294967295) (gt32 cur_sz target_sz))
+      (then
+        (if (notb (io_truncate (field p db_file) target_sz))
+          (then (return (ErrUnit ErrIo))))))
     (if (notb (io_fsync (field p db_file))) (then (return (ErrUnit ErrIo))))
     (let (w ncseq) (add32 (get p checkpoint_seq) 1))
     (var nsalt U32 1)
