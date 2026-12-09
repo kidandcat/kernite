@@ -1,0 +1,1429 @@
+; Native compression library for Kernite (zero-stdio, zero-POSIX, zero extern):
+; - Unified facade over DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952),
+;   and Zstandard (RFC 8878).
+; - XXH64 (64-bit xxHash) for RFC 8878 content checksums and general hashing.
+; - Full pure-Kernite RFC 8878 Zstandard decoder (multi-frame, skippable frames,
+;   Raw/RLE/Compressed blocks, Raw/RLE/Huffman 1- & 4-stream literals with FSE
+;   or direct 4-bit weights, Predefined/RLE/FSE/Repeat sequence tables, repeat
+;   offsets, XXH64 verification, max_out bomb guard) and encoder (RLE, LZ77 +
+;   predefined FSE compressed blocks, Raw fallback, XXH64 checksum).
+(import "result.kn")
+(import "str.kn")
+(import "deflate.kn")
+
+; ---- Unified compression format --------------------------------------------
+
+(enum CompressFormat
+  (CompressGzip)
+  (CompressZlib)
+  (CompressDeflate)
+  (CompressZstd))
+
+; ---- XXH64 (xxHash64) ------------------------------------------------------
+
+(const XXH64_P1 U64 11400714785074694791)
+(const XXH64_P2 U64 14029467366897019727)
+(const XXH64_P3 U64 1609587929392839161)
+(const XXH64_P4 U64 9650029242287828579)
+(const XXH64_P5 U64 2870177450012600261)
+
+(fn xxh64_rotl (params (w x U64) (w r U64)) (ret U64)
+  (body (return (or64 (shl64 x r) (shr64 x (sub64 64 r))))))
+
+(fn xxh64_read_le32 (params (read b (DynBuf U8)) (w off U32)) (ret U64)
+  (body
+    (let (w b0) (cast U64 (dbuf_get b off)))
+    (let (w b1) (shl64 (cast U64 (dbuf_get b (add32 off 1))) 8))
+    (let (w b2) (shl64 (cast U64 (dbuf_get b (add32 off 2))) 16))
+    (let (w b3) (shl64 (cast U64 (dbuf_get b (add32 off 3))) 24))
+    (return (or64 (or64 b0 b1) (or64 b2 b3)))))
+
+(fn xxh64_read_le64 (params (read b (DynBuf U8)) (w off U32)) (ret U64)
+  (body
+    (let (w lo) (xxh64_read_le32 (read b) off))
+    (let (w hi) (xxh64_read_le32 (read b) (add32 off 4)))
+    (return (or64 lo (shl64 hi 32)))))
+
+(fn xxh64_round (params (w acc U64) (w inp U64)) (ret U64)
+  (body
+    (var a U64 (add64 acc (mul64 inp XXH64_P2)))
+    (assign a (xxh64_rotl a 31))
+    (return (mul64 a XXH64_P1))))
+
+(fn xxh64_merge_round (params (w acc U64) (w val U64)) (ret U64)
+  (body
+    (let (w v) (xxh64_round 0 val))
+    (var a U64 (xor64 acc v))
+    (return (add64 (mul64 a XXH64_P1) XXH64_P4))))
+
+(fn xxh64_buf_seed (params (read src (DynBuf U8)) (w seed U64)) (ret U64)
+  (body
+    (let (w n) (dbuf_len src))
+    (var p U32 0)
+    (var h64 U64 0)
+    (if (ge32 n 32)
+      (then
+        (var v1 U64 (add64 (add64 seed XXH64_P1) XXH64_P2))
+        (var v2 U64 (add64 seed XXH64_P2))
+        (var v3 U64 seed)
+        (var v4 U64 (sub64 seed XXH64_P1))
+        (let (w lim) (sub32 n 32))
+        (while (le32 p lim)
+          (assign v1 (xxh64_round v1 (xxh64_read_le64 (read src) p)))
+          (assign v2 (xxh64_round v2 (xxh64_read_le64 (read src) (add32 p 8))))
+          (assign v3 (xxh64_round v3 (xxh64_read_le64 (read src) (add32 p 16))))
+          (assign v4 (xxh64_round v4 (xxh64_read_le64 (read src) (add32 p 24))))
+          (assign p (add32 p 32)))
+        (assign h64 (add64 (add64 (xxh64_rotl v1 1) (xxh64_rotl v2 7)) (add64 (xxh64_rotl v3 12) (xxh64_rotl v4 18))))
+        (assign h64 (xxh64_merge_round h64 v1))
+        (assign h64 (xxh64_merge_round h64 v2))
+        (assign h64 (xxh64_merge_round h64 v3))
+        (assign h64 (xxh64_merge_round h64 v4)))
+      (else
+        (assign h64 (add64 seed XXH64_P5))))
+    (assign h64 (add64 h64 (cast U64 n)))
+    (while (le32 (add32 p 8) n)
+      (let (w k1) (xxh64_round 0 (xxh64_read_le64 (read src) p)))
+      (assign h64 (xor64 h64 k1))
+      (assign h64 (add64 (mul64 (xxh64_rotl h64 27) XXH64_P1) XXH64_P4))
+      (assign p (add32 p 8)))
+    (if (le32 (add32 p 4) n)
+      (then
+        (assign h64 (xor64 h64 (mul64 (xxh64_read_le32 (read src) p) XXH64_P1)))
+        (assign h64 (add64 (mul64 (xxh64_rotl h64 23) XXH64_P2) XXH64_P3))
+        (assign p (add32 p 4))))
+    (while (lt32 p n)
+      (assign h64 (xor64 h64 (mul64 (cast U64 (dbuf_get src p)) XXH64_P5)))
+      (assign h64 (mul64 (xxh64_rotl h64 11) XXH64_P1))
+      (assign p (add32 p 1)))
+    (assign h64 (xor64 h64 (shr64 h64 33)))
+    (assign h64 (mul64 h64 XXH64_P2))
+    (assign h64 (xor64 h64 (shr64 h64 29)))
+    (assign h64 (mul64 h64 XXH64_P3))
+    (assign h64 (xor64 h64 (shr64 h64 32)))
+    (return h64)))
+
+(fn xxh64_buf (params (read src (DynBuf U8))) (ret U64)
+  (body (return (xxh64_buf_seed (read src) 0))))
+
+; ---- RFC 8878 Zstandard tables & bitstreams --------------------------------
+
+(fn zstd_high_bit32 (params (w v U32)) (ret U32)
+  (body
+    (var x U32 v)
+    (var b U32 0)
+    (while (gt32 x 1)
+      (assign x (shr32 x 1))
+      (assign b (add32 b 1)))
+    (return b)))
+
+(fn zstd_read_le16 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (return (or32 (cast U32 (dbuf_get b off)) (shl32 (cast U32 (dbuf_get b (add32 off 1))) 8)))))
+
+(fn zstd_read_le24 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (let (w b0) (cast U32 (dbuf_get b off)))
+    (let (w b1) (shl32 (cast U32 (dbuf_get b (add32 off 1))) 8))
+    (let (w b2) (shl32 (cast U32 (dbuf_get b (add32 off 2))) 16))
+    (return (or32 (or32 b0 b1) b2))))
+
+(fn zstd_read_le32 (params (read b (DynBuf U8)) (w off U32)) (ret U32)
+  (body (return (deflate_read_le32 (read b) off))))
+
+(fn zstd_ll_base (params (w code U32)) (ret U32)
+  (body
+    (if (lt32 code 16) (then (return code)))
+    (if (eq32 code 16) (then (return 16)))
+    (if (eq32 code 17) (then (return 18)))
+    (if (eq32 code 18) (then (return 20)))
+    (if (eq32 code 19) (then (return 22)))
+    (if (eq32 code 20) (then (return 24)))
+    (if (eq32 code 21) (then (return 28)))
+    (if (eq32 code 22) (then (return 32)))
+    (if (eq32 code 23) (then (return 40)))
+    (if (eq32 code 24) (then (return 48)))
+    (if (eq32 code 25) (then (return 64)))
+    (if (eq32 code 26) (then (return 128)))
+    (if (eq32 code 27) (then (return 256)))
+    (if (eq32 code 28) (then (return 512)))
+    (if (eq32 code 29) (then (return 1024)))
+    (if (eq32 code 30) (then (return 2048)))
+    (if (eq32 code 31) (then (return 4096)))
+    (if (eq32 code 32) (then (return 8192)))
+    (if (eq32 code 33) (then (return 16384)))
+    (if (eq32 code 34) (then (return 32768)))
+    (return 65536)))
+
+(fn zstd_ll_bits (params (w code U32)) (ret U32)
+  (body
+    (if (lt32 code 16) (then (return 0)))
+    (if (le32 code 19) (then (return 1)))
+    (if (le32 code 21) (then (return 2)))
+    (if (le32 code 23) (then (return 3)))
+    (if (eq32 code 24) (then (return 4)))
+    (return (sub32 code 19))))
+
+(fn zstd_ll_code (params (w ll U32)) (ret U32)
+  (body
+    (if (lt32 ll 16) (then (return ll)))
+    (var c U32 16)
+    (while (lt32 c 35)
+      (if (lt32 ll (zstd_ll_base (add32 c 1))) (then (return c)))
+      (assign c (add32 c 1)))
+    (return 35)))
+
+(fn zstd_ml_base (params (w code U32)) (ret U32)
+  (body
+    (if (lt32 code 32) (then (return (add32 code 3))))
+    (if (eq32 code 32) (then (return 35)))
+    (if (eq32 code 33) (then (return 37)))
+    (if (eq32 code 34) (then (return 39)))
+    (if (eq32 code 35) (then (return 41)))
+    (if (eq32 code 36) (then (return 43)))
+    (if (eq32 code 37) (then (return 47)))
+    (if (eq32 code 38) (then (return 51)))
+    (if (eq32 code 39) (then (return 59)))
+    (if (eq32 code 40) (then (return 67)))
+    (if (eq32 code 41) (then (return 83)))
+    (if (eq32 code 42) (then (return 99)))
+    (if (eq32 code 43) (then (return 131)))
+    (if (eq32 code 44) (then (return 259)))
+    (if (eq32 code 45) (then (return 515)))
+    (if (eq32 code 46) (then (return 1027)))
+    (if (eq32 code 47) (then (return 2051)))
+    (if (eq32 code 48) (then (return 4099)))
+    (if (eq32 code 49) (then (return 8195)))
+    (if (eq32 code 50) (then (return 16387)))
+    (if (eq32 code 51) (then (return 32771)))
+    (return 65539)))
+
+(fn zstd_ml_bits (params (w code U32)) (ret U32)
+  (body
+    (if (lt32 code 32) (then (return 0)))
+    (if (le32 code 35) (then (return 1)))
+    (if (le32 code 37) (then (return 2)))
+    (if (le32 code 39) (then (return 3)))
+    (if (le32 code 41) (then (return 4)))
+    (if (eq32 code 42) (then (return 5)))
+    (return (sub32 code 36))))
+
+(fn zstd_ml_code (params (w ml U32)) (ret U32)
+  (body
+    (if (le32 ml 34) (then (return (sub32 ml 3))))
+    (var c U32 32)
+    (while (lt32 c 52)
+      (if (lt32 ml (zstd_ml_base (add32 c 1))) (then (return c)))
+      (assign c (add32 c 1)))
+    (return 52)))
+
+; ---- FSE decoding table ----------------------------------------------------
+
+(struct ZstdFseTable linear
+  (acc_log U32)
+  (valid Bool)
+  (syms (DynBuf U8))
+  (nbits (DynBuf U8))
+  (base (DynBuf U32)))
+
+(fn zstd_fse_new (params) (ret ZstdFseTable)
+  (body
+    (let (1 s) (dbuf_new U8 0))
+    (let (1 nb) (dbuf_new U8 0))
+    (let (1 bs) (dbuf_new U32 0))
+    (return (ZstdFseTable 0 false s nb bs))))
+
+(fn zstd_fse_free (params (1 t ZstdFseTable)) (ret Unit)
+  (body
+    (unpack t (_ _ syms nbits base))
+    (dbuf_free syms)
+    (dbuf_free nbits)
+    (dbuf_free base)))
+
+(fn zstd_fse_build_rle (params (inout t ZstdFseTable) (w symbol U8)) (ret Unit)
+  (body
+    (set! t acc_log 0)
+    (set! t valid true)
+    (dbuf_clear (field t syms))
+    (dbuf_clear (field t nbits))
+    (dbuf_clear (field t base))
+    (dbuf_push (field t syms) symbol)
+    (dbuf_push (field t nbits) 0)
+    (dbuf_push (field t base) 0)))
+
+; Builds an FSE decoding table from normalized counts (I32: -1 means "less than 1").
+(fn zstd_fse_build (params (inout t ZstdFseTable) (read norm (DynBuf I32)) (w acc_log U32)) (ret ResUnit)
+  (body
+    (if (gt32 acc_log 12) (then (return (ErrUnit ErrInvalid))))
+    (let (w tsz) (shl32 1 acc_log))
+    (let (w nsym) (dbuf_len norm))
+    (var sum U32 0)
+    (var high U32 tsz)
+    (dbuf_clear (field t syms))
+    (dbuf_clear (field t nbits))
+    (dbuf_clear (field t base))
+    (for (_i 0..tsz)
+      (dbuf_push (field t syms) 0)
+      (dbuf_push (field t nbits) 0)
+      (dbuf_push (field t base) 0))
+    (let (1 next_st) (dbuf_new U32 nsym))
+    (defer (dbuf_free next_st))
+    (var ok Bool true)
+    (for (s 0..nsym)
+      (let (w c) (dbuf_get norm s))
+      (if (lti32 c (cast I32 0))
+        (then
+          (if (orb (ne32 (cast U32 (subi32 0 c)) 1) (eq32 high 0))
+            (then (assign ok false) (break)))
+          (assign high (sub32 high 1))
+          (dbuf_set (field t syms) high (cast U8 s))
+          (dbuf_push next_st 1)
+          (assign sum (add32 sum 1)))
+        (else
+          (let (w cu) (cast U32 c))
+          (dbuf_push next_st cu)
+          (assign sum (add32 sum cu)))))
+    (if (notb ok) (then (return (ErrUnit ErrInvalid))))
+    (if (ne32 sum tsz) (then (return (ErrUnit ErrInvalid))))
+    (let (w step) (add32 (add32 (shr32 tsz 1) (shr32 tsz 3)) 3))
+    (let (w mask) (sub32 tsz 1))
+    (var pos U32 0)
+    (for (s 0..nsym)
+      (let (w c) (dbuf_get norm s))
+      (if (gti32 c (cast I32 0))
+        (then
+          (let (w cu) (cast U32 c))
+          (for (_k 0..cu)
+            (dbuf_set (field t syms) pos (cast U8 s))
+            (assign pos (and32 (add32 pos step) mask))
+            (while (ge32 pos high)
+              (assign pos (and32 (add32 pos step) mask)))))))
+    (if (ne32 pos 0) (then (return (ErrUnit ErrInvalid))))
+    (for (u 0..tsz)
+      (let (w s) (cast U32 (dbuf_get (field t syms) u)))
+      (let (w ns) (dbuf_get next_st s))
+      (dbuf_set next_st s (add32 ns 1))
+      (let (w nb) (sub32 acc_log (zstd_high_bit32 ns)))
+      (dbuf_set (field t nbits) u (cast U8 nb))
+      (dbuf_set (field t base) u (sub32 (shl32 ns nb) tsz)))
+    (set! t acc_log acc_log)
+    (set! t valid true)
+    (return OkUnit)))
+
+; Predefined FSE distributions from RFC 8878 §3.1.1.3.2.2.
+(fn zstd_fse_build_predef_ll (params (inout t ZstdFseTable)) (ret ResUnit)
+  (body
+    (let (1 n) (dbuf_new I32 36))
+    (defer (dbuf_free n))
+    (dbuf_push n 4)
+    (dbuf_push n 3)
+    (for (_i 0..11) (dbuf_push n 2))
+    (for (_i 0..3) (dbuf_push n 1))
+    (for (_i 0..9) (dbuf_push n 2))
+    (dbuf_push n 3)
+    (dbuf_push n 2)
+    (for (_i 0..5) (dbuf_push n 1))
+    (for (_i 0..4) (dbuf_push n -1))
+    (return (zstd_fse_build (inout t) (read n) 6))))
+
+(fn zstd_fse_build_predef_ml (params (inout t ZstdFseTable)) (ret ResUnit)
+  (body
+    (let (1 n) (dbuf_new I32 53))
+    (defer (dbuf_free n))
+    (dbuf_push n 1)
+    (dbuf_push n 4)
+    (dbuf_push n 3)
+    (for (_i 0..6) (dbuf_push n 2))
+    (for (_i 0..37) (dbuf_push n 1))
+    (for (_i 0..7) (dbuf_push n -1))
+    (return (zstd_fse_build (inout t) (read n) 6))))
+
+(fn zstd_fse_build_predef_of (params (inout t ZstdFseTable)) (ret ResUnit)
+  (body
+    (let (1 n) (dbuf_new I32 29))
+    (defer (dbuf_free n))
+    (for (_i 0..6) (dbuf_push n 1))
+    (for (_i 0..3) (dbuf_push n 2))
+    (for (_i 0..15) (dbuf_push n 1))
+    (for (_i 0..5) (dbuf_push n -1))
+    (return (zstd_fse_build (inout t) (read n) 5))))
+
+; Reads an FSE NCount table description from src[pos..end) (RFC 8878 §4.1.1).
+; Returns the new byte offset after the table header.
+(fn zstd_fse_read_table (params (read src (DynBuf U8)) (w start U32) (w end U32) (w max_sym U32) (w max_log U32) (inout t ZstdFseTable)) (ret (Res U32))
+  (body
+    (if (ge32 start end) (then (return (Err ErrInvalid))))
+    (var pos U32 start)
+    (var bitbuf U32 0)
+    (var bitcnt U32 0)
+    (while (andb (lt32 bitcnt 24) (lt32 pos end))
+      (assign bitbuf (or32 bitbuf (shl32 (cast U32 (dbuf_get src pos)) bitcnt)))
+      (assign bitcnt (add32 bitcnt 8))
+      (assign pos (add32 pos 1)))
+    (let (w acc_log) (add32 (and32 bitbuf 15) 5))
+    (if (gt32 acc_log max_log) (then (return (Err ErrInvalid))))
+    (assign bitbuf (shr32 bitbuf 4))
+    (assign bitcnt (sub32 bitcnt 4))
+    (var rem I32 (cast I32 (add32 (shl32 1 acc_log) 1)))
+    (var thresh U32 (shl32 1 acc_log))
+    (var nb U32 (add32 acc_log 1))
+    (var prev0 Bool false)
+    (let (1 norm) (dbuf_new I32 (add32 max_sym 1)))
+    (defer (dbuf_free norm))
+    (var ok Bool true)
+    (while (andb ok (andb (gti32 rem 1) (le32 (dbuf_len norm) max_sym)))
+      (while (andb (lt32 bitcnt 24) (lt32 pos end))
+        (assign bitbuf (or32 bitbuf (shl32 (cast U32 (dbuf_get src pos)) bitcnt)))
+        (assign bitcnt (add32 bitcnt 8))
+        (assign pos (add32 pos 1)))
+      (if prev0
+        (then
+          (var zcnt U32 0)
+          (while true
+            (while (andb (lt32 bitcnt 8) (lt32 pos end))
+              (assign bitbuf (or32 bitbuf (shl32 (cast U32 (dbuf_get src pos)) bitcnt)))
+              (assign bitcnt (add32 bitcnt 8))
+              (assign pos (add32 pos 1)))
+            (if (lt32 bitcnt 2) (then (assign ok false) (break)))
+            (let (w r2) (and32 bitbuf 3))
+            (assign bitbuf (shr32 bitbuf 2))
+            (assign bitcnt (sub32 bitcnt 2))
+            (assign zcnt (add32 zcnt r2))
+            (if (lt32 r2 3) (then (break))))
+          (if (notb ok) (then (break)))
+          (for (_z 0..zcnt)
+            (if (gt32 (dbuf_len norm) max_sym) (then (assign ok false) (break)))
+            (dbuf_push norm 0))
+          (if (notb ok) (then (break)))
+          (assign prev0 false)
+          (if (gt32 (dbuf_len norm) max_sym) (then (break)))))
+      (while (andb (lt32 bitcnt 24) (lt32 pos end))
+        (assign bitbuf (or32 bitbuf (shl32 (cast U32 (dbuf_get src pos)) bitcnt)))
+        (assign bitcnt (add32 bitcnt 8))
+        (assign pos (add32 pos 1)))
+      (let (w maxv) (sub32 (mul32 2 thresh) (add32 1 (cast U32 rem))))
+      (let (w small_mask) (sub32 thresh 1))
+      (let (w small_bits) (sub32 nb 1))
+      (if (lt32 bitcnt small_bits) (then (assign ok false) (break)))
+      (var val U32 (and32 bitbuf small_mask))
+      (if (lt32 val maxv)
+        (then
+          (assign bitbuf (shr32 bitbuf small_bits))
+          (assign bitcnt (sub32 bitcnt small_bits)))
+        (else
+          (if (lt32 bitcnt nb) (then (assign ok false) (break)))
+          (assign val (and32 bitbuf (sub32 (shl32 1 nb) 1)))
+          (if (ge32 val thresh) (then (assign val (sub32 val maxv))))
+          (assign bitbuf (shr32 bitbuf nb))
+          (assign bitcnt (sub32 bitcnt nb))))
+      (let (w count) (subi32 (cast I32 val) 1))
+      (dbuf_push norm count)
+      (if (eqi32 count -1)
+        (then (assign rem (subi32 rem 1)))
+        (else (assign rem (subi32 rem count))))
+      (assign prev0 (eqi32 count 0))
+      (if (lti32 rem 1) (then (assign ok false) (break)))
+      (while (andb (gt32 nb 1) (lt32 (cast U32 rem) thresh))
+        (assign nb (sub32 nb 1))
+        (assign thresh (shr32 thresh 1))))
+    (if (orb (notb ok) (nei32 rem 1)) (then (return (Err ErrInvalid))))
+    (let (w unused_bytes) (div32 bitcnt 8))
+    (let (w consumed_end) (sub32 pos unused_bytes))
+    (let (w br) (zstd_fse_build (inout t) (read norm) acc_log))
+    (if (notb (res_unit_is_ok br)) (then (return (Err (res_unit_err br)))))
+    (return (Ok consumed_end))))
+
+; ---- Backward Bitstream Reader (RFC 8878 §4.1.1 / §4.2.2) ------------------
+
+(struct ZstdRevBits
+  (start U32)
+  (byte_pos U32) ; next byte index to read going downwards (exclusive; 0..end)
+  (bitbuf U64)
+  (bitcnt U32)
+  (overread Bool))
+
+(fn zstd_rev_init (params (read src (DynBuf U8)) (w start U32) (w end U32)) (ret (Res ZstdRevBits))
+  (body
+    (if (ge32 start end) (then (return (Err ErrInvalid))))
+    (let (w last) (cast U32 (dbuf_get src (sub32 end 1))))
+    (if (eq32 last 0) (then (return (Err ErrInvalid))))
+    (let (w hb) (zstd_high_bit32 last))
+    (let (w mask) (sub32 (shl32 1 hb) 1))
+    (return (Ok (ZstdRevBits start (sub32 end 1) (cast U64 (and32 last mask)) hb false)))))
+
+(fn zstd_rev_refill (params (inout br ZstdRevBits) (read src (DynBuf U8))) (ret Unit)
+  (body
+    (while (andb (le32 (get br bitcnt) 56) (gt32 (get br byte_pos) (get br start)))
+      (let (w np) (sub32 (get br byte_pos) 1))
+      (set! br byte_pos np)
+      (let (w b) (cast U64 (dbuf_get src np)))
+      (set! br bitbuf (or64 (shl64 (get br bitbuf) 8) b))
+      (set! br bitcnt (add32 (get br bitcnt) 8)))))
+
+(fn zstd_rev_read (params (inout br ZstdRevBits) (read src (DynBuf U8)) (w n U32)) (ret U32)
+  (body
+    (if (eq32 n 0) (then (return 0)))
+    (if (lt32 (get br bitcnt) n) (then (zstd_rev_refill (inout br) (read src))))
+    (if (lt32 (get br bitcnt) n)
+      (then
+        (set! br overread true)
+        (return 0)))
+    (let (w rem) (sub32 (get br bitcnt) n))
+    (let (w v) (cast U32 (shr64 (get br bitbuf) (cast U64 rem))))
+    (set! br bitcnt rem)
+    (if (eq32 rem 0)
+      (then (set! br bitbuf 0))
+      (else (set! br bitbuf (and64 (get br bitbuf) (sub64 (shl64 1 (cast U64 rem)) 1)))))
+    (return v)))
+
+(fn zstd_rev_peek (params (inout br ZstdRevBits) (read src (DynBuf U8)) (w n U32)) (ret U32)
+  (body
+    (if (eq32 n 0) (then (return 0)))
+    (if (lt32 (get br bitcnt) n) (then (zstd_rev_refill (inout br) (read src))))
+    (let (w cnt) (get br bitcnt))
+    (if (ge32 cnt n)
+      (then (return (cast U32 (shr64 (get br bitbuf) (cast U64 (sub32 cnt n))))))
+      (else
+        ; Pad with low zero bits when fewer than n bits remain (safe for Huffman peek).
+        (return (cast U32 (shl64 (get br bitbuf) (cast U64 (sub32 n cnt)))))))))
+
+(fn zstd_rev_consume (params (inout br ZstdRevBits) (w n U32)) (ret Unit)
+  (body
+    (if (eq32 n 0) (then (return)))
+    (if (lt32 (get br bitcnt) n)
+      (then
+        (set! br overread true)
+        (set! br bitcnt 0)
+        (set! br bitbuf 0)
+        (return)))
+    (let (w rem) (sub32 (get br bitcnt) n))
+    (set! br bitcnt rem)
+    (if (eq32 rem 0)
+      (then (set! br bitbuf 0))
+      (else (set! br bitbuf (and64 (get br bitbuf) (sub64 (shl64 1 (cast U64 rem)) 1)))))))
+
+(fn zstd_rev_empty (params (read br ZstdRevBits)) (ret Bool)
+  (body (return (andb (eq32 (get br byte_pos) (get br start)) (eq32 (get br bitcnt) 0)))))
+
+; ---- Huffman Literal Decoder (RFC 8878 §4.2) -------------------------------
+
+(struct ZstdHuffTable linear
+  (max_bits U32)
+  (valid Bool)
+  (syms (DynBuf U8))
+  (nbits (DynBuf U8)))
+
+(fn zstd_huff_new (params) (ret ZstdHuffTable)
+  (body
+    (let (1 s) (dbuf_new U8 0))
+    (let (1 nb) (dbuf_new U8 0))
+    (return (ZstdHuffTable 0 false s nb))))
+
+(fn zstd_huff_free (params (1 h ZstdHuffTable)) (ret Unit)
+  (body
+    (unpack h (_ _ syms nbits))
+    (dbuf_free syms)
+    (dbuf_free nbits)))
+
+; Builds canonical Huffman lookup table (size 1 << max_bits) from symbol weights.
+(fn zstd_huff_build (params (inout h ZstdHuffTable) (read weights (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w nw) (dbuf_len weights))
+    (if (orb (eq32 nw 0) (gt32 nw 255)) (then (return (ErrUnit ErrInvalid))))
+    (var wsum U32 0)
+    (var maxw U32 0)
+    (for (i 0..nw)
+      (let (w wt) (cast U32 (dbuf_get weights i)))
+      (if (gt32 wt 11) (then (return (ErrUnit ErrInvalid))))
+      (if (gt32 wt 0)
+        (then
+          (assign wsum (add32 wsum (shl32 1 (sub32 wt 1))))
+          (if (gt32 wt maxw) (then (assign maxw wt))))))
+    (if (eq32 wsum 0) (then (return (ErrUnit ErrInvalid))))
+    (let (w max_bits) (add32 (zstd_high_bit32 wsum) 1))
+    (if (gt32 max_bits 11) (then (return (ErrUnit ErrInvalid))))
+    (let (w total) (shl32 1 max_bits))
+    (if (le32 total wsum) (then (return (ErrUnit ErrInvalid))))
+    (let (w left) (sub32 total wsum))
+    ; left must be a power of 2 -> weight of last symbol = high_bit(left) + 1
+    (if (ne32 (and32 left (sub32 left 1)) 0) (then (return (ErrUnit ErrInvalid))))
+    (let (w last_w) (add32 (zstd_high_bit32 left) 1))
+    (let (1 full_w) (dbuf_new U8 (add32 nw 1)))
+    (defer (dbuf_free full_w))
+    (buf_push_buf (inout full_w) (read weights))
+    (dbuf_push full_w (cast U8 last_w))
+    (let (w nsym) (dbuf_len full_w))
+    (let (1 rcount) (dbuf_new U32 13))
+    (defer (dbuf_free rcount))
+    (for (_k 0..13) (dbuf_push rcount 0))
+    (for (s 0..nsym)
+      (let (w wt) (cast U32 (dbuf_get full_w s)))
+      (if (gt32 wt 0)
+        (then (dbuf_set rcount wt (add32 (dbuf_get rcount wt) 1)))))
+    (let (1 rstart) (dbuf_new U32 13))
+    (defer (dbuf_free rstart))
+    (for (_k 0..13) (dbuf_push rstart 0))
+    (var idx U32 0)
+    (for (wt 1..12)
+      (dbuf_set rstart wt idx)
+      (let (w cnt) (dbuf_get rcount wt))
+      (let (w span) (shl32 1 (sub32 wt 1)))
+      (assign idx (add32 idx (mul32 cnt span))))
+    (if (ne32 idx total) (then (return (ErrUnit ErrInvalid))))
+    (dbuf_clear (field h syms))
+    (dbuf_clear (field h nbits))
+    (for (_i 0..total)
+      (dbuf_push (field h syms) 0)
+      (dbuf_push (field h nbits) 0))
+    (for (s 0..nsym)
+      (let (w wt) (cast U32 (dbuf_get full_w s)))
+      (if (gt32 wt 0)
+        (then
+          (let (w nb) (sub32 (add32 max_bits 1) wt))
+          (let (w span) (shl32 1 (sub32 wt 1)))
+          (let (w st) (dbuf_get rstart wt))
+          (for (k 0..span)
+            (dbuf_set (field h syms) (add32 st k) (cast U8 s))
+            (dbuf_set (field h nbits) (add32 st k) (cast U8 nb)))
+          (dbuf_set rstart wt (add32 st span)))))
+    (set! h max_bits max_bits)
+    (set! h valid true)
+    (return OkUnit)))
+
+; Reads Huffman tree description from src[pos..end) and builds h.
+(fn zstd_huff_read_table (params (read src (DynBuf U8)) (w start U32) (w end U32) (inout h ZstdHuffTable)) (ret (Res U32))
+  (body
+    (if (ge32 start end) (then (return (Err ErrInvalid))))
+    (let (w hdr) (cast U32 (dbuf_get src start)))
+    (let (1 weights) (dbuf_new U8 256))
+    (defer (dbuf_free weights))
+    (var next_pos U32 0)
+    (if (ge32 hdr 128)
+      (then
+        (let (w nw) (sub32 hdr 127))
+        (let (w nbytes) (div32 (add32 nw 1) 2))
+        (if (gt32 (add32 (add32 start 1) nbytes) end) (then (return (Err ErrInvalid))))
+        (for (i 0..nw)
+          (let (w b) (cast U32 (dbuf_get src (add32 (add32 start 1) (div32 i 2)))))
+          (if (eq32 (mod32 i 2) 0)
+            (then (dbuf_push weights (cast U8 (shr32 b 4))))
+            (else (dbuf_push weights (cast U8 (and32 b 15))))))
+        (assign next_pos (add32 (add32 start 1) nbytes)))
+      (else
+        ; FSE-compressed Huffman weights (2 interleaved states).
+        (let (w csize) hdr)
+        (if (orb (eq32 csize 0) (gt32 (add32 (add32 start 1) csize) end)) (then (return (Err ErrInvalid))))
+        (let (w fse_end) (add32 (add32 start 1) csize))
+        (let (1 ft) (zstd_fse_new))
+        (defer (zstd_fse_free ft))
+        (var bs_start U32 0)
+        (match (zstd_fse_read_table (read src) (add32 start 1) fse_end 12 6 (inout ft))
+          ((Err e) (return (Err e)))
+          ((Ok p) (assign bs_start p)))
+        (var br ZstdRevBits (ZstdRevBits 0 0 0 0 false))
+        (match (zstd_rev_init (read src) bs_start fse_end)
+          ((Err e) (return (Err e)))
+          ((Ok r) (assign br r)))
+        (let (w alog) (get ft acc_log))
+        (var st1 U32 (zstd_rev_read (inout br) (read src) alog))
+        (var st2 U32 (zstd_rev_read (inout br) (read src) alog))
+        (if (get br overread) (then (return (Err ErrInvalid))))
+        (var wok Bool true)
+        (while true
+          (if (gt32 (dbuf_len weights) 254) (then (assign wok false) (break)))
+          (dbuf_push weights (dbuf_get (field ft syms) st1))
+          (let (w nb1) (cast U32 (dbuf_get (field ft nbits) st1)))
+          (let (w b1) (zstd_rev_read (inout br) (read src) nb1))
+          (if (get br overread)
+            (then
+              (dbuf_push weights (dbuf_get (field ft syms) st2))
+              (break)))
+          (assign st1 (add32 (dbuf_get (field ft base) st1) b1))
+          (if (gt32 (dbuf_len weights) 254) (then (assign wok false) (break)))
+          (dbuf_push weights (dbuf_get (field ft syms) st2))
+          (let (w nb2) (cast U32 (dbuf_get (field ft nbits) st2)))
+          (let (w b2) (zstd_rev_read (inout br) (read src) nb2))
+          (if (get br overread)
+            (then
+              (dbuf_push weights (dbuf_get (field ft syms) st1))
+              (break)))
+          (assign st2 (add32 (dbuf_get (field ft base) st2) b2)))
+        (if (notb wok) (then (return (Err ErrInvalid))))
+        (assign next_pos fse_end)))
+    (let (w br) (zstd_huff_build (inout h) (read weights)))
+    (if (notb (res_unit_is_ok br)) (then (return (Err (res_unit_err br)))))
+    (return (Ok next_pos))))
+
+(fn zstd_huff_decode_stream (params (read h ZstdHuffTable) (read src (DynBuf U8)) (w start U32) (w end U32) (inout out (DynBuf U8)) (w max_len U32)) (ret ResUnit)
+  (body
+    (var br ZstdRevBits (ZstdRevBits 0 0 0 0 false))
+    (match (zstd_rev_init (read src) start end)
+      ((Err e) (return (ErrUnit e)))
+      ((Ok r) (assign br r)))
+    (let (w mb) (get h max_bits))
+    (while (notb (zstd_rev_empty (read br)))
+      (if (ge32 (dbuf_len out) max_len) (then (return (ErrUnit ErrInvalid))))
+      (let (w peek) (zstd_rev_peek (inout br) (read src) mb))
+      (let (w sb) (dbuf_get (field h syms) peek))
+      (let (w nb) (cast U32 (dbuf_get (field h nbits) peek)))
+      (if (eq32 nb 0) (then (return (ErrUnit ErrInvalid))))
+      (zstd_rev_consume (inout br) nb)
+      (if (get br overread) (then (return (ErrUnit ErrInvalid))))
+      (dbuf_push out sb))
+    (return OkUnit)))
+
+; ---- Zstandard Frame Decoder (RFC 8878) ------------------------------------
+
+(struct ZstdDecState linear
+  (huff ZstdHuffTable)
+  (fse_ll ZstdFseTable)
+  (fse_of ZstdFseTable)
+  (fse_ml ZstdFseTable)
+  (rep1 U32)
+  (rep2 U32)
+  (rep3 U32))
+
+(fn zstd_dec_new (params) (ret ZstdDecState)
+  (body
+    (return (ZstdDecState (zstd_huff_new) (zstd_fse_new) (zstd_fse_new) (zstd_fse_new) 1 4 8))))
+
+(fn zstd_dec_free (params (1 st ZstdDecState)) (ret Unit)
+  (body
+    (unpack st (huff fse_ll fse_of fse_ml _ _ _))
+    (zstd_huff_free huff)
+    (zstd_fse_free fse_ll)
+    (zstd_fse_free fse_of)
+    (zstd_fse_free fse_ml)))
+
+(fn zstd_decode_literals (params (inout st ZstdDecState) (read src (DynBuf U8)) (w start U32) (w end U32) (inout lits (DynBuf U8))) (ret (Res U32))
+  (body
+    (dbuf_clear lits)
+    (if (ge32 start end) (then (return (Err ErrInvalid))))
+    (let (w b0) (cast U32 (dbuf_get src start)))
+    (let (w ltype) (and32 b0 3))
+    (let (w sfmt) (and32 (shr32 b0 2) 3))
+    (if (le32 ltype 1)
+      (then
+        ; Raw (0) or RLE (1) literals
+        (var regen U32 0)
+        (var hdr_len U32 1)
+        (if (orb (eq32 sfmt 0) (eq32 sfmt 2))
+          (then
+            (assign regen (shr32 b0 3))
+            (assign hdr_len 1))
+          (else
+            (if (eq32 sfmt 1)
+              (then
+                (if (gt32 (add32 start 2) end) (then (return (Err ErrInvalid))))
+                (assign regen (or32 (shr32 b0 4) (shl32 (cast U32 (dbuf_get src (add32 start 1))) 4)))
+                (assign hdr_len 2))
+              (else
+                (if (gt32 (add32 start 3) end) (then (return (Err ErrInvalid))))
+                (assign regen (or32 (shr32 b0 4) (or32 (shl32 (cast U32 (dbuf_get src (add32 start 1))) 4) (shl32 (cast U32 (dbuf_get src (add32 start 2))) 12))))
+                (assign hdr_len 3)))))
+        (let (w dstart) (add32 start hdr_len))
+        (if (eq32 ltype 0)
+          (then
+            (if (gt32 (add32 dstart regen) end) (then (return (Err ErrInvalid))))
+            (for (i 0..regen) (dbuf_push lits (dbuf_get src (add32 dstart i))))
+            (return (Ok (add32 dstart regen))))
+          (else
+            (if (ge32 dstart end) (then (return (Err ErrInvalid))))
+            (let (w ch) (dbuf_get src dstart))
+            (buf_push_repeat (inout lits) ch regen)
+            (return (Ok (add32 dstart 1))))))
+      (else
+        ; Compressed (2) or Treeless (3) Huffman literals
+        (var regen U32 0)
+        (var csize U32 0)
+        (var hdr_len U32 3)
+        (var four_streams Bool true)
+        (if (eq32 sfmt 0) (then (assign four_streams false)))
+        (if (le32 sfmt 1)
+          (then
+            (if (gt32 (add32 start 3) end) (then (return (Err ErrInvalid))))
+            (let (w v24) (shr32 (zstd_read_le24 (read src) start) 4))
+            (assign regen (and32 v24 1023))
+            (assign csize (shr32 v24 10))
+            (assign hdr_len 3))
+          (else
+            (if (eq32 sfmt 2)
+              (then
+                (if (gt32 (add32 start 4) end) (then (return (Err ErrInvalid))))
+                (let (w v32) (shr32 (zstd_read_le32 (read src) start) 4))
+                (assign regen (and32 v32 16383))
+                (assign csize (shr32 v32 14))
+                (assign hdr_len 4))
+              (else
+                (if (gt32 (add32 start 5) end) (then (return (Err ErrInvalid))))
+                (let (w lo) (shr32 (zstd_read_le32 (read src) start) 4))
+                (let (w hi) (cast U32 (dbuf_get src (add32 start 4))))
+                (assign regen (and32 lo 262143))
+                (assign csize (or32 (shr32 lo 18) (shl32 hi 10)))
+                (assign hdr_len 5)))))
+        (let (w pay_start) (add32 start hdr_len))
+        (let (w pay_end) (add32 pay_start csize))
+        (if (gt32 pay_end end) (then (return (Err ErrInvalid))))
+        (var stream_start U32 pay_start)
+        (if (eq32 ltype 2)
+          (then
+            (match (zstd_huff_read_table (read src) pay_start pay_end (inout (field st huff)))
+              ((Err e) (return (Err e)))
+              ((Ok np) (assign stream_start np))))
+          (else
+            (if (notb (get (field st huff) valid)) (then (return (Err ErrInvalid))))))
+        (if (notb four_streams)
+          (then
+            (let (w dr) (zstd_huff_decode_stream (read (field st huff)) (read src) stream_start pay_end (inout lits) regen))
+            (if (notb (res_unit_is_ok dr)) (then (return (Err (res_unit_err dr)))))
+            (if (ne32 (dbuf_len lits) regen) (then (return (Err ErrInvalid)))))
+          (else
+            (if (gt32 (add32 stream_start 6) pay_end) (then (return (Err ErrInvalid))))
+            (let (w s1) (zstd_read_le16 (read src) stream_start))
+            (let (w s2) (zstd_read_le16 (read src) (add32 stream_start 2)))
+            (let (w s3) (zstd_read_le16 (read src) (add32 stream_start 4)))
+            (let (w p1) (add32 stream_start 6))
+            (let (w p2) (add32 p1 s1))
+            (let (w p3) (add32 p2 s2))
+            (let (w p4) (add32 p3 s3))
+            (if (gt32 p4 pay_end) (then (return (Err ErrInvalid))))
+            (let (w q) (div32 (add32 regen 3) 4))
+            (let (w r1) (zstd_huff_decode_stream (read (field st huff)) (read src) p1 p2 (inout lits) q))
+            (if (notb (res_unit_is_ok r1)) (then (return (Err (res_unit_err r1)))))
+            (let (w r2) (zstd_huff_decode_stream (read (field st huff)) (read src) p2 p3 (inout lits) (mul32 q 2)))
+            (if (notb (res_unit_is_ok r2)) (then (return (Err (res_unit_err r2)))))
+            (let (w r3) (zstd_huff_decode_stream (read (field st huff)) (read src) p3 p4 (inout lits) (mul32 q 3)))
+            (if (notb (res_unit_is_ok r3)) (then (return (Err (res_unit_err r3)))))
+            (let (w r4) (zstd_huff_decode_stream (read (field st huff)) (read src) p4 pay_end (inout lits) regen))
+            (if (notb (res_unit_is_ok r4)) (then (return (Err (res_unit_err r4)))))
+            (if (ne32 (dbuf_len lits) regen) (then (return (Err ErrInvalid))))))
+        (return (Ok pay_end))))))
+
+(fn zstd_load_seq_table (params (read src (DynBuf U8)) (w pos U32) (w end U32) (w mode U32) (w kind U32) (inout tbl ZstdFseTable)) (ret (Res U32))
+  (body
+    (if (eq32 mode 0)
+      (then
+        (var r ResUnit OkUnit)
+        (if (eq32 kind 0) (then (assign r (zstd_fse_build_predef_ll (inout tbl)))))
+        (if (eq32 kind 1) (then (assign r (zstd_fse_build_predef_of (inout tbl)))))
+        (if (eq32 kind 2) (then (assign r (zstd_fse_build_predef_ml (inout tbl)))))
+        (if (notb (res_unit_is_ok r)) (then (return (Err (res_unit_err r)))))
+        (return (Ok pos))))
+    (if (eq32 mode 1)
+      (then
+        (if (ge32 pos end) (then (return (Err ErrInvalid))))
+        (zstd_fse_build_rle (inout tbl) (dbuf_get src pos))
+        (return (Ok (add32 pos 1)))))
+    (if (eq32 mode 2)
+      (then
+        (var max_sym U32 35)
+        (var max_log U32 9)
+        (if (eq32 kind 1) (then (assign max_sym 31) (assign max_log 8)))
+        (if (eq32 kind 2) (then (assign max_sym 52) (assign max_log 9)))
+        (return (zstd_fse_read_table (read src) pos end max_sym max_log (inout tbl)))))
+    ; mode 3 = repeat
+    (if (notb (get tbl valid)) (then (return (Err ErrInvalid))))
+    (return (Ok pos))))
+
+(fn zstd_decode_compressed_block (params (inout st ZstdDecState) (read src (DynBuf U8)) (w bstart U32) (w bend U32) (w frame_start U32) (w win_size U32) (w max_out U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (1 lits) (dbuf_new U8 256))
+    (defer (dbuf_free lits))
+    (var pos U32 0)
+    (match (zstd_decode_literals (inout st) (read src) bstart bend (inout lits))
+      ((Err e) (return (ErrUnit e)))
+      ((Ok p) (assign pos p)))
+    (if (ge32 pos bend) (then (return (ErrUnit ErrInvalid))))
+    ; Sequences count
+    (let (w b0) (cast U32 (dbuf_get src pos)))
+    (assign pos (add32 pos 1))
+    (var nseq U32 0)
+    (if (eq32 b0 0)
+      (then (assign nseq 0))
+      (else
+        (if (lt32 b0 128)
+          (then (assign nseq b0))
+          (else
+            (if (lt32 b0 255)
+              (then
+                (if (ge32 pos bend) (then (return (ErrUnit ErrInvalid))))
+                (assign nseq (add32 (shl32 (sub32 b0 128) 8) (cast U32 (dbuf_get src pos))))
+                (assign pos (add32 pos 1)))
+              (else
+                (if (gt32 (add32 pos 2) bend) (then (return (ErrUnit ErrInvalid))))
+                (assign nseq (add32 (zstd_read_le16 (read src) pos) 32512))
+                (assign pos (add32 pos 2))))))))
+    (var lit_pos U32 0)
+    (let (w lit_len) (dbuf_len lits))
+    (if (gt32 nseq 0)
+      (then
+        (if (ge32 pos bend) (then (return (ErrUnit ErrInvalid))))
+        (let (w modes) (cast U32 (dbuf_get src pos)))
+        (assign pos (add32 pos 1))
+        (if (ne32 (and32 modes 3) 0) (then (return (ErrUnit ErrInvalid))))
+        (let (w ll_mode) (and32 (shr32 modes 6) 3))
+        (let (w of_mode) (and32 (shr32 modes 4) 3))
+        (let (w ml_mode) (and32 (shr32 modes 2) 3))
+        (match (zstd_load_seq_table (read src) pos bend ll_mode 0 (inout (field st fse_ll)))
+          ((Err e) (return (ErrUnit e)))
+          ((Ok p) (assign pos p)))
+        (match (zstd_load_seq_table (read src) pos bend of_mode 1 (inout (field st fse_of)))
+          ((Err e) (return (ErrUnit e)))
+          ((Ok p) (assign pos p)))
+        (match (zstd_load_seq_table (read src) pos bend ml_mode 2 (inout (field st fse_ml)))
+          ((Err e) (return (ErrUnit e)))
+          ((Ok p) (assign pos p)))
+        (var br ZstdRevBits (ZstdRevBits 0 0 0 0 false))
+        (match (zstd_rev_init (read src) pos bend)
+          ((Err e) (return (ErrUnit e)))
+          ((Ok r) (assign br r)))
+        (var ll_st U32 (zstd_rev_read (inout br) (read src) (get (field st fse_ll) acc_log)))
+        (var of_st U32 (zstd_rev_read (inout br) (read src) (get (field st fse_of) acc_log)))
+        (var ml_st U32 (zstd_rev_read (inout br) (read src) (get (field st fse_ml) acc_log)))
+        (if (get br overread) (then (return (ErrUnit ErrInvalid))))
+        (var serr ErrCode ErrNone)
+        (for (si 0..nseq)
+          (let (w ll_code) (cast U32 (dbuf_get (field (field st fse_ll) syms) ll_st)))
+          (let (w of_code) (cast U32 (dbuf_get (field (field st fse_of) syms) of_st)))
+          (let (w ml_code) (cast U32 (dbuf_get (field (field st fse_ml) syms) ml_st)))
+          (if (orb (gt32 ll_code 35) (orb (gt32 of_code 31) (gt32 ml_code 52)))
+            (then (assign serr ErrInvalid) (break)))
+          ; Extra bits order: Offset, Match_Length, Literal_Length
+          (let (w of_ex) (zstd_rev_read (inout br) (read src) of_code))
+          (let (w of_val) (add32 (shl32 1 of_code) of_ex))
+          (let (w ml_ex) (zstd_rev_read (inout br) (read src) (zstd_ml_bits ml_code)))
+          (let (w ml) (add32 (zstd_ml_base ml_code) ml_ex))
+          (let (w ll_ex) (zstd_rev_read (inout br) (read src) (zstd_ll_bits ll_code)))
+          (let (w ll) (add32 (zstd_ll_base ll_code) ll_ex))
+          (if (get br overread) (then (assign serr ErrInvalid) (break)))
+          ; Update FSE states for all except last sequence: LL, ML, OF
+          (if (lt32 (add32 si 1) nseq)
+            (then
+              (let (w ll_nb) (cast U32 (dbuf_get (field (field st fse_ll) nbits) ll_st)))
+              (let (w ll_b) (zstd_rev_read (inout br) (read src) ll_nb))
+              (assign ll_st (add32 (dbuf_get (field (field st fse_ll) base) ll_st) ll_b))
+              (let (w ml_nb) (cast U32 (dbuf_get (field (field st fse_ml) nbits) ml_st)))
+              (let (w ml_b) (zstd_rev_read (inout br) (read src) ml_nb))
+              (assign ml_st (add32 (dbuf_get (field (field st fse_ml) base) ml_st) ml_b))
+              (let (w of_nb) (cast U32 (dbuf_get (field (field st fse_of) nbits) of_st)))
+              (let (w of_b) (zstd_rev_read (inout br) (read src) of_nb))
+              (assign of_st (add32 (dbuf_get (field (field st fse_of) base) of_st) of_b))
+              (if (get br overread) (then (assign serr ErrInvalid) (break)))))
+          ; Resolve repeat offsets (RFC 8878 §3.1.1.5)
+          (var off U32 0)
+          (if (gt32 of_val 3)
+            (then
+              (assign off (sub32 of_val 3))
+              (set! st rep3 (get st rep2))
+              (set! st rep2 (get st rep1))
+              (set! st rep1 off))
+            (else
+              (if (gt32 ll 0)
+                (then
+                  (if (eq32 of_val 1)
+                    (then (assign off (get st rep1)))
+                    (else
+                      (if (eq32 of_val 2)
+                        (then
+                          (assign off (get st rep2))
+                          (set! st rep2 (get st rep1))
+                          (set! st rep1 off))
+                        (else
+                          (assign off (get st rep3))
+                          (set! st rep3 (get st rep2))
+                          (set! st rep2 (get st rep1))
+                          (set! st rep1 off))))))
+                (else
+                  (if (eq32 of_val 1)
+                    (then
+                      (assign off (get st rep2))
+                      (set! st rep2 (get st rep1))
+                      (set! st rep1 off))
+                    (else
+                      (if (eq32 of_val 2)
+                        (then
+                          (assign off (get st rep3))
+                          (set! st rep3 (get st rep2))
+                          (set! st rep2 (get st rep1))
+                          (set! st rep1 off))
+                        (else
+                          (if (le32 (get st rep1) 1) (then (assign serr ErrInvalid) (break)))
+                          (assign off (sub32 (get st rep1) 1))
+                          (set! st rep3 (get st rep2))
+                          (set! st rep2 (get st rep1))
+                          (set! st rep1 off)))))))))
+          ; Copy literals
+          (if (gt32 (add32 lit_pos ll) lit_len) (then (assign serr ErrInvalid) (break)))
+          (if (gt32 (add32 (dbuf_len out) ll) max_out) (then (assign serr ErrOverflow) (break)))
+          (for (k 0..ll) (dbuf_push out (dbuf_get lits (add32 lit_pos k))))
+          (assign lit_pos (add32 lit_pos ll))
+          ; Copy match
+          (let (w produced) (sub32 (dbuf_len out) frame_start))
+          (if (orb (eq32 off 0) (orb (gt32 off produced) (gt32 off win_size)))
+            (then (assign serr ErrInvalid) (break)))
+          (if (gt32 (add32 (dbuf_len out) ml) max_out) (then (assign serr ErrOverflow) (break)))
+          (var mpos U32 (sub32 (dbuf_len out) off))
+          (for (_m 0..ml)
+            (dbuf_push out (dbuf_get out mpos))
+            (assign mpos (add32 mpos 1))))
+        (if (notb (err_code_eq serr ErrNone)) (then (return (ErrUnit serr))))
+        (if (notb (zstd_rev_empty (read br))) (then (return (ErrUnit ErrInvalid))))))
+    ; Trailing literals
+    (let (w rem_lits) (sub32 lit_len lit_pos))
+    (if (gt32 (add32 (dbuf_len out) rem_lits) max_out) (then (return (ErrUnit ErrOverflow))))
+    (for (k 0..rem_lits) (dbuf_push out (dbuf_get lits (add32 lit_pos k))))
+    (return OkUnit)))
+
+; Decompresses one or more RFC 8878 Zstandard frames (and skippable frames)
+; from src into out, failing with ErrOverflow if total output exceeds max_out.
+(fn zstd_decompress (params (read src (DynBuf U8)) (w max_out U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w n) (dbuf_len src))
+    (if (lt32 n 4) (then (return (ErrUnit ErrInvalid))))
+    (let (w out_base) (dbuf_len out))
+    (var pos U32 0)
+    (while (lt32 pos n)
+      (if (gt32 (add32 pos 4) n) (then (return (ErrUnit ErrInvalid))))
+      (let (w magic) (zstd_read_le32 (read src) pos))
+      (assign pos (add32 pos 4))
+      ; Skippable frame: 0x184D2A50..0x184D2A5F
+      (if (eq32 (and32 magic 4294967280) 407710288)
+        (then
+          (if (gt32 (add32 pos 4) n) (then (return (ErrUnit ErrInvalid))))
+          (let (w skip_sz) (zstd_read_le32 (read src) pos))
+          (assign pos (add32 pos 4))
+          (if (gt32 (add32 pos skip_sz) n) (then (return (ErrUnit ErrInvalid))))
+          (assign pos (add32 pos skip_sz))
+          (continue)))
+      ; Standard Zstandard magic 0xFD2FB528 = 4247762216
+      (if (ne32 magic 4247762216) (then (return (ErrUnit ErrInvalid))))
+      (if (ge32 pos n) (then (return (ErrUnit ErrInvalid))))
+      (let (w fhd) (cast U32 (dbuf_get src pos)))
+      (assign pos (add32 pos 1))
+      (let (w fcs_flag) (shr32 fhd 6))
+      (let (w single_seg) (ne32 (and32 (shr32 fhd 5) 1) 0))
+      (let (w reserved) (and32 (shr32 fhd 3) 1))
+      (let (w has_cksum) (ne32 (and32 (shr32 fhd 2) 1) 0))
+      (let (w dict_flag) (and32 fhd 3))
+      (if (ne32 reserved 0) (then (return (ErrUnit ErrInvalid))))
+      (if (ne32 dict_flag 0) (then (return (ErrUnit ErrInvalid))))
+      (var win_size U32 0)
+      (if (notb single_seg)
+        (then
+          (if (ge32 pos n) (then (return (ErrUnit ErrInvalid))))
+          (let (w wd) (cast U32 (dbuf_get src pos)))
+          (assign pos (add32 pos 1))
+          (let (w exp) (add32 10 (shr32 wd 3)))
+          (if (gt32 exp 30)
+            (then (assign win_size 1073741824))
+            (else
+              (let (w base) (shl32 1 exp))
+              (assign win_size (add32 base (mul32 (shr32 base 3) (and32 wd 7))))))))
+      (var has_fcs Bool false)
+      (var fcs U64 0)
+      (if (andb (eq32 fcs_flag 0) single_seg)
+        (then
+          (if (ge32 pos n) (then (return (ErrUnit ErrInvalid))))
+          (assign fcs (cast U64 (dbuf_get src pos)))
+          (assign pos (add32 pos 1))
+          (assign has_fcs true)))
+      (if (eq32 fcs_flag 1)
+        (then
+          (if (gt32 (add32 pos 2) n) (then (return (ErrUnit ErrInvalid))))
+          (assign fcs (add64 (cast U64 (zstd_read_le16 (read src) pos)) 256))
+          (assign pos (add32 pos 2))
+          (assign has_fcs true)))
+      (if (eq32 fcs_flag 2)
+        (then
+          (if (gt32 (add32 pos 4) n) (then (return (ErrUnit ErrInvalid))))
+          (assign fcs (cast U64 (zstd_read_le32 (read src) pos)))
+          (assign pos (add32 pos 4))
+          (assign has_fcs true)))
+      (if (eq32 fcs_flag 3)
+        (then
+          (if (gt32 (add32 pos 8) n) (then (return (ErrUnit ErrInvalid))))
+          (assign fcs (xxh64_read_le64 (read src) pos))
+          (assign pos (add32 pos 8))
+          (assign has_fcs true)))
+      (if has_fcs
+        (then
+          (if (gt64 fcs (cast U64 max_out)) (then (return (ErrUnit ErrOverflow))))
+          (if single_seg (then (assign win_size (cast U32 fcs))))))
+      (if (eq32 win_size 0) (then (assign win_size 131072)))
+      (let (w frame_start) (dbuf_len out))
+      (let (w lim_out) (add32 out_base max_out))
+      (let (1 st) (zstd_dec_new))
+      (defer (zstd_dec_free st))
+      (var last_blk Bool false)
+      (var ferr ErrCode ErrNone)
+      (while (notb last_blk)
+        (if (gt32 (add32 pos 3) n) (then (assign ferr ErrInvalid) (break)))
+        (let (w bh) (zstd_read_le24 (read src) pos))
+        (assign pos (add32 pos 3))
+        (assign last_blk (ne32 (and32 bh 1) 0))
+        (let (w btype) (and32 (shr32 bh 1) 3))
+        (let (w bsize) (shr32 bh 3))
+        (if (orb (eq32 btype 3) (gt32 bsize 131072)) (then (assign ferr ErrInvalid) (break)))
+        (if (eq32 btype 0)
+          (then
+            (if (gt32 (add32 pos bsize) n) (then (assign ferr ErrInvalid) (break)))
+            (if (gt32 (add32 (dbuf_len out) bsize) lim_out) (then (assign ferr ErrOverflow) (break)))
+            (for (i 0..bsize) (dbuf_push out (dbuf_get src (add32 pos i))))
+            (assign pos (add32 pos bsize)))
+          (else
+            (if (eq32 btype 1)
+              (then
+                (if (ge32 pos n) (then (assign ferr ErrInvalid) (break)))
+                (if (gt32 (add32 (dbuf_len out) bsize) lim_out) (then (assign ferr ErrOverflow) (break)))
+                (let (w ch) (dbuf_get src pos))
+                (assign pos (add32 pos 1))
+                (buf_push_repeat (inout out) ch bsize))
+              (else
+                (if (gt32 (add32 pos bsize) n) (then (assign ferr ErrInvalid) (break)))
+                (let (w dr) (zstd_decode_compressed_block (inout st) (read src) pos (add32 pos bsize) frame_start win_size lim_out (inout out)))
+                (if (notb (res_unit_is_ok dr)) (then (assign ferr (res_unit_err dr)) (break)))
+                (assign pos (add32 pos bsize)))))))
+      (if (notb (err_code_eq ferr ErrNone)) (then (return (ErrUnit ferr))))
+      (let (w produced) (sub32 (dbuf_len out) frame_start))
+      (if (andb has_fcs (ne64 (cast U64 produced) fcs)) (then (return (ErrUnit ErrInvalid))))
+      (if has_cksum
+        (then
+          (if (gt32 (add32 pos 4) n) (then (return (ErrUnit ErrInvalid))))
+          (let (w want_ck) (zstd_read_le32 (read src) pos))
+          (assign pos (add32 pos 4))
+          (let (1 slice) (dbuf_new U8 produced))
+          (defer (dbuf_free slice))
+          (for (i 0..produced) (dbuf_push slice (dbuf_get out (add32 frame_start i))))
+          (let (w got_ck) (cast U32 (xxh64_buf (read slice))))
+          (if (ne32 got_ck want_ck) (then (return (ErrUnit ErrInvalid)))))))
+    (return OkUnit)))
+
+; ---- Zstandard Frame Encoder (RFC 8878: RLE, LZ77 + Predefined FSE, Raw) ---
+
+(struct ZstdSeq
+  (ll U32)
+  (ml U32)
+  (of_val U32))
+
+(struct ZstdFwdBits
+  (bitbuf U64)
+  (bitcnt U32))
+
+(fn zstd_fwd_put (params (inout bw ZstdFwdBits) (inout out (DynBuf U8)) (w val U32) (w nbits U32)) (ret Unit)
+  (body
+    (if (eq32 nbits 0) (then (return)))
+    (let (w mask) (sub64 (shl64 1 (cast U64 nbits)) 1))
+    (set! bw bitbuf (or64 (get bw bitbuf) (shl64 (and64 (cast U64 val) mask) (cast U64 (get bw bitcnt)))))
+    (set! bw bitcnt (add32 (get bw bitcnt) nbits))
+    (while (ge32 (get bw bitcnt) 8)
+      (dbuf_push out (cast U8 (get bw bitbuf)))
+      (set! bw bitbuf (shr64 (get bw bitbuf) 8))
+      (set! bw bitcnt (sub32 (get bw bitcnt) 8)))))
+
+(fn zstd_fwd_finish (params (inout bw ZstdFwdBits) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (zstd_fwd_put (inout bw) (inout out) 1 1)
+    (if (gt32 (get bw bitcnt) 0)
+      (then
+        (dbuf_push out (cast U8 (get bw bitbuf)))
+        (set! bw bitbuf 0)
+        (set! bw bitcnt 0)))))
+
+; Finds the unique FSE state u with sym[u] == symbol whose transition interval
+; covers target_state, or returns 4294967295 if symbol is absent.
+(fn zstd_fse_find_prev (params (read t ZstdFseTable) (w symbol U8) (w target U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field t syms)))
+    (for (u 0..n)
+      (if (eq8 (dbuf_get (field t syms) u) symbol)
+        (then
+          (let (w bs) (dbuf_get (field t base) u))
+          (let (w nb) (cast U32 (dbuf_get (field t nbits) u)))
+          (let (w span) (shl32 1 nb))
+          (if (andb (ge32 target bs) (lt32 target (add32 bs span)))
+            (then (return u))))))
+    (return 4294967295)))
+
+(fn zstd_fse_first_state (params (read t ZstdFseTable) (w symbol U8)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field t syms)))
+    (for (u 0..n)
+      (if (eq8 (dbuf_get (field t syms) u) symbol) (then (return u))))
+    (return 0)))
+
+(fn zstd_push_block_hdr (params (inout out (DynBuf U8)) (w last Bool) (w btype U32) (w bsize U32)) (ret Unit)
+  (body
+    (var h U32 (or32 (shl32 bsize 3) (shl32 btype 1)))
+    (if last (then (assign h (or32 h 1))))
+    (dbuf_push out (cast U8 h))
+    (dbuf_push out (cast U8 (shr32 h 8)))
+    (dbuf_push out (cast U8 (shr32 h 16)))))
+
+(fn zstd_hash4 (params (read src (DynBuf U8)) (w p U32)) (ret U32)
+  (body
+    (let (w v) (zstd_read_le32 (read src) p))
+    (return (shr32 (mul32 v 2654435761) 18))))
+
+; Attempts to encode src[bstart..bend) as an RFC 8878 Compressed_Block using
+; LZ77 hash-chains + raw literals + Predefined FSE sequence tables.
+; Appends the block payload into blk_out; returns true if smaller than Raw.
+(fn zstd_encode_lz77_block (params (read src (DynBuf U8)) (w bstart U32) (w bend U32) (w frame_start U32) (w level U32) (read fse_ll ZstdFseTable) (read fse_of ZstdFseTable) (read fse_ml ZstdFseTable) (inout blk_out (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear blk_out)
+    (let (w blen) (sub32 bend bstart))
+    (if (lt32 blen 16) (then (return false)))
+    (let (1 lits) (dbuf_new U8 blen))
+    (defer (dbuf_free lits))
+    (let (1 seqs) (dbuf_new ZstdSeq 64))
+    (defer (dbuf_free seqs))
+    (let (1 head) (dbuf_new U32 16384))
+    (defer (dbuf_free head))
+    (for (_h 0..16384) (dbuf_push head 4294967295))
+    (let (1 prev) (dbuf_new U32 blen))
+    (defer (dbuf_free prev))
+    (for (_p 0..blen) (dbuf_push prev 4294967295))
+    (var max_chain U32 8)
+    (if (ge32 level 6) (then (assign max_chain 32)))
+    (if (ge32 level 9) (then (assign max_chain 64)))
+    (var p U32 bstart)
+    (var anchor U32 bstart)
+    (while (le32 (add32 p 4) bend)
+      (let (w h) (zstd_hash4 (read src) p))
+      (var cur U32 (dbuf_get head h))
+      (let (w rel) (sub32 p bstart))
+      (dbuf_set prev rel cur)
+      (dbuf_set head h p)
+      (var best_len U32 0)
+      (var best_off U32 0)
+      (var steps U32 0)
+      (while (andb (ne32 cur 4294967295) (lt32 steps max_chain))
+        (let (w dist) (sub32 p cur))
+        (if (orb (eq32 dist 0) (gt32 dist 131072)) (then (break)))
+        (if (andb (ge32 cur frame_start) (eq32 (zstd_read_le32 (read src) cur) (zstd_read_le32 (read src) p)))
+          (then
+            (var mlen U32 4)
+            (let (w max_m) (sub32 bend p))
+            (while (andb (lt32 mlen max_m) (lt32 mlen 65536))
+              (if (ne8 (dbuf_get src (add32 cur mlen)) (dbuf_get src (add32 p mlen))) (then (break)))
+              (assign mlen (add32 mlen 1)))
+            (if (gt32 mlen best_len)
+              (then
+                (assign best_len mlen)
+                (assign best_off dist)
+                (if (ge32 best_len 64) (then (break)))))))
+        (if (lt32 cur bstart) (then (break)))
+        (assign cur (dbuf_get prev (sub32 cur bstart)))
+        (assign steps (add32 steps 1)))
+      (if (ge32 best_len 4)
+        (then
+          (let (w ll) (sub32 p anchor))
+          (for (k 0..ll) (dbuf_push lits (dbuf_get src (add32 anchor k))))
+          ; Predefined offset table covers codes 0..28 (max offset_value = (1<<29)-1)
+          (let (w of_val) (add32 best_off 3))
+          (dbuf_push seqs (ZstdSeq ll best_len of_val))
+          (let (w end_m) (add32 p best_len))
+          (assign p (add32 p 1))
+          (while (andb (lt32 p end_m) (le32 (add32 p 4) bend))
+            (let (w ih) (zstd_hash4 (read src) p))
+            (dbuf_set prev (sub32 p bstart) (dbuf_get head ih))
+            (dbuf_set head ih p)
+            (assign p (add32 p 1)))
+          (assign p end_m)
+          (assign anchor p))
+        (else (assign p (add32 p 1)))))
+    (let (w nseq) (dbuf_len seqs))
+    (if (eq32 nseq 0) (then (return false)))
+    (while (lt32 anchor bend)
+      (dbuf_push lits (dbuf_get src anchor))
+      (assign anchor (add32 anchor 1)))
+    ; 1. Write Raw literals header + literals
+    (let (w llen) (dbuf_len lits))
+    (if (lt32 llen 32)
+      (then (dbuf_push blk_out (cast U8 (shl32 llen 3))))
+      (else
+        (if (lt32 llen 4096)
+          (then
+            (dbuf_push blk_out (cast U8 (or32 4 (shl32 (and32 llen 15) 4))))
+            (dbuf_push blk_out (cast U8 (shr32 llen 4))))
+          (else
+            (dbuf_push blk_out (cast U8 (or32 12 (shl32 (and32 llen 15) 4))))
+            (dbuf_push blk_out (cast U8 (shr32 llen 4)))
+            (dbuf_push blk_out (cast U8 (shr32 llen 12)))))))
+    (buf_push_buf (inout blk_out) (read lits))
+    ; 2. Write sequence count
+    (if (lt32 nseq 128)
+      (then (dbuf_push blk_out (cast U8 nseq)))
+      (else
+        (if (lt32 nseq 32512)
+          (then
+            (dbuf_push blk_out (cast U8 (add32 128 (shr32 nseq 8))))
+            (dbuf_push blk_out (cast U8 nseq)))
+          (else
+            (let (w adj) (sub32 nseq 32512))
+            (dbuf_push blk_out 255)
+            (dbuf_push blk_out (cast U8 adj))
+            (dbuf_push blk_out (cast U8 (shr32 adj 8)))))))
+    ; 3. Compression modes byte: 0x00 (all Predefined FSE)
+    (dbuf_push blk_out 0)
+    ; 4. Encode sequences backwards into forward bitstream
+    (var bw ZstdFwdBits (ZstdFwdBits 0 0))
+    (var ll_st U32 0)
+    (var of_st U32 0)
+    (var ml_st U32 0)
+    (var enc_ok Bool true)
+    (var idx U32 nseq)
+    (while (gt32 idx 0)
+      (assign idx (sub32 idx 1))
+      (let (w sq) (dbuf_get seqs idx))
+      (let (w ll) (get sq ll))
+      (let (w ml) (get sq ml))
+      (let (w ov) (get sq of_val))
+      (let (w ll_c) (zstd_ll_code ll))
+      (let (w ml_c) (zstd_ml_code ml))
+      (let (w of_c) (zstd_high_bit32 ov))
+      (if (gt32 of_c 28) (then (assign enc_ok false) (break)))
+      (if (eq32 idx (sub32 nseq 1))
+        (then
+          (assign ll_st (zstd_fse_first_state (read fse_ll) (cast U8 ll_c)))
+          (assign of_st (zstd_fse_first_state (read fse_of) (cast U8 of_c)))
+          (assign ml_st (zstd_fse_first_state (read fse_ml) (cast U8 ml_c))))
+        (else
+          (let (w prev_of) (zstd_fse_find_prev (read fse_of) (cast U8 of_c) of_st))
+          (let (w prev_ml) (zstd_fse_find_prev (read fse_ml) (cast U8 ml_c) ml_st))
+          (let (w prev_ll) (zstd_fse_find_prev (read fse_ll) (cast U8 ll_c) ll_st))
+          (if (orb (eq32 prev_of 4294967295) (orb (eq32 prev_ml 4294967295) (eq32 prev_ll 4294967295)))
+            (then (assign enc_ok false) (break)))
+          ; Reverse of decoder's update order (LL, ML, OF) -> write OF, ML, LL
+          (let (w of_nb) (cast U32 (dbuf_get (field fse_of nbits) prev_of)))
+          (zstd_fwd_put (inout bw) (inout blk_out) (sub32 of_st (dbuf_get (field fse_of base) prev_of)) of_nb)
+          (let (w ml_nb) (cast U32 (dbuf_get (field fse_ml nbits) prev_ml)))
+          (zstd_fwd_put (inout bw) (inout blk_out) (sub32 ml_st (dbuf_get (field fse_ml base) prev_ml)) ml_nb)
+          (let (w ll_nb) (cast U32 (dbuf_get (field fse_ll nbits) prev_ll)))
+          (zstd_fwd_put (inout bw) (inout blk_out) (sub32 ll_st (dbuf_get (field fse_ll base) prev_ll)) ll_nb)
+          (assign of_st prev_of)
+          (assign ml_st prev_ml)
+          (assign ll_st prev_ll)))
+      ; Reverse of decoder's extra-bits order (OF, ML, LL) -> write LL, ML, OF
+      (let (w ll_nb) (zstd_ll_bits ll_c))
+      (zstd_fwd_put (inout bw) (inout blk_out) (sub32 ll (zstd_ll_base ll_c)) ll_nb)
+      (let (w ml_nb) (zstd_ml_bits ml_c))
+      (zstd_fwd_put (inout bw) (inout blk_out) (sub32 ml (zstd_ml_base ml_c)) ml_nb)
+      (zstd_fwd_put (inout bw) (inout blk_out) (sub32 ov (shl32 1 of_c)) of_c))
+    (if (notb enc_ok) (then (return false)))
+    ; Reverse of decoder's initial state reads (LL, OF, ML) -> write ML, OF, LL
+    (zstd_fwd_put (inout bw) (inout blk_out) ml_st (get fse_ml acc_log))
+    (zstd_fwd_put (inout bw) (inout blk_out) of_st (get fse_of acc_log))
+    (zstd_fwd_put (inout bw) (inout blk_out) ll_st (get fse_ll acc_log))
+    (zstd_fwd_finish (inout bw) (inout blk_out))
+    (return (lt32 (dbuf_len blk_out) blen))))
+
+; Compresses src into an RFC 8878 Zstandard frame with XXH64 content checksum.
+; level 0 emits Raw/RLE blocks; level 1..9 uses LZ77 + predefined FSE (with
+; automatic RLE/Raw fallback when smaller).
+(fn zstd_compress (params (read src (DynBuf U8)) (w level U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len src))
+    ; Magic 0xFD2FB528
+    (deflate_push_le32 (inout out) 4247762216)
+    (if (le32 n 255)
+      (then
+        ; Single_Segment=1, Checksum=1, FCS=1 byte -> FHD = 0x24
+        (dbuf_push out 36)
+        (dbuf_push out (cast U8 n)))
+      (else
+        ; Single_Segment=0, Checksum=1, FCS=4 bytes -> FHD = 0x84, Window=128KiB (wd=56)
+        (dbuf_push out 132)
+        (dbuf_push out 56)
+        (deflate_push_le32 (inout out) n)))
+    (if (eq32 n 0)
+      (then
+        (zstd_push_block_hdr (inout out) true 0 0))
+      (else
+        (let (1 fse_ll) (zstd_fse_new))
+        (defer (zstd_fse_free fse_ll))
+        (let (1 fse_of) (zstd_fse_new))
+        (defer (zstd_fse_free fse_of))
+        (let (1 fse_ml) (zstd_fse_new))
+        (defer (zstd_fse_free fse_ml))
+        (let (w _r1) (zstd_fse_build_predef_ll (inout fse_ll)))
+        (let (w _r2) (zstd_fse_build_predef_of (inout fse_of)))
+        (let (w _r3) (zstd_fse_build_predef_ml (inout fse_ml)))
+        (let (1 blk_buf) (dbuf_new U8 4096))
+        (defer (dbuf_free blk_buf))
+        (var pos U32 0)
+        (while (lt32 pos n)
+          (var bend U32 (add32 pos 131072))
+          (if (gt32 bend n) (then (assign bend n)))
+          (let (w blen) (sub32 bend pos))
+          (let (w last) (eq32 bend n))
+          ; Check RLE first
+          (var is_rle Bool (ge32 blen 4))
+          (if is_rle
+            (then
+              (let (w first) (dbuf_get src pos))
+              (for (k 1..blen)
+                (if (ne8 (dbuf_get src (add32 pos k)) first)
+                  (then (assign is_rle false) (break))))))
+          (if is_rle
+            (then
+              (zstd_push_block_hdr (inout out) last 1 blen)
+              (dbuf_push out (dbuf_get src pos)))
+            (else
+              (var emitted_cmp Bool false)
+              (if (andb (gt32 level 0) (ge32 blen 16))
+                (then
+                  (if (zstd_encode_lz77_block (read src) pos bend 0 level (read fse_ll) (read fse_of) (read fse_ml) (inout blk_buf))
+                    (then
+                      (zstd_push_block_hdr (inout out) last 2 (dbuf_len blk_buf))
+                      (buf_push_buf (inout out) (read blk_buf))
+                      (assign emitted_cmp true)))))
+              (if (notb emitted_cmp)
+                (then
+                  (zstd_push_block_hdr (inout out) last 0 blen)
+                  (for (k 0..blen) (dbuf_push out (dbuf_get src (add32 pos k))))))))
+          (assign pos bend))))
+    ; 4-byte LE XXH64 content checksum
+    (let (w ck) (cast U32 (xxh64_buf (read src))))
+    (deflate_push_le32 (inout out) ck)))
+
+; ---- Unified dispatch & auto-detection -------------------------------------
+
+(fn compress_buf (params (w fmt CompressFormat) (read src (DynBuf U8)) (w level U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (match fmt
+      (CompressGzip (gzip_compress (read src) level (inout out)))
+      (CompressZlib (zlib_compress (read src) level (inout out)))
+      (CompressDeflate (deflate_raw (read src) level (inout out)))
+      (CompressZstd (zstd_compress (read src) level (inout out))))))
+
+(fn decompress_buf (params (w fmt CompressFormat) (read src (DynBuf U8)) (w max_out U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (match fmt
+      (CompressGzip (return (gzip_decompress (read src) max_out (inout out))))
+      (CompressZlib (return (zlib_decompress (read src) max_out (inout out))))
+      (CompressDeflate (match (inflate_raw (read src) 0 max_out (inout out)) ((Ok _) (return OkUnit)) ((Err e) (return (ErrUnit e)))))
+      (CompressZstd (return (zstd_decompress (read src) max_out (inout out)))))))
+
+(fn compress_detect_format (params (read src (DynBuf U8))) (ret (Opt CompressFormat))
+  (body
+    (let (w n) (dbuf_len src))
+    (if (ge32 n 4)
+      (then
+        (let (w magic) (zstd_read_le32 (read src) 0))
+        (if (orb (eq32 magic 4247762216) (eq32 (and32 magic 4294967280) 407710288))
+          (then (return (Some CompressZstd))))))
+    (if (ge32 n 2)
+      (then
+        (let (w b0) (cast U32 (dbuf_get src 0)))
+        (let (w b1) (cast U32 (dbuf_get src 1)))
+        (if (andb (eq32 b0 31) (eq32 b1 139))
+          (then (return (Some CompressGzip))))
+        (if (andb (eq32 (and32 b0 15) 8) (andb (le32 (shr32 b0 4) 7) (eq32 (mod32 (add32 (mul32 b0 256) b1) 31) 0)))
+          (then (return (Some CompressZlib))))))
+    (return None)))
+
+(fn decompress_auto (params (read src (DynBuf U8)) (w max_out U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (match (compress_detect_format (read src))
+      ((Some fmt) (return (decompress_buf fmt (read src) max_out (inout out))))
+      (None (return (ErrUnit ErrInvalid))))))

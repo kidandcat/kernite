@@ -4,6 +4,7 @@
 (import "result.kn")
 (import "str.kn")
 (import "net.kn")
+(import "compress.kn")
 
 (struct HttpHeaderEntry
   (name_off U32)
@@ -1517,6 +1518,203 @@
     (set! m requests_total (add64 (get m requests_total) 1))
     (set! m errors_total (add64 (get m errors_total) 1))))
 
+; ---- HTTP Compression (Accept-Encoding / Content-Encoding: gzip, deflate, zstd)
+
+; True if a q-value parameter like "0", "0.0", "0.000" is explicitly zero.
+(fn http_trim_ows (params (read b (DynBuf U8)) (w off U32) (w len U32)) (ret StrSpan)
+  (body
+    (var s U32 off)
+    (var e U32 (add32 off len))
+    (while (lt32 s e)
+      (let (w c) (dbuf_get b s))
+      (if (orb (eq8 c ' ') (eq8 c '\t')) (then (assign s (add32 s 1))) (else (break))))
+    (while (gt32 e s)
+      (let (w c) (dbuf_get b (sub32 e 1)))
+      (if (orb (eq8 c ' ') (eq8 c '\t')) (then (assign e (sub32 e 1))) (else (break))))
+    (return (StrSpan s (sub32 e s)))))
+
+(fn http_qval_is_zero (params (read b (DynBuf U8)) (w off U32) (w len U32)) (ret Bool)
+  (body
+    (if (eq32 len 0) (then (return false)))
+    (var saw_digit Bool false)
+    (var saw_nonzero Bool false)
+    (for (i 0..len)
+      (let (w c) (dbuf_get b (add32 off i)))
+      (if (byte_is_digit c)
+        (then
+          (assign saw_digit true)
+          (if (ne8 c '0') (then (assign saw_nonzero true))))))
+    (return (andb saw_digit (notb saw_nonzero)))))
+
+; Checks whether an Accept-Encoding header value allows `encoding` (case-insensitive,
+; respecting comma-separated items, optional whitespace, `;q=...` zero exclusion,
+; and wildcard `*`).
+(fn http_accept_encoding_has (params (read val (DynBuf U8)) (w encoding Str)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len val))
+    (var pos U32 0)
+    (var explicit_found Bool false)
+    (var explicit_ok Bool false)
+    (var star_ok Bool false)
+    (while (lt32 pos n)
+      (var end U32 pos)
+      (while (lt32 end n)
+        (if (eq8 (dbuf_get val end) ',') (then (break)))
+        (assign end (add32 end 1)))
+      ; Split item [pos, end) at ';' into token and optional params
+      (var semi U32 pos)
+      (while (lt32 semi end)
+        (if (eq8 (dbuf_get val semi) ';') (then (break)))
+        (assign semi (add32 semi 1)))
+      (let (w tsp) (http_trim_ows (read val) pos (sub32 semi pos)))
+      ; Check for q=0 in parameters
+      (var qzero Bool false)
+      (var pp U32 semi)
+      (while (lt32 pp end)
+        (if (eq8 (dbuf_get val pp) ';') (then (assign pp (add32 pp 1))))
+        (var pend U32 pp)
+        (while (lt32 pend end)
+          (if (eq8 (dbuf_get val pend) ';') (then (break)))
+          (assign pend (add32 pend 1)))
+        (let (w psp) (http_trim_ows (read val) pp (sub32 pend pp)))
+        (let (w plen) (get psp len))
+        (let (w poff) (get psp off))
+        (if (ge32 plen 2)
+          (then
+            (let (w c0) (byte_to_lower (dbuf_get val poff)))
+            (if (andb (eq8 c0 'q') (eq8 (dbuf_get val (add32 poff 1)) '='))
+              (then
+                (if (http_qval_is_zero (read val) (add32 poff 2) (sub32 plen 2))
+                  (then (assign qzero true)))))))
+        (assign pp pend))
+      (if (http_span_eq_ci_str (read val) tsp encoding)
+        (then
+          (assign explicit_found true)
+          (assign explicit_ok (notb qzero)))
+        (else
+          (if (http_span_eq_ci_str (read val) tsp "*")
+            (then (assign star_ok (notb qzero))))))
+      (if (lt32 end n) (then (assign pos (add32 end 1))) (else (assign pos n))))
+    (if explicit_found (then (return explicit_ok)))
+    (return star_ok)))
+
+(fn http_req_accepts_encoding (params (read req HttpRequest) (w encoding Str)) (ret Bool)
+  (body
+    (let (1 ae) (dbuf_new U8 32))
+    (defer (dbuf_free ae))
+    (if (notb (http_headers_get_str (read (field req headers)) "Accept-Encoding" (inout ae)))
+      (then (return false)))
+    (return (http_accept_encoding_has (read ae) encoding))))
+
+(fn http_req_accepts_gzip (params (read req HttpRequest)) (ret Bool)
+  (body (return (http_req_accepts_encoding (read req) "gzip"))))
+
+(fn http_req_accepts_zstd (params (read req HttpRequest)) (ret Bool)
+  (body (return (http_req_accepts_encoding (read req) "zstd"))))
+
+; Compresses resp.body in place with gzip (RFC 1952) and adds Content-Encoding
+; and Vary: Accept-Encoding headers.
+(fn http_resp_compress_gzip (params (inout resp HttpResponse) (w level U32)) (ret Unit)
+  (body
+    (let (1 gz) (dbuf_new U8 256))
+    (defer (dbuf_free gz))
+    (gzip_compress (read (field resp body)) level (inout gz))
+    (dbuf_clear (field resp body))
+    (buf_push_buf (inout (field resp body)) (read gz))
+    (http_resp_add_header (inout resp) "Content-Encoding" "gzip")
+    (if (notb (http_headers_has_str (read (field resp headers)) "Vary"))
+      (then (http_resp_add_header (inout resp) "Vary" "Accept-Encoding")))))
+
+; Compresses resp.body in place with zlib/deflate (RFC 1950) and adds headers.
+(fn http_resp_compress_deflate (params (inout resp HttpResponse) (w level U32)) (ret Unit)
+  (body
+    (let (1 z) (dbuf_new U8 256))
+    (defer (dbuf_free z))
+    (zlib_compress (read (field resp body)) level (inout z))
+    (dbuf_clear (field resp body))
+    (buf_push_buf (inout (field resp body)) (read z))
+    (http_resp_add_header (inout resp) "Content-Encoding" "deflate")
+    (if (notb (http_headers_has_str (read (field resp headers)) "Vary"))
+      (then (http_resp_add_header (inout resp) "Vary" "Accept-Encoding")))))
+
+; Compresses resp.body in place with Zstandard (RFC 8878) and adds headers.
+(fn http_resp_compress_zstd (params (inout resp HttpResponse) (w level U32)) (ret Unit)
+  (body
+    (let (1 z) (dbuf_new U8 256))
+    (defer (dbuf_free z))
+    (zstd_compress (read (field resp body)) level (inout z))
+    (dbuf_clear (field resp body))
+    (buf_push_buf (inout (field resp body)) (read z))
+    (http_resp_add_header (inout resp) "Content-Encoding" "zstd")
+    (if (notb (http_headers_has_str (read (field resp headers)) "Vary"))
+      (then (http_resp_add_header (inout resp) "Vary" "Accept-Encoding")))))
+
+; Negotiates Content-Encoding against req's Accept-Encoding header. Compresses
+; resp.body (preferring zstd > gzip > deflate) only when body length >= min_bytes
+; and compression reduces size; returns true if the body was compressed.
+(fn http_resp_compress_auto (params (read req HttpRequest) (inout resp HttpResponse) (w min_bytes U32) (w level U32)) (ret Bool)
+  (body
+    (let (w orig_len) (dbuf_len (field resp body)))
+    (if (lt32 orig_len min_bytes) (then (return false)))
+    (if (http_headers_has_str (read (field resp headers)) "Content-Encoding") (then (return false)))
+    (let (1 out) (dbuf_new U8 256))
+    (defer (dbuf_free out))
+    (var enc_kind U32 0)
+    (if (http_req_accepts_zstd (read req))
+      (then
+        (zstd_compress (read (field resp body)) level (inout out))
+        (assign enc_kind 3))
+      (else
+        (if (http_req_accepts_gzip (read req))
+          (then
+            (gzip_compress (read (field resp body)) level (inout out))
+            (assign enc_kind 1))
+          (else
+            (if (http_req_accepts_encoding (read req) "deflate")
+              (then
+                (zlib_compress (read (field resp body)) level (inout out))
+                (assign enc_kind 2)))))))
+    (if (orb (eq32 enc_kind 0) (ge32 (dbuf_len out) orig_len)) (then (return false)))
+    (dbuf_clear (field resp body))
+    (buf_push_buf (inout (field resp body)) (read out))
+    (if (eq32 enc_kind 3) (then (http_resp_add_header (inout resp) "Content-Encoding" "zstd")))
+    (if (eq32 enc_kind 1) (then (http_resp_add_header (inout resp) "Content-Encoding" "gzip")))
+    (if (eq32 enc_kind 2) (then (http_resp_add_header (inout resp) "Content-Encoding" "deflate")))
+    (if (notb (http_headers_has_str (read (field resp headers)) "Vary"))
+      (then (http_resp_add_header (inout resp) "Vary" "Accept-Encoding")))
+    (return true)))
+
+; Decodes a "gzip", "x-gzip", "deflate" (zlib), or "zstd" Content-Encoding
+; response body in place (bounded by max_out bytes); other encodings are left
+; untouched.
+(fn http_resp_decode_body (params (inout resp HttpResponse) (w max_out U32)) (ret ResUnit)
+  (body
+    (let (1 enc) (dbuf_new U8 16))
+    (defer (dbuf_free enc))
+    (let (w has) (http_headers_get_str (read (field resp headers)) "Content-Encoding" (inout enc)))
+    (var kind U32 0)
+    (if has
+      (then
+        (let (w sp) (http_trim_ows (read enc) 0 (dbuf_len enc)))
+        (if (orb (http_span_eq_ci_str (read enc) sp "gzip") (http_span_eq_ci_str (read enc) sp "x-gzip")) (then (assign kind 1)))
+        (if (http_span_eq_ci_str (read enc) sp "deflate") (then (assign kind 2)))
+        (if (http_span_eq_ci_str (read enc) sp "zstd") (then (assign kind 3)))))
+    (if (eq32 kind 0) (then (return OkUnit)))
+    (let (1 out) (dbuf_new U8 4096))
+    (defer (dbuf_free out))
+    (var r ResUnit OkUnit)
+    (if (eq32 kind 1)
+      (then (assign r (gzip_decompress (read (field resp body)) max_out (inout out))))
+      (else
+        (if (eq32 kind 2)
+          (then (assign r (zlib_decompress (read (field resp body)) max_out (inout out))))
+          (else (assign r (zstd_decompress (read (field resp body)) max_out (inout out)))))))
+    (if (res_unit_is_ok r)
+      (then
+        (dbuf_clear (field resp body))
+        (buf_push_buf (inout (field resp body)) (read out))))
+    (return r)))
+
 ; Executes an arbitrary HTTP/1.1 request against `url` ("http://host[:port]/path")
 ; with socket SO_RCVTIMEO/SO_SNDTIMEO timeouts, custom headers, body, and either
 ; Content-Length or chunked transfer encoding.
@@ -1544,6 +1742,8 @@
         (http_headers_add_buf (inout (field req headers)) (read hn) (read hv))))
     (if (notb (http_headers_has_str (read (field req headers)) "Connection"))
       (then (http_req_add_header (inout req) "Connection" "close")))
+    (if (notb (http_headers_has_str (read (field req headers)) "Accept-Encoding"))
+      (then (http_req_add_header (inout req) "Accept-Encoding" "gzip, zstd")))
     (match (tcp_connect_buf (read host) port)
       ((Err e) (return (Err e)))
       ((Ok sock)
@@ -1563,7 +1763,13 @@
         (if (notb (res_unit_is_ok sres)) (then (return (Err (res_unit_err sres)))))
         (var max_b U32 (get cfg max_resp_bytes))
         (if (eq32 max_b 0) (then (assign max_b 8388608)))
-        (return (http_read_response (inout sock) max_b))))))
+        (match (http_read_response (inout sock) max_b)
+          ((Err e) (return (Err e)))
+          ((Ok resp)
+            (let (w dr) (http_resp_decode_body (inout resp) max_b))
+            (if (notb (res_unit_is_ok dr))
+              (then (http_resp_free resp) (return (Err (res_unit_err dr)))))
+            (return (Ok resp))))))))
 
 (fn http_request (params (read url (DynBuf U8)) (1 req HttpRequest)) (ret (Res HttpResponse))
   (body

@@ -215,28 +215,7 @@
 ; place (at most max_out bytes); other encodings are left untouched. Headers
 ; (Content-Encoding, Content-Length) are not rewritten.
 (fn https_decode_body (params (inout resp HttpResponse) (w max_out U32)) (ret ResUnit)
-  (body
-    (let (1 enc) (dbuf_new U8 16))
-    (let (w has) (http_headers_get_str (read (field resp headers)) "Content-Encoding" (inout enc)))
-    (var kind U32 0)
-    (if has
-      (then
-        (let (w sp) (StrSpan 0 (dbuf_len enc)))
-        (if (orb (http_span_eq_ci_str (read enc) sp "gzip") (http_span_eq_ci_str (read enc) sp "x-gzip")) (then (assign kind 1)))
-        (if (http_span_eq_ci_str (read enc) sp "deflate") (then (assign kind 2)))))
-    (dbuf_free enc)
-    (if (eq32 kind 0) (then (return OkUnit)))
-    (let (1 out) (dbuf_new U8 4096))
-    (var r ResUnit OkUnit)
-    (if (eq32 kind 1)
-      (then (assign r (gzip_decompress (read (field resp body)) max_out (inout out))))
-      (else (assign r (zlib_decompress (read (field resp body)) max_out (inout out)))))
-    (if (res_unit_is_ok r)
-      (then
-        (dbuf_clear (field resp body))
-        (buf_push_buf (inout (field resp body)) (read out))))
-    (dbuf_free out)
-    (return r)))
+  (body (return (http_resp_decode_body (inout resp) max_out))))
 
 ; ---- Client -------------------------------------------------------------------
 

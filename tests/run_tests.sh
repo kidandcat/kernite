@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=81
+TOTAL=82
 
 check_no_runtime() {
     local cfile="$1"
@@ -1581,7 +1581,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 28 modules)
+# 27. std_all_combined_and_diamond_import (all 29 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1604,6 +1604,7 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "$REL_TO_ROOT/std/dns.kn")
 (import "std/tls.kn")
 (import "$REL_TO_ROOT/std/deflate.kn")
+(import "std/compress.kn")
 (import "std/regex.kn")
 (import "$REL_TO_ROOT/std/bignum.kn")
 (import "std/rsa.kn")
@@ -1818,7 +1819,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (28 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (29 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -5676,6 +5677,79 @@ unit_suite 80 thread_trap_test "6 passed, 0 failed" "thread_trap_isolation (thre
 # in std/ws.kn: URL parser, full loopback session (text/binary/fragments/ping/pong/close),
 # untrusted root rejection, and 400 rejection of plain HTTP over TLS.
 unit_suite 81 wss_test "4 passed, 0 failed" "std_wss (wss:// over TLS 1.3 + X.509, URL parser, loopback text/binary/fragments/ping/pong/close, cert & HTTP-400 reject)"
+
+# 82. compress_http_test: std/compress.kn (XXH64, DEFLATE/zlib/gzip + RFC 8878
+# Zstandard zero-stdio/POSIX) + HTTP Accept-Encoding/Content-Encoding integration
+# + live compatibility check against Python's standard `gzip` module.
+unit_suite 82 compress_http_test "5 passed, 0 failed" "std_compress_http (XXH64, gzip/zlib/deflate/zstd roundtrip + Python zstd L19 vector, HTTP Accept-Encoding/Content-Encoding gzip/zstd/identity)"
+cat > "$OUT_DIR/compress_interop.kn" <<'EOF'
+(import "std/compress.kn")
+(import "std/http.kn")
+(import "std/fs.kn")
+(import "std/io.kn")
+(fn main (params) (ret U32)
+  (body
+    (let (1 out_path) (dbuf_new U8 128))
+    (defer (dbuf_free out_path))
+    (if (notb (cli_arg_push 1 (inout out_path))) (then (return 2)))
+    (let (1 resp) (http_resp_new 200))
+    (defer (http_resp_free resp))
+    (http_resp_add_header (inout resp) "Content-Type" "application/json")
+    (let (1 payload) (dbuf_new U8 1024))
+    (defer (dbuf_free payload))
+    (for (_i 0..12)
+      (buf_push_str (inout payload) "{\"lang\":\"Kernite\",\"encoding\":\"gzip\",\"ok\":true}\n"))
+    (http_resp_set_body_buf (inout resp) (read payload))
+    (http_resp_compress_gzip (inout resp) 6)
+    (let (1 wire) (dbuf_new U8 1024))
+    (defer (dbuf_free wire))
+    (http_write_response (read resp) (inout wire))
+    (if (notb (res_unit_is_ok (fs_write_file_all_buf (read out_path) (read wire)))) (then (return 3)))
+    (return 0)))
+EOF
+"$KERNC" build "$OUT_DIR/compress_interop.kn" -o "$OUT_DIR/compress_interop.c"
+compile_c "$OUT_DIR/compress_interop.c" "$OUT_DIR/compress_interop"
+run_bin "$OUT_DIR/compress_interop" "$OUT_DIR/http_gzip.wire"
+python3 - "$OUT_DIR/http_gzip.wire" <<'PYEOF'
+import gzip, sys
+raw = open(sys.argv[1], "rb").read()
+head, body = raw.split(b"\r\n\r\n", 1)
+assert b"Content-Encoding: gzip" in head, f"missing header: {head!r}"
+assert b"Vary: Accept-Encoding" in head, f"missing Vary: {head!r}"
+want = b'{"lang":"Kernite","encoding":"gzip","ok":true}\n' * 12
+got = gzip.decompress(body)
+assert got == want, f"gzip mismatch: {got!r} != {want!r}"
+assert len(body) < len(want), f"expected compression: {len(body)} >= {len(want)}"
+PYEOF
+cat > "$OUT_DIR/compress_zero_rt.kn" <<'EOF'
+(import "std/compress.kn")
+(fn main (params) (ret U32)
+  (body
+    (let (1 s) (buf_from_str "zero-stdio-posix-zstd-check-zero-stdio-posix-zstd-check"))
+    (defer (dbuf_free s))
+    (let (1 z) (dbuf_new U8 64))
+    (defer (dbuf_free z))
+    (zstd_compress (read s) 6 (inout z))
+    (let (1 b) (dbuf_new U8 64))
+    (defer (dbuf_free b))
+    (if (andb (res_unit_is_ok (zstd_decompress (read z) 256 (inout b))) (buf_eq (read s) (read b)))
+      (then (return 42))
+      (else (return 1)))))
+EOF
+"$KERNC" build "$OUT_DIR/compress_zero_rt.kn" -o "$OUT_DIR/compress_zero_rt.c"
+if grep -Eq "_POSIX_C_SOURCE|<stdio\.h>" "$OUT_DIR/compress_zero_rt.c"; then
+    echo "FAIL: std/compress.kn emitted POSIX or stdio headers" >&2
+    exit 1
+fi
+compile_c "$OUT_DIR/compress_zero_rt.c" "$OUT_DIR/compress_zero_rt" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+run_bin "$OUT_DIR/compress_zero_rt"
+cz_rc=$?
+set -e
+if [ "$cz_rc" -ne 42 ]; then
+    echo "FAIL: compress_zero_rt returned $cz_rc, expected 42" >&2
+    exit 1
+fi
 
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
