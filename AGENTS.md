@@ -65,7 +65,9 @@ $K lsp                                           # Language Server (stdin/stdout
 (enum Shape (Dot Point) (Rect Point Point))       ; tagged union; add `linear` if a payload is linear
 (enum (Opt T) (Some T) (None))                    ; generic: (Opt U32), (Opt Point)... one C type per instance
 (struct (Pair A B) (a A) (b B))                   ; generic struct; std/result.kn has (Opt T) and (Res T)
+(const MAX_CONNS U32 1024)                        ; module constant (U8..I64, F64, Bool, Str, Nat)
 (fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) (body ...))
+(fn (id T) (params (~ x T)) (ret T) (body (return x))) ; generic fn: inferred `(id x)`, explicit `((id U64) 5)`, Fn value `(@ id U32)`
 (def name (params (w n Nat)) (ret Nat) expr)      ; compile-time only (erased), total, structurally recursive
 (theorem name (params ...) (ret (Eq Nat a b)) proof)
 (inductive Or (params (0 A Prop) (0 B Prop)) (ret Prop) (inl (a A)) (inr (b B)))  ; logic only, erased
@@ -79,18 +81,20 @@ Statements inside `(body ...)`:
 | `(var x T init)` / `(assign x v)` | mutable local |
 | `(get p f)` / `(set! p f v)` | read / write a struct field of place `p` |
 | `(setf s f v)` | functional update: new struct with field `f` replaced (consumes `s` if linear) |
-| `(unpack s (a b ...))` | destructure a struct into its fields (consumes `s`) |
-| `(try x e [cleanup...])` | `e` is a two-variant enum: bind the success payload to `x`, or run cleanup and return the failure in the fn's return type |
+| `(unpack s (a b ...))` / `(unpack s (:f1 a :f2 b))` | destructure a struct positionally or by field name (consumes `s`; named unpack may omit non-linear fields) |
+| `(defer stmt...)` | QTT-verified LIFO cleanup run on every scope exit (`return`, `break`, `continue`, `try`, block end) |
+| `(dbuf_borrow_read b i x ...)` / `(dbuf_borrow_mut b i x ...)` | scoped bounds-checked borrow of `b[i]` freezing `b` for the block; inline place form is `(at b i)` in `(read (at b i))`, `(inout (at b i))`, `(get (at b i) f)`, `(set! (at b i) f v)` |
+| `(try x e [cleanup...])` | `e` is a two-variant enum: bind the success payload to `x`, or run active `defer`s + cleanup and return the failure in the fn's return type |
 | `(match x ((V a b) ...) (_ ...))` | exhaustive over the enum's variants; `_` is the wildcard clause |
 | `(if c (then ...) [(else ...)])` | `c` is a `Bool` variable or call; `else` is optional |
-| `(while c ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; a call in `c` is re-evaluated every iteration; `i : Fin n` in `for` |
+| `(while c ...)`, `(for (i 0..n) ...)`, `(for (i a b) ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; `0..n` / `a..b` / `a .. b` / `a b` / integer `n` iterate `[start, end)` with `end` evaluated once; `(for (i n) ...)` with `Nat`/literal gives `i : Fin n` |
 | `(local a (Array N T) init)`, `(arr_get a i [h])`, `(arr_set a i v [h])` | stack arrays: the index is a `Fin N`, or a `Nat` with a proof `h : Lt i N` |
 | `(if_lt (h i n) (then ...) (else ...))` | runtime comparison that binds the proof `h : Lt i n` in `then` |
 | `(return x)` / `(return)` | |
 
-Constructors are called like fns: `(Point 1 2)`, `(Rect p0 p1)`, `(Stack items 0)`; nullary variants are bare atoms: `None`.
+Constructors are called like fns positionally `(Point 1 2)` or by field name `(Point :y 2 :x 1)` (order-independent, all fields required, works with generics `(Pair :b "hi" :a 1)`); nullary variants are bare atoms: `None`.
 
-**Generics** (`std/result.kn`: `(enum (Opt T) (Some T) (None))`, `(enum (Res T) (Ok T) (Err ErrCode))`): write the instance as a type, `(ret (Res U32))`, `(params (1 f (Res File)))`, `(dbuf_new (Opt U8) 4)`. Constructors are the shared variant names; the instance comes from the expected type (let/var annotation, fn argument, return value, `dbuf_push`, `match` scrutinee) or from an argument whose field type is the parameter: `(return (Err ErrIo))` and `(Some x)` just work, but `(let (w x) None)` needs `(let (w x (Opt U32)) None)` (E0402). Untyped literals are `U32`: `(let (w c (Opt U8)) (Some 'a'))`. `(Res File)` is linear because `File` is. There are no generic `fn`s.
+**Generics** (`std/result.kn`: `(enum (Opt T) (Some T) (None))`, `(enum (Res T) (Ok T) (Err ErrCode))`): write the instance as a type, `(ret (Res U32))`, `(params (1 f (Res File)))`, `(dbuf_new (Opt U8) 4)`. Constructors are the shared variant names; the instance comes from the expected type (let/var annotation, fn argument, return value, `dbuf_push`, `match` scrutinee) or from an argument whose field type is the parameter: `(return (Err ErrIo))` and `(Some x)` just work, but `(let (w x) None)` needs `(let (w x (Opt U32)) None)` (E0402). Untyped literals are `U32`: `(let (w c (Opt U8)) (Some 'a'))`. `(Res File)` is linear because `File` is. Generic `fn`s `(fn (f A B) (params (~ x A) (w g (Fn (A) B))) (ret B) ...)` infer type parameters from arguments and expected return type (`(f x g)`), accept explicit type arguments `((f U32 U64) 5 g)`, and yield first-class `Fn` values via `(@ f U32 U64)`.
 
 **Fn values and closures** (`tests/unit/fn_test.kn`): `(Fn (U32 (read P) (inout Q)) R)` is a pointer to a top-level fn with those parameter modes. A fn name is a value: `(let (w f) inc)`, `(map_in_place (inout b) dbl)`, `(Some inc)`. Call a local, parameter or `var` of `Fn` type like a fn: `(f x)`, `(code (inout (field cl env)) 5)`. Same arity, modes, exclusivity and linearity checks as a direct call. A `Fn` has no environment and is copyable. For a closure, declare the environment explicitly:
 ```lisp

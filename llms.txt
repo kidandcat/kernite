@@ -31,6 +31,7 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 
 ## Optional
 
-- [selfhost/](selfhost/): the self-hosted compiler (11 modules, 19,209 lines of Kernite), the largest body of idiomatic code
+- [selfhost/](selfhost/): the self-hosted compiler (11 modules, 21,130 lines of Kernite), the largest body of idiomatic code
 - [tests/unit/std_str_test.kn](tests/unit/std_str_test.kn): native unit tests run with `kernc test`
-- [tests/run_tests.sh](tests/run_tests.sh): full 69-group test suite
+- [tests/unit/defer_test.kn](tests/unit/defer_test.kn), [tests/unit/gen_fn_test.kn](tests/unit/gen_fn_test.kn), [tests/unit/dbuf_borrow_test.kn](tests/unit/dbuf_borrow_test.kn), [tests/unit/for_range_test.kn](tests/unit/for_range_test.kn), and [tests/unit/const_named_test.kn](tests/unit/const_named_test.kn): v0.9.0 ergonomics (`defer`, generic `fn`s, `(at buf i)`/`dbuf_borrow_*`, range `for`, `const`, named structs/unpack)
+- [tests/run_tests.sh](tests/run_tests.sh): full 77-group test suite
