@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**29 modules, 28,515 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**29 modules, 28,505 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -12,7 +12,7 @@ Pure Kernite standard library (**29 modules, 28,515 lines**) with no `extern` ca
    * `std/crypto.kn` stays pure ISO C99 (uses `/dev/urandom` via `<stdio.h>` in `crypto_random_bytes`; zero `_POSIX_C_SOURCE` and zero network dependency).
    * `#define _POSIX_C_SOURCE 200112L`, `<unistd.h>`, `<sys/time.h>`, `<time.h>`, `<poll.h>`, `<pthread.h>`, and `<math.h>` are emitted only when a program uses primitives that require them.
 4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`, `adler32_*`, `gzip_*`, `zlib_*`, `inflate_*`, `deflate_*`, `regex_*`, `bn_*`, `rsa_*`, `ec_*`, `ecdsa_*`, `pki_*`, `base64_*`, `der_*`, `x509_*`, `certpool_*`, `https_*`, `poll_*`, `nbio_*`, `env_*`, `sig_*`, `sha1_*`, `ws_*`, `chan_*`, `cpu_count`, `sleep_ms`, `thread_*`, `chunk_*`, `par_*`, `threadpool_*`, `computepool_*`), plus `xxh64_*`, `zstd_*`, `compress_*`, `decompress_*`, and `wss_*`, so all **29 modules** can be imported together with diamond deduplication.
-5. **UB-free C99**: total arithmetic and shifts, native wrapping `U64` in `std/sha512.kn`, Poly1305 in 13×10-bit `U32` limbs, $\mathbb{F}_{2^{255}-19}$ in 32 radix-$2^8$ limbs in `std/curve25519.kn`, overflow-checked decimal/hex/calendar parsing, explicit `max_out` decompression bounds, linear-time regex matching, constant-time secret comparisons (`crypto_ct_eq`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `ed_point_cmov`), canonical Ed25519 validation ($S < \ell$, $y < p$), DNS compression jump limits (max 64), and CRC32 page/WAL integrity checks.
+5. **UB-free C99**: total arithmetic and shifts, native wrapping `U64` in `std/sha512.kn`, Poly1305 in 13×10-bit `U32` limbs, $\mathbb{F}_{2^{255}-19}$ in 32 radix-$2^8$ limbs in `std/curve25519.kn`, overflow-checked decimal/hex/calendar parsing, explicit `max_out` decompression bounds, linear-time regex matching, type-checked constant-time `(Secret T)` comparisons & selects (`crypto_ct_eq`, `crypto_ct_eq_secret`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `fe_reduce_once`, `x25519_is_zero`, `ed_point_cmov`) plus DSE-immune `secure_zero` wiping of ephemeral keys and round-key buffers, canonical Ed25519 validation ($S < \ell$, $y < p$), DNS compression jump limits (max 64), and CRC32 page/WAL integrity checks.
 
 ---
 
@@ -26,7 +26,7 @@ Pure Kernite standard library (**29 modules, 28,515 lines**) with no `extern` ca
 | [`json.kn`](json.kn) | 1,454 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors, and compact/pretty serializer |
 | [`io.kn`](io.kn) | 192 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
 | [`fs.kn`](fs.kn) | 304 | `result.kn`, `str.kn` | Linear `(Res File)`, read/write/append/copy/remove, and path utilities |
-| [`crypto.kn`](crypto.kn) | 1,864 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `crypto_ct_eq`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 + AEAD (RFC 8439) |
+| [`crypto.kn`](crypto.kn) | 1,873 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `(Secret T)` `crypto_ct_eq`/`crypto_ct_eq_secret`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (`ct_select`) + AEAD (RFC 8439) with `secure_zero` |
 | [`sha512.kn`](sha512.kn) | 461 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 180-4 SHA-512 and SHA-384, HMAC-SHA-512 and HMAC-SHA-384 (RFC 4231) on native `U64` |
 | [`aes.kn`](aes.kn) | 782 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 197 AES-128 and AES-256 (block + key expansion) and NIST SP 800-38D GHASH + AES-128/256-GCM |
 | [`curve25519.kn`](curve25519.kn) | 1,214 | `result.kn`, `str.kn`, `sha512.kn` *(zero-stdio/POSIX)* | $\mathbb{F}_{2^{255}-19}$ arithmetic in 32 limbs, RFC 7748 X25519, and RFC 8032 Ed25519 (`EdPoint linear`) |
@@ -124,7 +124,7 @@ Pure Kernite standard library (**29 modules, 28,515 lines**) with no `extern` ca
 * **SHA-256 (FIPS 180-4)**: `Sha256Digest`, `Sha256State linear`, `sha256_init`, `sha256_update_byte`, `sha256_update_buf`, `sha256_update_str`, `sha256_final`, `sha256_buf`, `sha256_str`, `sha256_digest_eq`, `sha256_digest_to_bytes`, `sha256_digest_to_hex`.
 * **HMAC-SHA-256 (RFC 2104)**: `hmac_sha256_buf`, `hmac_sha256_str`.
 * **Base64 and SHA-1**: `base64_encode`, `base64_decode`/`base64_decode_span` (strict, padding-aware), `sha1_buf`, `sha1_str`, `sha1_hex` (RFC 3174; intended only for RFC 6455 `Sec-WebSocket-Accept`).
-* **Entropy, hex, and constant-time comparison**: `crypto_random_bytes` (`/dev/urandom` via ISO C99 `<stdio.h>`), `crypto_ct_eq`, `crypto_hex_encode`, `crypto_hex_decode_buf`, `crypto_hex_decode_str`.
+* **Entropy, hex, and constant-time comparison**: `crypto_random_bytes` (`/dev/urandom` via ISO C99 `<stdio.h>`), `crypto_ct_eq` (backed by `(Secret U64)` + `ct_is_zero`), `crypto_ct_eq_secret (read a (DynBuf (Secret U8))) (read b (DynBuf (Secret U8))) -> (Secret U64)`, `crypto_hex_encode`, `crypto_hex_decode_buf`, `crypto_hex_decode_str`. Temporary HMAC/HKDF/PBKDF2/Poly1305/ChaCha20-Poly1305 key buffers are wiped via `secure_zero` before freeing.
 * **Key derivation**: `hkdf_sha256_extract`, `hkdf_sha256_expand` (RFC 5869, max `255 * 32 = 8160` bytes), `pbkdf2_hmac_sha256` (RFC 2898 / RFC 6070).
 * **Authenticated encryption (RFC 8439)**: `chacha20_block`, `chacha20_xor`, `poly1305_mac` (13×10-bit limbs in `U32`), `aead_chacha20_poly1305_encrypt`, `aead_chacha20_poly1305_decrypt` (constant-time tag verification before writing plaintext).
 
@@ -132,16 +132,16 @@ Pure Kernite standard library (**29 modules, 28,515 lines**) with no `extern` ca
 
 * **`U64` byte helpers** (built on native `U64` arithmetic: `add64`, `xor64`, `shr64`, ...): `u64_rotr`, `u64_from_be_buf`, `u64_push_be`. Round constants are stored on `Sha512State.k` and message length is tracked as a `U64` byte count.
 * **SHA-512 and SHA-384 (FIPS 180-4)**: `Sha512Digest`, `Sha384Digest`, `Sha512State linear`, `sha512_init`, `sha384_init`, `sha512_update_byte`, `sha512_update_buf`, `sha512_update_str`, `sha512_final`, `sha384_final`, `sha512_buf`, `sha512_str`, `sha384_buf`, `sha384_str`, `sha512_digest_eq`, `sha384_digest_eq`, `sha512_digest_to_bytes`, `sha384_digest_to_bytes`, `sha512_digest_to_hex`, `sha384_digest_to_hex`.
-* **HMAC-SHA-512 / HMAC-SHA-384 (RFC 4231)**: `hmac_sha512_buf`, `hmac_sha512_str`, `hmac_sha384_buf`, `hmac_sha384_str`.
+* **HMAC-SHA-512 / HMAC-SHA-384 (RFC 4231)**: `hmac_sha512_buf`, `hmac_sha512_str`, `hmac_sha384_buf`, `hmac_sha384_str` (wiping `kblock`, `ipad`, `opad`, and inner digest buffers via `secure_zero`).
 
 ### `std/aes.kn` (zero-stdio, zero-POSIX)
 
 * **AES-128 and AES-256 block cipher (FIPS 197)**: `aes128_expand_key`, `aes256_expand_key`, `aes128_encrypt_block`, `aes128_decrypt_block`, `aes256_encrypt_block`, `aes256_decrypt_block`.
-* **AES-GCM AEAD (NIST SP 800-38D)**: `aes_gcm_gf128_mul`, `aes_gcm_ghash`, `aes128_gcm_encrypt`, `aes128_gcm_decrypt`, `aes256_gcm_encrypt`, `aes256_gcm_decrypt` (12-byte nonce, arbitrary AAD, constant-time 16-byte tag verification before writing plaintext).
+* **AES-GCM AEAD (NIST SP 800-38D)**: `aes_gcm_gf128_mul` (hardened with `ct_barrier`), `aes_gcm_ghash`, `aes128_gcm_encrypt`, `aes128_gcm_decrypt`, `aes256_gcm_encrypt`, `aes256_gcm_decrypt` (12-byte nonce, arbitrary AAD, `(Secret U64)` constant-time 16-byte tag verification before writing plaintext, `secure_zero` on round keys and keystream/hash intermediates).
 
 ### `std/curve25519.kn` (zero-stdio, zero-POSIX)
 
-* **X25519 (RFC 7748)**: `x25519` (32B scalar + 32B `u` coordinate → 32B shared secret), `x25519_base` (32B scalar → 32B public key), `x25519_is_zero` (constant-time all-zero point check).
+* **X25519 (RFC 7748)**: `x25519` (32B scalar + 32B `u` coordinate → 32B shared secret; `fe_cswap`/`fe_cmov`/`fe_reduce_once` hardened with `(Secret T)` + `ct_select` and `secure_zero` scalar/ladder cleanup), `x25519_base` (32B scalar → 32B public key), `x25519_is_zero` (`(Secret U64)` constant-time all-zero point check).
 * **Ed25519 (RFC 8032)**: `EdPoint linear` (`ed_point_new_identity`, `ed_point_new_base`, `ed_point_free`, `ed_point_clone`, `ed_point_add`, `ed_point_scalarmult`, `ed_point_encode`, `ed_point_decode`), `ed25519_public_key`, `ed25519_sign`, `ed25519_verify` (returns `(Res Bool)`, enforces canonical $S < \ell$ and $y < p$, rejects $x = 0$ with sign bit `1`).
 
 ### `std/net.kn`
@@ -169,7 +169,7 @@ Pure Kernite standard library (**29 modules, 28,515 lines**) with no `extern` ca
 ### `std/tls.kn`
 
 * **Cipher suites (RFC 8446)**: `tls13_cs_aes128_gcm` (`4865` / `0x1301`), `tls13_cs_chacha20_poly1305` (`4867` / `0x1303`).
-* **Linear types**: `TlsClientPending`, `(Res TlsClientPending)`, `TlsServerPending`, `(Res TlsServerPending)`, `TlsConn`, `(Res TlsConn)` (`tls_client_pending_free`, `res_tls_client_pending_free`, `tls_server_pending_free`, `res_tls_server_pending_free`, `tls_close`, `res_tls_conn_free`).
+* **Linear types**: `TlsClientPending`, `(Res TlsClientPending)`, `TlsServerPending`, `(Res TlsServerPending)`, `TlsConn`, `(Res TlsConn)` (`tls_client_pending_free`, `res_tls_client_pending_free`, `tls_server_pending_free`, `res_tls_server_pending_free`, `tls_close`, `res_tls_conn_free` — all wiping ephemeral private keys, shared secrets, and traffic keys/IVs with `secure_zero` before freeing).
 * **Key schedule & record layer**: `tls13_hkdf_expand_label`, `tls13_derive_secret`, `tls13_early_secret`, `tls13_handshake_secret`, `tls13_master_secret`, `tls13_derive_traffic_keys`, `tls13_finished_verify_data`, `tls13_make_nonce`, `tls13_record_encrypt`, `tls13_record_decrypt`.
 * **Ed25519 X.509 DER certificates**: `tls13_build_ed25519_cert_der`, `tls13_extract_ed25519_pubkey_der`.
 * **Handshake and application data**: `tls_client_start`, `tls_server_respond`, `tls_client_finish`, `tls_server_finish`, `tls_client_connect_ed25519` (verifies `CertificateVerify` + `Finished` + pinned Ed25519 key), `tls_conn_cipher_suite`, `tls_send_app_data`, `tls_recv_app_data` (skips post-handshake `NewSessionTicket`), `tls_send_close_notify`.
