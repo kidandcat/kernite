@@ -35,7 +35,7 @@
 ; Fields of struct `d` from kid `start` on, registered under `name`. A
 ; generic instance (gen = its template) resolves the type parameters through
 ; `ctx` and becomes linear when a field is linear.
-(fn decl_struct (params (inout c Comp) (w d U32) (w name U32) (w start U32) (w linear Bool) (w ctx Ctx) (w gen U32)) (ret Bool)
+(fn decl_struct (params (inout c Comp) (w d U32) (w name U32) (w start U32) (w linear Bool) (w ctx Ctx) (w gen U32) (w gen_args_start U32)) (ret Bool)
   (body
     (let (w len) (sexp_list_len (read c) d))
     (let (w is_inst) (ne32 gen (none_id)))
@@ -114,7 +114,7 @@
     (if _a47 (then (dbuf_free cf) (return false)) (else))
     (let (w _a48) (dbuf_len (field c struct_fields)))
     (let (w flen) (sub32 _a48 fstart))
-    (let (w sd) (StructDefNode name fstart flen lin gen))
+    (let (w sd) (StructDefNode name fstart flen lin gen gen_args_start))
     (dbuf_push (field c structs) sd)
     (let (w snc) (c_ident_span (inout c) name))
     (let (1 out) (dbuf_new U8 128))
@@ -130,7 +130,7 @@
 
 ; Variants of enum `d` from kid `start` on, registered under `name` (see
 ; decl_struct for generic instances).
-(fn decl_enum (params (inout c Comp) (w d U32) (w name U32) (w start U32) (w linear Bool) (w ctx Ctx) (w gen U32)) (ret Bool)
+(fn decl_enum (params (inout c Comp) (w d U32) (w name U32) (w start U32) (w linear Bool) (w ctx Ctx) (w gen U32) (w gen_args_start U32)) (ret Bool)
   (body
     (let (w len) (sexp_list_len (read c) d))
     (let (w is_inst) (ne32 gen (none_id)))
@@ -241,7 +241,7 @@
       (assign i _a80))
     (let (w _a81) (notb ok))
     (if _a81 (then (dbuf_free tag_buf) (dbuf_free union_buf) (return false)) (else))
-    (let (w ed) (EnumDefNode name vstart vidx lin gen))
+    (let (w ed) (EnumDefNode name vstart vidx lin gen gen_args_start))
     (dbuf_push (field c enums) ed)
     (let (1 out) (dbuf_new U8 256))
     (buf_push_str (inout out) "typedef enum {\n")
@@ -270,6 +270,42 @@
     (dbuf_free union_buf)
     (return true)))
 
+(fn decl_const (params (inout c Comp) (w d U32)) (ret Bool)
+  (body
+    (let (w len) (sexp_list_len (read c) d))
+    (if (ne32 len 4)
+      (then (err_at (inout c) d "expected (const Name Type value)") (return false)))
+    (let (w s_name) (sexp_list_get (read c) d 1))
+    (let (w s_ty) (sexp_list_get (read c) d 2))
+    (let (w s_val) (sexp_list_get (read c) d 3))
+    (let (w name) (check_name (inout c) s_name))
+    (if (get c has_err) (then (return false)))
+    (if (notb (ensure_fresh (inout c) s_name name)) (then (return false)))
+    (let (w tt) (elab_check_type (inout c) (ctx_empty) s_ty))
+    (if (get c has_err) (then (return false)))
+    (let (w ty) (core_eval (inout c) 0 tt))
+    (let (w tnd) (dbuf_get (field c vals) ty))
+    (var ok_ty Bool false)
+    (match (get tnd tag)
+      (VlU8 (assign ok_ty true))
+      (VlU32 (assign ok_ty true))
+      (VlInt (assign ok_ty true))
+      (VlF64 (assign ok_ty true))
+      (VlBool (assign ok_ty true))
+      (VlStr (assign ok_ty true))
+      (VlNat (assign ok_ty true))
+      (_))
+    (if (notb ok_ty)
+      (then (err_at (inout c) s_ty "const type must be a scalar (U8, U16, U32, U64, I32, I64, F64, Bool, Str, or Nat)") (return false)))
+    (let (w old_str) (get c used_str))
+    (let (w old_f64) (get c f64_used))
+    (let (w ar) (rt_typed_atom (inout c) s_val ty 1))
+    (set! c used_str old_str)
+    (set! c f64_used old_f64)
+    (if (get c has_err) (then (return false)))
+    (dbuf_push (field c consts) (ConstDef name ty (get ar term) (get ar c_span)))
+    (return true)))
+
 (fn toplevel_decl (params (inout c Comp) (w d U32)) (ret Bool)
   (body
     (let (w none) (none_id))
@@ -282,6 +318,7 @@
     (let (w _a7) (orb _a5 _a6))
     (if _a7 (then (let (w ok) (elab_def (inout c) d)) (return ok)) (else))
     (if (span_eq_str (read c) hsp "inductive") (then (return (elab_inductive (inout c) d))))
+    (if (span_eq_str (read c) hsp "const") (then (return (decl_const (inout c) d))))
     (let (w _a8) (span_eq_str (read c) hsp "c_include"))
     (if _a8
       (then
@@ -350,7 +387,7 @@
         (if _a23
           (then (err_at (inout c) d "struct must have at least one field") (return false))
           (else))
-        (let (w ok) (decl_struct (inout c) d name start linear (ctx_empty) (none_id)))
+        (let (w ok) (decl_struct (inout c) d name start linear (ctx_empty) (none_id) (none_id)))
         (return ok))
       (else))
     (let (w _a49) (span_eq_str (read c) hsp "enum"))
@@ -379,10 +416,10 @@
         (if _a56
           (then (err_at (inout c) d "enum must have at least one variant") (return false))
           (else))
-        (let (w ok) (decl_enum (inout c) d name start linear (ctx_empty) (none_id)))
+        (let (w ok) (decl_enum (inout c) d name start linear (ctx_empty) (none_id) (none_id)))
         (return ok))
       (else))
-    (err_at (inout c) d "expected a top-level (def ...), (theorem ...), (struct ...), (enum ...), (extern ...), (c_include ...), (import ...) or (fn ...)")
+    (err_at (inout c) d "expected a top-level (def ...), (theorem ...), (const ...), (struct ...), (enum ...), (extern ...), (c_include ...), (import ...) or (fn ...)")
     (return false)))
 
 (fn emit_bodies_with_args (params (read bodies (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
@@ -494,41 +531,45 @@
       (let (w _a108) (ge32 i nfn))
       (if _a108 (then (break)) (else))
       (let (w d) (dbuf_get fn_sexps i))
-      (let (w proto) (rt_register_fn (inout c) d false))
-      (let (w _a109) (get c has_err))
-      (if _a109 (then (assign ok false) (break)) (else))
-      (let (w _a110) (dbuf_len (field c fns)))
-      (let (w fn_idx) (sub32 _a110 1))
-      (let (w sig) (dbuf_get (field c fns) fn_idx))
-      (let (w _a111) (span_eq_str (read c) proto "int main(void)"))
-      (let (w _a112) (notb _a111))
-      (if _a112
+      (var is_gfn Bool false)
+      (if (ge32 (sexp_list_len (read c) d) 2)
+        (then (assign is_gfn (sexp_is_list (read c) (sexp_list_get (read c) d 1)))))
+      (if is_gfn
         (then
-          (let (1 pb) (dbuf_new U8 64))
-          (span_push_to (read c) (inout pb) proto)
-          (buf_push_str (inout pb) ";\n")
-          (buf_push_buf (inout (field c protos_c)) (read pb))
-          (dbuf_free pb))
-        (else))
-      (let (w _a113) (get sig name))
-      (let (w pf) (PendingFn d _a113 proto))
-      (dbuf_push (field c pending_fns) pf)
+          (if (notb (decl_gen_fn (inout c) d)) (then (assign ok false) (break))))
+        (else
+          (let (w proto) (rt_register_fn (inout c) d false))
+          (let (w _a109) (get c has_err))
+          (if _a109 (then (assign ok false) (break)) (else))
+          (let (w _a110) (dbuf_len (field c fns)))
+          (let (w fn_idx) (sub32 _a110 1))
+          (let (w sig) (dbuf_get (field c fns) fn_idx))
+          (let (w _a111) (span_eq_str (read c) proto "int main(void)"))
+          (let (w _a112) (notb _a111))
+          (if _a112
+            (then
+              (let (1 pb) (dbuf_new U8 64))
+              (span_push_to (read c) (inout pb) proto)
+              (buf_push_str (inout pb) ";\n")
+              (buf_push_buf (inout (field c protos_c)) (read pb))
+              (dbuf_free pb))
+            (else))
+          (let (w _a113) (get sig name))
+          (let (w pf) (PendingFn d _a113 proto (none_id) 0))
+          (dbuf_push (field c pending_fns) pf)))
       (let (w _a114) (add32 i 1))
       (assign i _a114))
     (dbuf_free fn_sexps)
     (let (w _a115) (notb ok))
     (if _a115 (then (return false)) (else))
-    (let (w npf) (dbuf_len (field c pending_fns)))
     (assign i 0)
-    (while true
-      (let (w _a116) (ge32 i npf))
-      (if _a116 (then (break)) (else))
+    (while (lt32 i (dbuf_len (field c pending_fns)))
       (let (w pf) (dbuf_get (field c pending_fns) i))
       (let (w _a117) (get pf sexp))
       (let (w _a118) (get pf name))
       (let (w _a119) (get pf proto))
       (set! c eval_site _a117)
-      (let (w _a120) (rt_check_fn_body (inout c) _a117 _a118 _a119))
+      (let (w _a120) (rt_check_fn_body (inout c) _a117 _a118 _a119 (get pf gen_fn) (get pf gen_args_start)))
       (let (w _a121) (notb _a120))
       ; Fn bodies are checked independently: record the error and go on with
       ; the next fn so one run reports every broken body (up to 20).
@@ -993,6 +1034,7 @@
     (let (w g) (sexp_head_is (read c) d "theorem")) (if g (then (return true)) (else))
     (let (w h) (sexp_head_is (read c) d "extern")) (if h (then (return true)) (else))
     (if (sexp_head_is (read c) d "inductive") (then (return true)))
+    (if (sexp_head_is (read c) d "const") (then (return true)))
     (return false)))
 
 ; True if the declared name starts with `filter` (an empty filter matches all).

@@ -58,6 +58,67 @@
         (let (w n) (none_id))
         (return n)))))
 
+; If `id` is a keyword atom `:field` (length >= 2, starting with ':'), returns
+; an interned span for `field` (without ':'), else none_id.
+(fn sexp_kw_field_span (params (inout c Comp) (w id U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w sp_id) (sexp_atom_span (read c) id))
+    (if (eq32 sp_id none) (then (return none)))
+    (let (w sp) (dbuf_get (field c spans) sp_id))
+    (let (w len) (get sp len))
+    (if (lt32 len 2) (then (return none)))
+    (let (w off) (get sp off))
+    (if (ne8 (dbuf_get (field c pool) off) ':') (then (return none)))
+    (return (pool_intern_slice (inout c) (add32 off 1) (sub32 len 1)))))
+
+; Builds an SkNum, SkNeg or SkAtom node from Comp.pool[off..off+len), copying
+; source position from `like`. Used to split `a..b` range tokens in `for`.
+(fn sexp_from_pool_slice (params (inout c Comp) (w like U32) (w off U32) (w len U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c sexps) like))
+    (let (w ln) (get nd line))
+    (let (w cl) (get nd col))
+    (let (w eln) (get nd eline))
+    (let (w ecl) (get nd ecol))
+    (let (w nl) (lex_number (read (field c pool)) off len))
+    (let (w id) (dbuf_len (field c sexps)))
+    (if (eq32 (get nl kind) 1)
+      (then
+        (if (get nl neg)
+          (then (dbuf_push (field c sexps) (SexpNode SkNeg ln cl (get nl lo) (get nl hi) eln ecl)))
+          (else (dbuf_push (field c sexps) (SexpNode SkNum ln cl (get nl lo) (get nl hi) eln ecl))))
+        (return id)))
+    (let (w sp) (pool_intern_slice (inout c) off len))
+    (dbuf_push (field c sexps) (SexpNode SkAtom ln cl sp 0 eln ecl))
+    (return id)))
+
+; Position of ".." inside atom `id`'s pool span (relative offset), or none_id.
+(fn sexp_atom_dotdot (params (read c Comp) (w id U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w sp_id) (sexp_atom_span (read c) id))
+    (if (eq32 sp_id none) (then (return none)))
+    (let (w sp) (dbuf_get (field c spans) sp_id))
+    (let (w off) (get sp off))
+    (let (w len) (get sp len))
+    (if (lt32 len 2) (then (return none)))
+    (var i U32 0)
+    (while (lt32 (add32 i 1) len)
+      (if (andb (eq8 (dbuf_get (field c pool) (add32 off i)) '.') (eq8 (dbuf_get (field c pool) (add32 off (add32 i 1))) '.'))
+        (then (return i)))
+      (assign i (add32 i 1)))
+    (return none)))
+
+(fn sexp_is_kw (params (read c Comp) (w id U32)) (ret Bool)
+  (body
+    (let (w none) (none_id))
+    (let (w sp_id) (sexp_atom_span (read c) id))
+    (if (eq32 sp_id none) (then (return false)))
+    (let (w sp) (dbuf_get (field c spans) sp_id))
+    (if (lt32 (get sp len) 2) (then (return false)))
+    (return (eq8 (dbuf_get (field c pool) (get sp off)) ':'))))
+
 (fn sexp_atom_is (params (read c Comp) (w id U32) (w s Str)) (ret Bool)
   (body
     (let (w sp) (sexp_atom_span (read c) id))

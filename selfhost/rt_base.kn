@@ -158,6 +158,24 @@
         (return false))
       (_ (return false)))))
 
+; 0 = not frozen, 1 = read-frozen, 2 = mut-frozen (blocks all access).
+(fn rt_borrow_freeze_level (params (read c Comp) (w local_idx U32)) (ret U32)
+  (body
+    (var n U32 (dbuf_len (field c borrow_frozen)))
+    (let (w cap) (get c defer_bf_cap))
+    (if (andb (ne32 cap (none_id)) (lt32 cap n)) (then (assign n cap)))
+    (var res U32 0)
+    (var i U32 0)
+    (while (lt32 (add32 i 1) n)
+      (if (eq32 (dbuf_get (field c borrow_frozen) i) local_idx)
+        (then
+          (let (w ism) (dbuf_get (field c borrow_frozen) (add32 i 1)))
+          (if (ne32 ism 0)
+            (then (return 2))
+            (else (assign res 1)))))
+      (assign i (add32 i 2)))
+    (return res)))
+
 (fn rt_is_scope_frozen (params (read c Comp) (w local_idx U32)) (ret Bool)
   (body
     (let (w n) (dbuf_len (field c scope_borrows)))
@@ -680,7 +698,24 @@
 
 (fn rt_find_local (params (read c Comp) (w name_sp U32)) (ret U32)
   (body
+    (let (w none) (none_id))
     (let (w n) (dbuf_len (field c locals)))
+    (let (w cap) (get c defer_cap))
+    (if (ne32 cap none)
+      (then
+        (let (w es) (get c defer_exec_start))
+        (var j U32 n)
+        (while (gt32 j es)
+          (assign j (sub32 j 1))
+          (let (w lj) (dbuf_get (field c locals) j))
+          (if (span_eq (read c) (get lj name) name_sp) (then (return j))))
+        (var k U32 cap)
+        (if (gt32 k es) (then (assign k es)))
+        (while (gt32 k 0)
+          (assign k (sub32 k 1))
+          (let (w lk) (dbuf_get (field c locals) k))
+          (if (span_eq (read c) (get lk name) name_sp) (then (return k))))
+        (return none)))
     (var i U32 n)
     (while true
       (let (w z) (eq32 i 0))
@@ -691,7 +726,6 @@
       (let (w ln) (get l name))
       (let (w eq) (span_eq (read c) ln name_sp))
       (if eq (then (return i)) (else)))
-    (let (w none) (none_id))
     (return none)))
 
 (fn rt_push_local (params (inout c Comp) (w name_sp U32) (w ty U32) (w has_val Bool) (w val_v U32) (w mode U32) (w ptr Bool)) (ret U32)
@@ -722,6 +756,7 @@
       (then
         (let (w gi) (find_gdef (read c) name_sp))
         (let (w is_gd) (ne32 gi none))
+        (let (w is_co) (ne32 (find_const (read c) name_sp) none))
         (let (w snd) (dbuf_get (field c sexps) s))
         (let (w ln) (get snd line))
         (let (w cl) (get snd col))
@@ -734,9 +769,15 @@
                 (err_append_span (inout c) name_sp)
                 (err_append_str (inout c) "' is a def (erased, compile-time only) and cannot be used at runtime"))
               (else
-                (err_append_str (inout c) "unknown variable '")
-                (err_append_span (inout c) name_sp)
-                (err_append_str (inout c) "'"))))
+                (if is_co
+                  (then
+                    (err_append_str (inout c) "cannot borrow or mutate const '")
+                    (err_append_span (inout c) name_sp)
+                    (err_append_str (inout c) "' as a place"))
+                  (else
+                    (err_append_str (inout c) "unknown variable '")
+                    (err_append_span (inout c) name_sp)
+                    (err_append_str (inout c) "'"))))))
           (else))
         (return 0))
       (else))
@@ -784,6 +825,25 @@
     (let (w is_mv) (eq32 u 0))
     (let (w is_cp) (eq32 u 1))
     (let (w is_io) (eq32 u 3))
+    (let (w bf_lvl) (rt_borrow_freeze_level (read c) i))
+    (if (eq32 bf_lvl 2)
+      (then
+        (let (w es) (err_start (inout c) ln cl))
+        (if es
+          (then
+            (err_append_str (inout c) "cannot access '")
+            (err_append_span (inout c) name_sp)
+            (err_append_str (inout c) "' while an element is mutably borrowed")))
+        (return 0)))
+    (if (andb (eq32 bf_lvl 1) (orb is_mv is_io))
+      (then
+        (let (w es) (err_start (inout c) ln cl))
+        (if es
+          (then
+            (err_append_str (inout c) "cannot mutate or move '")
+            (err_append_span (inout c) name_sp)
+            (err_append_str (inout c) "' while an element is borrowed")))
+        (return 0)))
     (if (andb (orb is_mv is_io) (rt_is_scope_frozen (read c) i))
       (then
         (let (w es) (err_start (inout c) ln cl))
@@ -1056,13 +1116,53 @@
             (return r))
           (else)))
       (else))
+    (if (sexp_head_is (read c) s "at")
+      (then
+        (if (ne32 (sexp_list_len (read c) s) 3)
+          (then (err_at (inout c) s "expected (at buf idx)") (return (PlaceRes 0 false 0 0 0))))
+        (let (w s1) (sexp_list_get (read c) s 1))
+        (let (w s2) (sexp_list_get (read c) s 2))
+        (let (w inner) (rt_resolve_place (inout c) s1 u))
+        (if (get c has_err) (then (return (PlaceRes 0 false 0 0 0))))
+        (let (w ity) (get inner ty))
+        (let (w ind) (dbuf_get (field c vals) ity))
+        (var is_db Bool false)
+        (var ety U32 0)
+        (match (get ind tag)
+          (VlDynBuf (assign is_db true) (assign ety (get ind a)))
+          (_))
+        (if (notb is_db)
+          (then (err_at (inout c) s1 "expected a DynBuf in (at buf idx)") (return (PlaceRes 0 false 0 0 0))))
+        (let (w vu32) (mk_val (inout c) VlU32 0 0 0 0))
+        (let (w ir) (rt_typed_atom (inout c) s2 vu32 1))
+        (if (get c has_err) (then (return (PlaceRes 0 false 0 0 0))))
+        (let (w ect) (rt_ctype (inout c) ety))
+        (var akind U32 6)
+        (if (eq32 u 3) (then (assign akind 5)))
+        (let (w dbct) (record_dbuf_checked (inout c) ect akind))
+        (let (1 atmp) (dbuf_new U8 64))
+        (span_push_to (read c) (inout atmp) dbct)
+        (if (eq32 u 3) (then (buf_push_str (inout atmp) "_at_mut(")) (else (buf_push_str (inout atmp) "_at_read(")))
+        (span_push_to (read c) (inout atmp) (get inner c_addr))
+        (buf_push_str (inout atmp) ", ")
+        (span_push_to (read c) (inout atmp) (get ir c_span))
+        (dbuf_push atmp ')')
+        (let (w ca) (pool_intern_buf (inout c) (read atmp)))
+        (let (1 vtmp) (dbuf_new U8 64))
+        (buf_push_str (inout vtmp) "(*")
+        (buf_push_buf (inout vtmp) (read atmp))
+        (dbuf_push vtmp ')')
+        (let (w cv) (pool_intern_buf (inout c) (read vtmp)))
+        (dbuf_free atmp)
+        (dbuf_free vtmp)
+        (return (PlaceRes (get inner root_idx) true ety cv ca))))
     (let (w snd) (dbuf_get (field c sexps) s))
     (let (w _a16) (get snd line))
     (let (w _a17) (get snd col))
     (let (w es) (err_start (inout c) _a16 _a17))
     (if es
       (then
-        (err_append_str (inout c) "expected a variable or (field p f), found '")
+        (err_append_str (inout c) "expected a variable, (field p f), or (at p i), found '")
         (err_append_sexp (inout c) s)
         (err_append_str (inout c) "'"))
       (else))
@@ -1094,6 +1194,16 @@
             (return root))
           (else)))
       (else))
+    (if (andb (sexp_head_is (read c) s "at") (eq32 (sexp_list_len (read c) s) 3))
+      (then
+        (let (w s1) (sexp_list_get (read c) s 1))
+        (let (w root) (extract_place_path (read c) s1 (inout fields_out)))
+        (if (eq32 root none) (then (return none)))
+        ; Span 0 (empty sentinel) represents an indexed element [*]:
+        ; overlaps any other [*] on the same buffer, while distinct fields after
+        ; [*] remain disjoint.
+        (dbuf_push fields_out 0)
+        (return root)))
     (return none)))
 
 (fn paths_overlap (params (read c Comp) (read fbuf (DynBuf U32)) (w a PathItem) (w b PathItem)) (ret Bool)
@@ -1135,10 +1245,13 @@
     (while true
       (let (w done) (ge32 i fl))
       (if done (then (break)) (else))
-      (err_append_str (inout c) ".")
       (let (w pos) (add32 fs i))
       (let (w fsp) (dbuf_get fbuf pos))
-      (err_append_span (inout c) fsp)
+      (if (eq32 fsp 0)
+        (then (err_append_str (inout c) "[*]"))
+        (else
+          (err_append_str (inout c) ".")
+          (err_append_span (inout c) fsp)))
       (let (w i2) (add32 i 1))
       (assign i i2))))
 
@@ -1185,7 +1298,17 @@
                 (then (let (w inner) (sexp_list_get (read c) a 1)) (assign target inner))
                 (else (assign skip true))))
             (else (assign skip true))))
-        (else))
+        (else
+          (if (eq32 m 1)
+            (then
+              (let (w tsp) (sexp_atom_span (read c) target))
+              (if (ne32 tsp none)
+                (then
+                  (let (w tli) (rt_find_local (read c) tsp))
+                  (if (ne32 tli none)
+                    (then
+                      (let (w tl) (dbuf_get (field c locals) tli))
+                      (if (eq32 (get tl mode) 1) (then (assign kind 2)))))))))))
       (if skip (then (let (w i2) (add32 i 1)) (assign i i2) (continue)) (else))
       (let (w fstart) (dbuf_len fbuf))
       (let (w root) (extract_place_path (read c) target (inout fbuf)))
@@ -1406,8 +1529,14 @@
             (let (w ty) (mk_val (inout c) VlEnum en 0 0 0))
             (let (w r) (AtomRes tm ty csp))
             (return r))
-          (else)) (if (eq32 (rt_find_local (read c) a) none) (then (let (w fri) (find_fn (read c) a)) (if (ne32 fri none) (then (return (rt_fn_ref (inout c) s fri)))))) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
-      (SkList (let (w _a30) (get nd line)) (let (w _a31) (get nd col)) (let (w es) (err_start (inout c) _a30 _a31)) (if es
+          (else)) (if (eq32 (rt_find_local (read c) a) none) (then (let (w coi) (find_const (read c) a)) (if (ne32 coi none) (then (let (w cd) (dbuf_get (field c consts) coi)) (let (w cty) (get cd ty)) (let (w cnd) (dbuf_get (field c vals) cty)) (match (get cnd tag) (VlStr (set! c used_str true)) (VlF64 (set! c f64_used (or32 (get c f64_used) 2097152))) (_)) (return (AtomRes (get cd tm) cty (get cd c_span))))) (let (w fri) (find_fn (read c) a)) (if (ne32 fri none) (then (return (rt_fn_ref (inout c) s fri)))))) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
+      (SkList
+        (if (sexp_head_is (read c) s "@")
+          (then
+            (let (w gfi_inst) (gfn_resolve_explicit_at (inout c) s))
+            (if (get c has_err) (then (return (AtomRes 0 0 0))))
+            (return (rt_fn_ref (inout c) s gfi_inst))))
+        (let (w _a30) (get nd line)) (let (w _a31) (get nd col)) (let (w es) (err_start (inout c) _a30 _a31)) (if es
           (then
             (err_append_str (inout c) "argument '")
             (err_append_sexp (inout c) s)
@@ -1646,7 +1775,12 @@
     (return r)))
 
 (fn rt_register_fn (params (inout c Comp) (w d U32) (w is_extern Bool)) (ret U32)
+  (body (return (rt_register_fn_in (inout c) d is_extern (none_id) (ctx_empty) 0))))
+
+(fn rt_register_fn_in (params (inout c Comp) (w d U32) (w is_extern Bool) (w name_override U32) (w ctx0 Ctx) (w n_tparams U32)) (ret U32)
   (body
+    (let (w none0) (none_id))
+    (let (w is_gen) (ne32 name_override none0))
     (let (w len) (sexp_list_len (read c) d))
     (var exp_len U32 5)
     (if is_extern (then (assign exp_len 4)) (else))
@@ -1671,22 +1805,24 @@
     (let (w s_name) (sexp_list_get (read c) d 1))
     (let (w s_params) (sexp_list_get (read c) d 2))
     (let (w s_ret) (sexp_list_get (read c) d 3))
-    (let (w name) (check_name (inout c) s_name))
-    (let (w he1) (get c has_err))
-    (if he1 (then (return 0)) (else))
-    (if (orb (ne32 (get (int_op_parse (read c) name) op) 0) (orb (span_eq_str (read c) name "cast") (span_eq_str (read c) name "fits")))
+    (var name U32 name_override)
+    (if (notb is_gen)
       (then
-        (if (err_at_start (inout c) s_name)
+        (assign name (check_name (inout c) s_name))
+        (let (w he1) (get c has_err))
+        (if he1 (then (return 0)) (else))
+        (if (orb (ne32 (get (int_op_parse (read c) name) op) 0) (orb (span_eq_str (read c) name "cast") (span_eq_str (read c) name "fits")))
           (then
-            (err_append_str (inout c) "'")
-            (err_append_span (inout c) name)
-            (err_append_str (inout c) "' is already defined as a builtin integer primitive; rename the fn")))
-        (return 0)))
-    (let (w fr) (ensure_fresh (inout c) s_name name))
-    (let (w nfr) (notb fr))
-    (if nfr (then (return 0)) (else))
+            (if (err_at_start (inout c) s_name)
+              (then
+                (err_append_str (inout c) "'")
+                (err_append_span (inout c) name)
+                (err_append_str (inout c) "' is already defined as a builtin integer primitive; rename the fn")))
+            (return 0)))
+        (let (w fr) (ensure_fresh (inout c) s_name name))
+        (let (w nfr) (notb fr))
+        (if nfr (then (return 0)) (else))))
     (let (1 ps) (dbuf_new ParsedParam 8))
-    (let (w ctx0) (ctx_empty))
     (let (w ctx) (elab_params (inout c) ctx0 s_params true (inout ps)))
     (let (w he2) (get c has_err))
     (if he2 (then (dbuf_free ps) (return 0)) (else))
@@ -1741,16 +1877,20 @@
       (let (w done) (ge32 i nps))
       (if done (then (break)) (else))
       (let (w pp) (dbuf_get ps i))
-      (let (w m) (get pp mode))
+      (var m U32 (get pp mode))
       (let (w x) (get pp name))
       (let (w psexp) (get pp sexp))
       (let (w _a47) (get ctx types))
-      (let (w ty) (u32list_get_level (read c) _a47 i))
+      (let (w ty) (u32list_get_level (read c) _a47 (add32 n_tparams i)))
       (if (rt_ty_has_scoped_handle (read c) ty)
         (then (err_at (inout c) psexp "ScopedHandle cannot appear in a fn signature; join it inside its thread_scope") (assign reg_ok false) (break)))
       (rt_register_ty (inout c) ty)
-      (let (w is_many) (eq32 m 2))
       (let (w lin) (rt_is_linear_ty (read c) ty))
+      (if (eq32 m 6)
+        (then
+          (if lin (then (assign m 1)) (else (assign m 2)))
+          (dbuf_set ps i (ParsedParam m x (get pp ty_tm) psexp))))
+      (let (w is_many) (eq32 m 2))
       (let (w bad_lin) (andb is_many lin))
       (if bad_lin
         (then
@@ -1841,13 +1981,19 @@
       (let (w pp) (dbuf_get ps i))
       (let (w _a49) (get pp mode))
       (let (w _a50) (get pp name))
-      (let (w _a51) (get pp ty_tm))
-      (let (w pd) (ParamDef _a49 _a50 _a51))
+      (var pty_final U32 (get pp ty_tm))
+      (if is_gen
+        (then
+          (let (w ptv) (u32list_get_level (read c) (get ctx types) (add32 n_tparams i)))
+          (assign pty_final (core_quote (inout c) i ptv))))
+      (let (w pd) (ParamDef _a49 _a50 pty_final))
       (dbuf_push (field c fn_params) pd)
       (let (w i2) (add32 i 1))
       (assign i i2))
     (dbuf_free ps)
-    (let (w sig) (FnSigNode name pstart nps rt_tm is_extern))
+    (var ret_tm_final U32 rt_tm)
+    (if is_gen (then (assign ret_tm_final (core_quote (inout c) nps rv))))
+    (let (w sig) (FnSigNode name pstart nps ret_tm_final is_extern))
     (dbuf_push (field c fns) sig)
     (var proto_sp U32 0)
     (if is_main

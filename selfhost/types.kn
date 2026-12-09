@@ -186,6 +186,12 @@
   (has_term Bool)
   (arity U32))
 
+(struct ConstDef
+  (name U32)
+  (ty U32)
+  (tm U32)
+  (c_span U32))
+
 (struct FieldDef
   (name U32)
   (ty U32))
@@ -226,7 +232,8 @@
   (fstart U32)
   (flen U32)
   (linear Bool)
-  (generic U32)) ; template index for a generic instance, else none_id
+  (generic U32) ; template index for a generic instance, else none_id
+  (gen_args_start U32))
 
 (struct VariantDefNode
   (name U32)
@@ -241,7 +248,8 @@
   (vstart U32)
   (vlen U32)
   (linear Bool)
-  (generic U32)) ; template index for a generic instance, else none_id
+  (generic U32) ; template index for a generic instance, else none_id
+  (gen_args_start U32))
 
 ; A generic struct/enum template: (struct (Name P...) ...) or (enum (Name P...)
 ; ...). `sexp` is the declaration; fields/variants start at kid `start`.
@@ -253,6 +261,12 @@
   (is_enum Bool)
   (linear Bool)
   (start U32))
+
+(struct GenFnDef
+  (name U32)
+  (sexp U32)
+  (nparams U32)
+  (inst_count U32))
 
 (struct ParamDef
   (mode U32)
@@ -269,7 +283,9 @@
 (struct PendingFn
   (sexp U32)
   (name U32)
-  (proto U32))
+  (proto U32)
+  (gen_fn U32)
+  (gen_args_start U32))
 
 ; ---- Runtime fn checker tables --------------------------------------------
 ; LMode: 0=Erased, 1=Linear, 2=Many, 3=Inout, 4=Read, 5=Place, 6=Var
@@ -327,6 +343,11 @@
   (flen U32)
   (kind U32)) ; 0=value, 1=read, 2=inout
 
+(struct DeferItem
+  (sexp U32)
+  (locals_cap U32)
+  (bf_cap U32))
+
 ; ---- Main linear compiler state -------------------------------------------
 (struct Comp linear
   ; String pool & spans
@@ -349,6 +370,7 @@
   (decrs (DynBuf DecrNode))
   ; Global tables
   (gdefs (DynBuf GDefNode))
+  (consts (DynBuf ConstDef))
   (struct_fields (DynBuf FieldDef))
   (structs (DynBuf StructDefNode))
   (variant_tys (DynBuf U32))
@@ -466,6 +488,8 @@
   (gen_stack (DynBuf U32))
   (gen_validating Bool)
   (anf_exp U32)
+  (gen_fns (DynBuf GenFnDef))
+  (gen_inst_args (DynBuf U32))
   ; Logic: user inductives, implicit arguments (metavariables), nesting of
   ; elaboration entry points, and leading implicit parameters of the def
   ; being checked.
@@ -484,7 +508,16 @@
   ; Structured concurrency: open thread_scope stack (3 U32s per scope:
   ; locals_mark, loop_depth, borrows_mark) and frozen local indices.
   (scope_stack (DynBuf U32))
-  (scope_borrows (DynBuf U32)))
+  (scope_borrows (DynBuf U32))
+  ; Active dbuf_borrow_read / dbuf_borrow_mut locks: pairs (local_idx, is_mut).
+  (borrow_frozen (DynBuf U32))
+  ; QTT-verified lexical defer stack and execution state.
+  (defers (DynBuf DeferItem))
+  (loop_defers (DynBuf U32))
+  (in_defer Bool)
+  (defer_cap U32)
+  (defer_exec_start U32)
+  (defer_bf_cap U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -505,6 +538,7 @@
     (let (1 elims) (dbuf_new ElimNode 1024))
     (let (1 decrs) (dbuf_new DecrNode 256))
     (let (1 gdefs) (dbuf_new GDefNode 128))
+    (let (1 consts) (dbuf_new ConstDef 32))
     (let (1 struct_fields) (dbuf_new FieldDef 256))
     (let (1 structs) (dbuf_new StructDefNode 64))
     (let (1 variant_tys) (dbuf_new U32 256))
@@ -539,11 +573,16 @@
     (let (1 brk_stack) (dbuf_new U32 16))
     (let (1 generics) (dbuf_new GenericDef 16))
     (let (1 gen_stack) (dbuf_new U32 8))
+    (let (1 gen_fns) (dbuf_new GenFnDef 16))
+    (let (1 gen_inst_args) (dbuf_new U32 64))
     (let (1 inds) (dbuf_new IndDef 8))
     (let (1 ind_ctors) (dbuf_new IndCtor 16))
     (let (1 metas) (dbuf_new MetaNode 64))
     (let (1 scope_stack) (dbuf_new U32 12))
     (let (1 scope_borrows) (dbuf_new U32 16))
+    (let (1 borrow_frozen) (dbuf_new U32 16))
+    (let (1 defers) (dbuf_new DeferItem 16))
+    (let (1 loop_defers) (dbuf_new U32 16))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -562,7 +601,7 @@
         visited_imports
         sexps sexp_kids
         terms vals u32list closures elims decrs
-        gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
+        gdefs consts struct_fields structs variant_tys variants enums fn_params fns pending_fns
         false 0 0
         0 0 0 0 false 0 0 1
         locals rt_env rt_types rt_names loop_scopes cnames fn_out
@@ -574,8 +613,9 @@
         false false false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295
-        inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows))
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
+        inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows borrow_frozen
+        defers loop_defers false 4294967295 0 4294967295))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -585,7 +625,7 @@
         visited_imports
         sexps sexp_kids
         terms vals u32list closures elims decrs
-        gdefs struct_fields structs variant_tys variants enums fn_params fns pending_fns
+        gdefs consts struct_fields structs variant_tys variants enums fn_params fns pending_fns
         _ _ _
         _ _ _ _ _ _ _ _
         locals rt_env rt_types rt_names loop_scopes cnames fn_out
@@ -597,15 +637,21 @@
         _ _ _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _
-        inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows))
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
+        inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows borrow_frozen
+        defers loop_defers _ _ _ _))
     (dbuf_free scope_stack)
     (dbuf_free scope_borrows)
+    (dbuf_free borrow_frozen)
+    (dbuf_free defers)
+    (dbuf_free loop_defers)
     (dbuf_free inds)
     (dbuf_free ind_ctors)
     (dbuf_free metas)
     (dbuf_free generics)
     (dbuf_free gen_stack)
+    (dbuf_free gen_fns)
+    (dbuf_free gen_inst_args)
     (dbuf_free brk_stack)
     (dbuf_free src_files)
     (dbuf_free err_exp)
@@ -626,6 +672,7 @@
     (dbuf_free elims)
     (dbuf_free decrs)
     (dbuf_free gdefs)
+    (dbuf_free consts)
     (dbuf_free struct_fields)
     (dbuf_free structs)
     (dbuf_free variant_tys)
