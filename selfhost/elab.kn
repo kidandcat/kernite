@@ -1576,6 +1576,24 @@
             (let (w tt) (mk_term (inout c) tag at 0 0 0))
             (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
             (return (InferRes tt vt)))
+          (else)) (let (w is_sec) (sexp_atom_is (read c) head "Secret")) (if is_sec
+          (then
+            (let (w aok) (elab_check_arity (inout c) e 1))
+            (if (notb aok) (then (return (InferRes 0 0))))
+            (let (w a0) (sexp_list_get (read c) e 1))
+            (let (w at) (elab_check_type (inout c) ctx a0))
+            (if (get c has_err) (then (return (InferRes 0 0))))
+            (let (w tv) (core_eval (inout c) (get ctx env) at))
+            (let (w tnd) (dbuf_get (field c vals) tv))
+            (var is_neu Bool false)
+            (match (get tnd tag) (VlNeu (assign is_neu true)) (_))
+            (if (andb (notb is_neu) (notb (int_kind_is_unsigned (int_kind_of (read c) tv))))
+              (then
+                (err_at (inout c) a0 "Secret type argument must be an unsigned integer (U8, U16, U32, or U64)")
+                (return (InferRes 0 0))))
+            (let (w tt) (mk_term (inout c) TmSecret at 0 0 0))
+            (let (w vt) (mk_val (inout c) VlType 0 0 0 0))
+            (return (InferRes tt vt)))
           (else)) (let (w is_Fin) (sexp_atom_is (read c) head "Fin")) (if is_Fin
           (then
             (let (w aok) (elab_check_arity (inout c) e 1))

@@ -1,5 +1,15 @@
 (import "elab.kn")
 
+(fn rt_is_secret_ty (params (read c Comp) (w val_id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) val_id))
+    (match (get nd tag)
+      (VlSecret (return true))
+      (_ (return false)))))
+
+(fn ct_mark (params (inout c Comp) (w bits U32)) (ret Unit)
+  (body (set! c ct_used (or32 (get c ct_used) bits))))
+
 (fn rt_is_linear_ty (params (read c Comp) (w val_id U32)) (ret Bool)
   (body
     (let (w nd) (dbuf_get (field c vals) val_id))
@@ -217,6 +227,13 @@
       (VlScopedHandle (if (rt_is_array (read c) a) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_scoped_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_scoped_handle_ty (inout c) ect false)))))
       (VlSender (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnSender_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlReceiver (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnReceiver_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
+      (VlSecret
+        (let (w sk) (secret_inner_kind (read c) val_id))
+        (if (eq32 sk 8) (then (ct_mark (inout c) 1) (return (pool_intern_str (inout c) "KnSecret_u8"))))
+        (if (eq32 sk 16) (then (ct_mark (inout c) 2) (return (pool_intern_str (inout c) "KnSecret_u16"))))
+        (if (eq32 sk 32) (then (ct_mark (inout c) 4) (return (pool_intern_str (inout c) "KnSecret_u32"))))
+        (if (eq32 sk 64) (then (ct_mark (inout c) 8) (return (pool_intern_str (inout c) "KnSecret_u64"))))
+        (return none))
       (VlStruct (let (w si) (find_struct (read c) a)) (let (w ok) (ne32 si none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlEnum (let (w ei) (find_enum (read c) a)) (let (w ok) (ne32 ei none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlPi (return (rt_fn_ctype (inout c) val_id)))
@@ -611,6 +628,7 @@
       (VlScopedHandle (set! c used_thread true) (if (notb (rt_is_unit (read c) a)) (then (rt_register_ty (inout c) a))) (let (w _) (rt_ctype (inout c) val_id)))
       (VlSender (set! c used_thread true) (rt_register_ty (inout c) a) (let (w _) (rt_ctype (inout c) val_id)))
       (VlReceiver (set! c used_thread true) (rt_register_ty (inout c) a) (let (w _) (rt_ctype (inout c) val_id)))
+      (VlSecret (let (w _) (rt_ctype (inout c) val_id)))
       (VlArray (rt_register_ty (inout c) b))
       (_))))
 
@@ -1239,7 +1257,7 @@
         (if (notb is_db)
           (then (err_at (inout c) s1 "expected a DynBuf in (at buf idx)") (return (PlaceRes 0 false 0 0 0))))
         (let (w vu32) (mk_val (inout c) VlU32 0 0 0 0))
-        (let (w ir) (rt_typed_atom (inout c) s2 vu32 1))
+        (let (w ir) (rt_typed_atom_ctx (inout c) s2 vu32 1 "secret timing violation: cannot use Secret value as index in (at buf idx) (cache-timing leak)"))
         (if (get c has_err) (then (return (PlaceRes 0 false 0 0 0))))
         (let (w ect) (rt_ctype (inout c) ety))
         (var akind U32 6)
@@ -1521,6 +1539,33 @@
     (let (w ok) (core_conv (inout c) d exp_v fnd_v))
     (if ok (then (return true)) (else))
     (let (w ctx) (rt_ctx_snapshot (inout c)))
+    (let (w exp_sec) (rt_is_secret_ty (read c) exp_v))
+    (let (w fnd_sec) (rt_is_secret_ty (read c) fnd_v))
+    (if (orb (andb fnd_sec (notb exp_sec)) (andb exp_sec (notb fnd_sec)))
+      (then
+        (let (w es) (err_at_start (inout c) s))
+        (if es
+          (then
+            (if fnd_sec
+              (then (err_append_str (inout c) "secret timing violation: cannot implicitly use "))
+              (else (err_append_str (inout c) "secret timing violation: cannot implicitly convert public ")))
+            (let (1 tf) (dbuf_new U8 64))
+            (ctx_show_val_to_buf (inout c) ctx fnd_v (inout tf))
+            (buf_push_buf (inout (field c err_buf)) (read tf))
+            (buf_push_buf (inout (field c err_fnd)) (read tf))
+            (dbuf_free tf)
+            (if fnd_sec
+              (then (err_append_str (inout c) " where public "))
+              (else (err_append_str (inout c) " to ")))
+            (let (1 te) (dbuf_new U8 64))
+            (ctx_show_val_to_buf (inout c) ctx exp_v (inout te))
+            (buf_push_buf (inout (field c err_buf)) (read te))
+            (buf_push_buf (inout (field c err_exp)) (read te))
+            (dbuf_free te)
+            (if fnd_sec
+              (then (err_append_str (inout c) " is expected; use explicit (secret_declassify x) if safe"))
+              (else (err_append_str (inout c) "; use (secret_wrap x)")))))
+        (return false)))
     (elab_type_mismatch (inout c) ctx s exp_v fnd_v)
     (return false)))
 
@@ -1659,6 +1704,18 @@
     (if nok (then (let (w z) (AtomRes 0 0 0)) (return z)) (else))
     (return ar)))
 
+(fn rt_typed_atom_ctx (params (inout c Comp) (w s U32) (w exp_v U32) (w u U32) (w sec_msg Str)) (ret AtomRes)
+  (body
+    (let (w ar) (rt_atom (inout c) s true exp_v u))
+    (if (get c has_err) (then (return ar)))
+    (if (rt_is_secret_ty (read c) (get ar ty))
+      (then
+        (err_at (inout c) s sec_msg)
+        (return (AtomRes 0 0 0))))
+    (if (notb (rt_expect (inout c) s exp_v (get ar ty)))
+      (then (return (AtomRes 0 0 0))))
+    (return ar)))
+
 (fn rt_borrowed (params (inout c Comp) (w s U32) (w is_inout Bool)) (ret PlaceRes)
   (body
     (var kw_ok Bool false)
@@ -1741,6 +1798,7 @@
                 (err_append_str (inout c) " n) as last argument, or use a (Fin n) index"))
               (else))
             (return 0))))
+      (VlSecret (err_at (inout c) i_s "secret timing violation: cannot use Secret value as Array index (cache-timing leak)") (return 0))
       (_ (err_at (inout c) i_s "array index must be (Fin n) or Nat") (return 0)))))
 
 ; "wrong number of arguments to 'f': expected N, found M" (+ expected/found for --json).

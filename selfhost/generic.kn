@@ -101,6 +101,7 @@
       (VlScopedHandle (return (val_has_neu (read c) a)))
       (VlSender (return (val_has_neu (read c) a)))
       (VlReceiver (return (val_has_neu (read c) a)))
+      (VlSecret (return (val_has_neu (read c) a)))
       (VlFin (return (val_has_neu (read c) a)))
       (VlArray (return (val_has_neu (read c) a)))
       (_ (return false)))))
@@ -711,6 +712,12 @@
       (then
         (match tg
           (VlReceiver (gfn_unify (inout c) gfi (sexp_list_get (read c) pat 1) (get nd a) (inout bound)))
+          (_))
+        (return)))
+    (if (andb (span_eq_str (read c) hsp "Secret") (eq32 plen 2))
+      (then
+        (match tg
+          (VlSecret (gfn_unify (inout c) gfi (sexp_list_get (read c) pat 1) (get nd a) (inout bound)))
           (_))
         (return)))
     (if (andb (span_eq_str (read c) hsp "Array") (eq32 plen 3))

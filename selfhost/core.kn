@@ -99,6 +99,21 @@
       (VlInt (return (get nd a)))
       (_ (return 0)))))
 
+; True if integer kind k is unsigned (U8, U16, U32, or U64).
+(fn int_kind_is_unsigned (params (w k U32)) (ret Bool)
+  (body
+    (return (orb (orb (eq32 k 8) (eq32 k 16)) (orb (eq32 k 32) (eq32 k 64))))))
+
+; Inner unsigned integer kind of (Secret T), or 0 if ty is not a valid Secret.
+(fn secret_inner_kind (params (read c Comp) (w ty U32)) (ret U32)
+  (body
+    (let (w nd) (dbuf_get (field c vals) ty))
+    (match (get nd tag)
+      (VlSecret
+        (let (w k) (int_kind_of (read c) (get nd a)))
+        (if (int_kind_is_unsigned k) (then (return k)) (else (return 0))))
+      (_ (return 0)))))
+
 (fn int_kind_val (params (inout c Comp) (w k U32)) (ret U32)
   (body
     (if (eq32 k 8) (then (return (mk_val (inout c) VlU8 0 0 0 0))))
@@ -308,6 +323,10 @@
       (TmReceiver
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlReceiver av 0 0 0))
+        (return v))
+      (TmSecret
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlSecret av 0 0 0))
         (return v))
       (TmInt
         (let (w v) (mk_val (inout c) VlInt a 0 0 0))
@@ -697,6 +716,7 @@
       (VlScopedHandle (return (core_sol_bad (inout c) m lo hi d a)))
       (VlSender (return (core_sol_bad (inout c) m lo hi d a)))
       (VlReceiver (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlSecret (return (core_sol_bad (inout c) m lo hi d a)))
       (VlFin (return (core_sol_bad (inout c) m lo hi d a)))
       (VlPrf (return (core_sol_bad (inout c) m lo hi d a)))
       (VlVec (return (orb (core_sol_bad (inout c) m lo hi d a) (core_sol_bad (inout c) m lo hi d b))))
@@ -979,6 +999,10 @@
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmReceiver qa 0 0 0))
         (return t))
+      (VlSecret
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmSecret qa 0 0 0))
+        (return t))
       (VlInt (let (w t) (mk_term (inout c) TmInt a 0 0 0)) (return t))
       (VlF64 (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return t))
       (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
@@ -1258,6 +1282,10 @@
         (match tb
           (VlReceiver (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
           (_ (return false))))
+      (VlSecret
+        (match tb
+          (VlSecret (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
       (VlEq
         (match tb
           (VlEq
@@ -1524,6 +1552,7 @@
       (TmScopedHandle (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmSender (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmReceiver (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmSecret (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmEq
         (let (w m1) (core_mentions_var (read c) a idx)) (if m1 (then (return true)) (else))
         (let (w m2) (core_mentions_var (read c) b idx)) (if m2 (then (return true)) (else))
@@ -1762,6 +1791,10 @@
         (dbuf_push dst ')'))
       (TmReceiver
         (buf_push_str (inout dst) "(Receiver ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmSecret
+        (buf_push_str (inout dst) "(Secret ")
         (show_term_to_buf (read c) a (inout names) (inout dst))
         (dbuf_push dst ')'))
       (TmInt (buf_push_str (inout dst) (int_kind_name a)))

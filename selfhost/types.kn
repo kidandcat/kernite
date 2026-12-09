@@ -63,6 +63,7 @@
   (TmScopedHandle)
   (TmSender)
   (TmReceiver)
+  (TmSecret)
   (TmLit)
   (TmBoolLit)
   (TmStrLit)
@@ -116,6 +117,7 @@
   (VlScopedHandle)
   (VlSender)
   (VlReceiver)
+  (VlSecret)
   (VlLit)
   (VlBoolLit)
   (VlStrLit)
@@ -484,6 +486,8 @@
   (int_used U32)
   ; F64 helpers/headers needed by the program (bitmask).
   (f64_used U32)
+  ; Constant-time / (Secret T) typedefs and helpers needed (bitmask).
+  (ct_used U32)
   ; Generic templates, instances being declared (recursion guard), template
   ; checking mode, and the expected type for the next ANF temporary.
   (generics (DynBuf GenericDef))
@@ -621,7 +625,7 @@
         false false false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
         inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows borrow_frozen
         defers loop_defers false 4294967295 0 4294967295
         false 0 loop_trap_marks))
@@ -646,7 +650,7 @@
         _ _ _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
         inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows borrow_frozen
         defers loop_defers _ _ _ _
         _ _ loop_trap_marks))
