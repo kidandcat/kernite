@@ -6,8 +6,7 @@ kernc_explain, kernc_fmt, kernc_build and kernc_test. Standard library only; it
 runs the kernc binary and returns its output.
 
 Configuration (environment):
-  KERNC  path to the compiler (default: build/stage2 next to this repository;
-         QTTC is still accepted as a deprecated alias)
+  KERNC  path to the compiler (default: build/stage2 next to this repository)
   CC     C compiler used by kernc_test (default: cc)
 
 Register it with an MCP client, for example:
@@ -26,7 +25,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KERNC = os.environ.get("KERNC") or os.environ.get("QTTC") or os.path.join(ROOT, "build", "stage2")
+KERNC = os.environ.get("KERNC") or os.path.join(ROOT, "build", "stage2")
 CC = os.environ.get("CC", "cc")
 PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 TIMEOUT = 60
@@ -208,7 +207,7 @@ def handle(msg):
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "kernc", "version": "0.1.0"},
+            "serverInfo": {"name": "kernc", "version": "0.8.0"},
             "instructions": "Kernite compiler tools. Read AGENTS.md in the repository for the language rules; "
                             "use kernc_check after every edit and kernc_explain for error codes.",
         }

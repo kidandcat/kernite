@@ -1,4 +1,4 @@
-; Example 1 of the design PDF: the buffer size n and the bounds proof h_ok
+; Proof-indexed buffer write: the buffer size n and the bounds proof h_ok
 ; have multiplicity 0. They are checked statically and vanish from the C.
 
 (fn set_pixel

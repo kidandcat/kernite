@@ -1,4 +1,4 @@
-; Verified bounded linear channels for Kernite (v0.8.0).
+; Verified bounded linear channels for Kernite.
 ; Zero external dependencies; built on the compiler's linear (Sender T) and
 ; (Receiver T) types and POSIX pthread synchronization.
 ;

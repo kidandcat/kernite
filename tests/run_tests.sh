@@ -1717,7 +1717,7 @@ cat << EOF > "$ALL_DIR/main.kn"
         (let (w ipok) (eq32 loip 2130706433))
         (if ipok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 99)))
 
-        ; Exercise v4 modules (sha512, aes, curve25519, dns, tls) across all 17 modules
+        ; Exercise sha512, aes, curve25519, dns and tls across the combined std/ import
         (let (w d5a) (sha512_str "kernite-v4"))
         (let (w d5b) (sha512_str "kernite-v4"))
         (let (w d5eq) (sha512_digest_eq d5a d5b))
@@ -2016,7 +2016,7 @@ assert_fails std_neg_tls_conn_leak \
     (return 0)))" \
 "is never consumed"
 
-# DynBuf of linear elements (step 0 of std/PLAN-SERVER.md): copying accessors
+# DynBuf of linear elements: copying accessors
 # and bulk drops are rejected; only push/pop/take move elements.
 assert_fails std_neg_dbuf_linear_get \
 "(import \"std/net.kn\")

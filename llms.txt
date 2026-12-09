@@ -1,31 +1,36 @@
 # Kernite
 
-> A verified language with no runtime (Quantitative Type Theory multiplicities 0/1/w plus mutable value semantics with read/inout borrows), written in S-expressions (nested calls are flattened to A-Normal Form by the compiler). The self-hosted compiler `kernc` compiles it to strict C99 with no GC and no reference counting, and bootstraps from a C99 seed. It is meant to be written by AI agents and to run on embedded targets.
+> A self-hosted, verified systems programming language with no runtime (Quantitative Type Theory multiplicities `0`/`1`/`w` plus Mutable Value Semantics with `read`/`inout` borrows), written in S-expressions with automatic A-Normal Form flattening. The self-hosted compiler `kernc` compiles `.kn` source files to strict ISO C99 with zero GC, zero reference counting, and zero external dependencies, bootstrapping reproducibly from a C99 seed.
 
-Start with AGENTS.md: it covers the rules that cause most compile errors (automatic ANF, linearity, borrow modes at call sites), the primitive table and the workflow. Use `kernc check --json` for machine-readable diagnostics, `kernc sig <file> [prefix]` for signatures with parameter modes, `kernc explain <CODE>` for error codes, `kernc fmt -w <file>` for the canonical layout and `kernc test <file>` for a runner of its `test_` fns. [tools/kernc_mcp.py](tools/kernc_mcp.py) exposes the same commands as MCP tools over stdio, and `kernc lsp` is a Language Server (diagnostics, hover, definition, formatting) for editors.
+Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile errors (automatic ANF, linearity, borrow modes at call sites, multithreading), the primitive table, and the workflow. Use `kernc check --json` for machine-readable diagnostics, `kernc sig <file> [prefix]` for signatures with parameter modes, `kernc explain <CODE>` for error codes, `kernc fmt -w <file>` for canonical formatting, and `kernc test <file>` to generate a test runner for `test_*` functions. [tools/kernc_mcp.py](tools/kernc_mcp.py) exposes these commands as MCP tools over stdio, and `kernc lsp` is a built-in Language Server (diagnostics, hover, definition, formatting) for editors.
 
 ## Docs
 
 - [AGENTS.md](AGENTS.md): guide for agents writing Kernite (rules, primitives, error codes, workflow)
-- [README.md](README.md): language reference, compiler architecture, bootstrap, diagnostics format, verification status
-- [std/README.md](std/README.md): standard library modules (str, map, json, io, fs, crypto, net, http, time, pager, db, sha512, aes, curve25519, dns, tls, deflate, regex, bignum, rsa, ecdsa, x509, https, env, ws)
+- [README.md](README.md): language reference, verified concurrency, compiler architecture, bootstrap, diagnostics, verification
+- [std/README.md](std/README.md): standard library modules (`result`, `str`, `map`, `json`, `io`, `fs`, `crypto`, `sha512`, `aes`, `curve25519`, `net`, `http`, `dns`, `tls`, `deflate`, `regex`, `bignum`, `rsa`, `ecdsa`, `x509`, `https`, `env`, `ws`, `time`, `pager`, `db`, `chan`, `thread`)
 - [bootstrap/README.md](bootstrap/README.md): the C99 seed and how to regenerate the fixed point
+- [CONTRIBUTING.md](CONTRIBUTING.md): build, test, formatting, and contribution guidelines
 
 ## Examples
 
-- [examples/agent_tour.kn](examples/agent_tour.kn): structs, linear structs, enums and match, read/inout/1 parameters, loops
-- [examples/proofs.kn](examples/proofs.kn): Nat/Vec proofs, Eq, Lt, Fin
-- [examples/logic.kn](examples/logic.kn): universes, Prop with proof irrelevance, user inductives (And, Or, Exists, List), implicit arguments and (@ f ...)
+- [examples/agent_tour.kn](examples/agent_tour.kn): structs, linear structs, enums and `match`, `read`/`inout`/`1` parameters, loops
+- [examples/proofs.kn](examples/proofs.kn): `Nat`/`Vec` proofs, `Eq`, `Lt`, `Fin`
+- [examples/logic.kn](examples/logic.kn): universes, `Prop` with proof irrelevance, user inductives (`And`, `Or`, `Exists`, `List`), implicit arguments, and `(@ f ...)`
 - [examples/set_pixel.kn](examples/set_pixel.kn): proof-indexed array access compiled to zero-runtime C99
-- [tests/unit/ints_test.kn](tests/unit/ints_test.kn): U8/U16/U32/U64/I32/I64 operation families, literals, cast and fits
-- [tests/unit/generics_test.kn](tests/unit/generics_test.kn): generic enums/structs ((Opt T), (Res T E), (Pair A B)), inference, try, linear instances
-- [tests/unit/fn_test.kn](tests/unit/fn_test.kn): first-class fns ((Fn (P...) R) pointers, fn names as values, indirect calls) and closures with an explicit (linear) environment
+- [examples/poll_echo_server.kn](examples/poll_echo_server.kn): single-threaded `poll(2)` TCP echo server with linear connection buffers and signal shutdown
+- [examples/parallel_bench.kn](examples/parallel_bench.kn): multi-core benchmark with `thread_scope` zero-copy read borrows and `par_reduce_u64`
+- [tests/unit/ints_test.kn](tests/unit/ints_test.kn): `U8`/`U16`/`U32`/`U64`/`I32`/`I64` operation families, literals, `cast`, and `fits`
+- [tests/unit/f64_test.kn](tests/unit/f64_test.kn): native IEEE 754 `F64` arithmetic, `<math.h>`, bitcasts, saturating casts, formatting/parsing
+- [tests/unit/generics_test.kn](tests/unit/generics_test.kn): generic enums/structs (`(Opt T)`, `(Res T)`, `(Pair A B)`), inference, `try`, linear instances
+- [tests/unit/fn_test.kn](tests/unit/fn_test.kn): first-class `Fn` pointers and closures with explicit (linear) environments
+- [tests/unit/thread_test.kn](tests/unit/thread_test.kn): `thread_spawn`/`thread_join`, `thread_scope`, linear channels, `par_reduce_*`, `ThreadPool`, `ComputePool`, `SO_REUSEPORT`
 - [tests/unit/https_test.kn](tests/unit/https_test.kn): HTTPS over loopback with X.509 chain validation, URL parsing, gzip bodies
-- [tests/unit/pki_test.kn](tests/unit/pki_test.kn): RSA/ECDSA vectors, PEM/DER, building Ed25519 certificate chains and every chain-validation status
-- [tests/unit/regex_test.kn](tests/unit/regex_test.kn) and [tests/unit/deflate_test.kn](tests/unit/deflate_test.kn): regex and DEFLATE/zlib/gzip usage
+- [tests/unit/pki_test.kn](tests/unit/pki_test.kn): RSA/ECDSA vectors, PEM/DER, Ed25519 certificate chains, and `X509Status` checks
+- [tests/unit/regex_test.kn](tests/unit/regex_test.kn) and [tests/unit/deflate_test.kn](tests/unit/deflate_test.kn): Pike-VM regex and DEFLATE/zlib/gzip usage
 
 ## Optional
 
-- [selfhost/](selfhost/): the compiler itself (about 13k lines of Kernite), the largest body of idiomatic code
+- [selfhost/](selfhost/): the self-hosted compiler (11 modules, 19,209 lines of Kernite), the largest body of idiomatic code
 - [tests/unit/std_str_test.kn](tests/unit/std_str_test.kn): native unit tests run with `kernc test`
-- [tests/run_tests.sh](tests/run_tests.sh): the test suite, with many small positive and negative programs
+- [tests/run_tests.sh](tests/run_tests.sh): full 69-group test suite

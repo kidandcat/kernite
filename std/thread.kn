@@ -1,5 +1,5 @@
 ; Verified POSIX multithreading, structured scopes, parallel reducers, and
-; share-nothing worker pools for Kernite (v0.8.0).
+; share-nothing worker pools for Kernite.
 ; Zero external dependencies; built on QTT linear handles, MVS read borrows,
 ; and POSIX pthreads.
 ;

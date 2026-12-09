@@ -6,16 +6,16 @@ Kernite is a verified language with no runtime: QTT multiplicities + mutable val
 
 ```sh
 ./bootstrap.sh                                   # once: builds build/stage2 (the compiler) from the C99 seed
-Q=./build/kernc                                  # symlink to build/stage2, the compiler
-$Q check --json my.kn                            # type/linearity check; JSON diagnostics on stderr, exit 1 on error
-$Q build my.kn -o my.c && cc -std=c99 my.c -o my
-$Q sig std/str.kn                                # every declaration of a module (and its imports), bodies omitted
-$Q sig std/map.kn strmap_                        # only names starting with a prefix
-$Q doc selfhost/kernc.kn diag_                   # like sig, plus the ; comment block above each declaration
-$Q explain E0601                                 # what an error code means and the usual fix
-$Q test my_test.kn -o t.c && cc -std=c99 t.c -o t && ./t   # runs every (fn test_x (params) (ret Bool)); exit 1 if one fails
-$Q fmt -w my.kn                                  # canonical layout in place (--check: list unformatted files, exit 1)
-$Q lsp                                           # Language Server (stdin/stdout): diagnostics, hover, definition, formatting
+K=./build/kernc                                  # symlink to build/stage2, the compiler
+$K check --json my.kn                            # type/linearity check; JSON diagnostics on stderr, exit 1 on error
+$K build my.kn -o my.c && cc -std=c99 my.c -o my
+$K sig std/str.kn                                # every declaration of a module (and its imports), bodies omitted
+$K sig std/map.kn strmap_                        # only names starting with a prefix
+$K doc selfhost/kernc.kn diag_                   # like sig, plus the ; comment block above each declaration
+$K explain E0601                                 # what an error code means and the usual fix
+$K test my_test.kn -o t.c && cc -std=c99 t.c -o t && ./t   # runs every (fn test_x (params) (ret Bool)); exit 1 if one fails
+$K fmt -w my.kn                                  # canonical layout in place (--check: list unformatted files, exit 1)
+$K lsp                                           # Language Server (stdin/stdout): diagnostics, hover, definition, formatting
 ./tests/run_tests.sh ./build/stage2              # full test suite
 ```
 
@@ -113,7 +113,7 @@ Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8`
 | Arithmetic | `addW subW mulW divW modW andW orW xorW shlW shrW` : `T T -> T` (shift count has the same type) |
 | Compare | `ltW leW gtW geW eqW neW` : `T T -> Bool` |
 | Overflow test | `ovf_addW ovf_subW ovf_mulW` : `T T -> Bool`, true when the exact result does not fit in `T` |
-| Conversions | `(cast T x)`: any integer, `Nat` or `Fin` to integer type `T`, wrapping; `(fits T x) -> Bool`: is `x` exactly representable in `T`. Also `nat_to_u32 u32_to_nat fin_to_u32 fin_to_nat fin_weaken fin_shift nat_add`, and the older `u8_to_u32 u32_to_u8`. |
+| Conversions | `(cast T x)`: any integer, `Nat` or `Fin` to integer type `T`, wrapping; `(fits T x) -> Bool`: is `x` exactly representable in `T`. Also `nat_to_u32 u32_to_nat fin_to_u32 fin_to_nat fin_weaken fin_shift nat_add`, and `u8_to_u32 u32_to_u8`. |
 | Literals | `42`, `-7`, `0xFF`, `1_000_000`, up to 64 bits; the expected type decides (`(let (w x U64) 0xFFFF_FFFF_FFFF_FFFF)`), an untyped literal is `U32`; out-of-range literals are compile errors (E0401). |
 | `F64` (IEEE 754 `double`) | Arithmetic: `addf64 subf64 mulf64 divf64 modf64 minf64 maxf64 powf64 atan2f64` (`F64 F64 -> F64`), `negf64 absf64 sqrtf64 floorf64 ceilf64 roundf64 truncf64 sinf64 cosf64 expf64 logf64` (`F64 -> F64`). Compare/classify: `eqf64 nef64 ltf64 lef64 gtf64 gef64` (`F64 F64 -> Bool`), `f64_is_nan f64_is_inf f64_is_finite` (`F64 -> Bool`). Bitcasts: `f64_to_bits : F64 -> U64`, `f64_from_bits : U64 -> F64`. Format/parse: `(f64_to_buf x out)`, `(f64_to_buf_fixed x prec out)` (`-> Unit`), `(f64_parse_ok src off len) -> Bool`, `(f64_parse src off len) -> F64`. Conversions: `(cast T x)` and `(fits T x)` with `U8`..`I64`/`Nat`/`Fin` (saturating, zero UB). |
 | Bool | `notb` : `Bool -> Bool`; `andb orb` : `Bool Bool -> Bool` |
@@ -121,7 +121,7 @@ Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8`
 | `(DynBuf T)` (linear) | `(dbuf_new T cap)`, `(dbuf_free b)`, `(dbuf_len b) -> U32`, `(dbuf_get b i) -> T`, `(dbuf_set b i v)`, `(dbuf_push b v)`, `(dbuf_pop b) -> T`, `(dbuf_clear b)`, `(dbuf_trunc b n)`, `(dbuf_take b i) -> T` (swap-remove). Out-of-range `get`/`set`/`trunc`/`take` and `pop` on empty call `KN_TRAP()` (default `abort()`). If `T` is linear (`(DynBuf Socket)`, `(DynBuf Conn)`), `push`/`pop`/`take` move the element, `get`/`set`/`clear`/`trunc` are compile errors and `dbuf_free` traps unless the buffer is empty: pop everything first. |
 | Files (`File`, linear) | `(io_open_read path)`, `io_open_write`, `io_open_append`, `io_open_rw` (`path` is a `(DynBuf U8)`) -> `File`; `(io_is_valid f) -> Bool`; `(io_read_byte f) -> U32` (256 = EOF); `(io_read_buf f out n) -> U32`; `(io_write_buf f data) -> Bool`; `(io_seek f off) -> Bool`; `(io_file_size f) -> U32`; `(io_fsync f)`, `(io_truncate f n)` -> `Bool`; `(io_remove path) -> Bool`; `(io_close f)` |
 | Process | `(io_print_stdout b)`, `(io_print_stderr b)` (b: `(DynBuf U8)`), `io_flush_stdout`, `io_flush_stderr`, `(io_argc) -> U32`, `(io_argv i out) -> Bool` (appends argument `i` to `out`), `(io_read_stdin_byte) -> U32` (256 = EOF), `(io_random_bytes out n) -> Bool`, `(time_now_unix_sec) -> U32`, `(time_now_mono_ms) -> U32`, `(os_getenv name out) -> Bool` (appends the value), `(os_signal_watch mask) -> Bool` (1 SIGINT, 2 SIGTERM, 4 SIGHUP, 8 ignore SIGPIPE), `(os_signal_pending) -> U32`, `(os_signal_take) -> U32` (read and clear), `(os_signal_raise which) -> Bool`. Prefer `std/env.kn` (`env_get_u32`, `sig_watch_shutdown`, `sig_shutdown_requested`). |
-| Sockets (`Socket`, linear) | `(net_tcp_listen ipv4_be port)`, `(net_tcp_connect host port)`, `(net_tcp_accept listener)`, `(net_udp_bind ipv4_be port)` -> `Socket`; `(net_is_valid s) -> Bool`; `(net_local_port s) -> U32`; `(net_send_buf s data) -> Bool`; `(net_recv_buf s out max) -> U32` (0xFFFFFFFF on error); `(net_udp_send_to s ip port data) -> Bool`; `(net_udp_recv_from s out max meta) -> U32`; `(net_set_recv_timeout s ms) -> Bool`; `(net_set_nonblocking s on) -> Bool`; `(net_fd s) -> U32`; `(net_poll fds events timeout_ms) -> U32` (`fds`/`events`: parallel `(DynBuf U32)`, masks 1 in / 2 out / 4 err; returns the ready count, 0 on timeout or signal, 0xFFFFFFFF on error); `(net_send_some s data off) -> U32` (0xFFFFFFFE = would block); `net_recv_buf`/`net_udp_recv_from` return 0xFFFFFFFE when a non-blocking socket has nothing yet; `(net_close s)`. Prefer `std/net.kn` (`PollSet`, `tcp_recv_nb`, `tcp_send_nb`, `tcp_accept_nb`) and `std/ws.kn` for WebSockets. |
+| Sockets (`Socket`, linear) | `(net_tcp_listen ipv4_be port), `(net_tcp_listen_reuseport ipv4_be port)``, `(net_tcp_connect host port)`, `(net_tcp_accept listener)`, `(net_udp_bind ipv4_be port)` -> `Socket`; `(net_is_valid s) -> Bool`; `(net_local_port s) -> U32`; `(net_send_buf s data) -> Bool`; `(net_recv_buf s out max) -> U32` (0xFFFFFFFF on error); `(net_udp_send_to s ip port data) -> Bool`; `(net_udp_recv_from s out max meta) -> U32`; `(net_set_recv_timeout s ms) -> Bool`; `(net_set_nonblocking s on) -> Bool`; `(net_fd s) -> U32`; `(net_poll fds events timeout_ms) -> U32` (`fds`/`events`: parallel `(DynBuf U32)`, masks 1 in / 2 out / 4 err; returns the ready count, 0 on timeout or signal, 0xFFFFFFFF on error); `(net_send_some s data off) -> U32` (0xFFFFFFFE = would block); `net_recv_buf`/`net_udp_recv_from` return 0xFFFFFFFE when a non-blocking socket has nothing yet; `(net_close s)`. Prefer `std/net.kn` (`PollSet`, `tcp_recv_nb`, `tcp_send_nb`, `tcp_accept_nb`) and `std/ws.kn` for WebSockets. |
 
 Open calls always return a `File`/`Socket` that must be closed, even when `io_is_valid`/`net_is_valid` says it failed. The `std/` wrappers (`std/fs.kn`, `std/net.kn`) return `(Res File)`/`(Res Socket)` instead and are easier to use.
 
@@ -138,7 +138,8 @@ Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](s
 | Compression | `std/deflate.kn`: `zlib_compress`/`zlib_decompress`, `gzip_compress`/`gzip_decompress`, `deflate_raw`/`inflate_raw` (decoders take a `max_out` limit) |
 | Regular expressions | `std/regex.kn`: `regex_compile_str -> (Res Regex)`, `regex_is_match`, `regex_find`, `regex_captures`, `regex_replace_all`, `regex_free` (linear time, no backtracking) |
 | Certificates | `std/x509.kn`: `certpool_new`, `certpool_add_pem`, `x509_verify_chain_str chain roots host now -> X509Status`; RSA/ECDSA verification in `std/rsa.kn`, `std/ecdsa.kn` |
-| TCP, UDP, DNS, HTTP | `std/net.kn` (`tcp_*`, `udp_*`), `std/dns.kn`, `std/http.kn` (`http_*`) |
+| TCP, UDP, DNS, HTTP, WebSockets | `std/net.kn` (`tcp_*`, `udp_*`, `poll_*`), `std/dns.kn`, `std/http.kn` (`http_*`), `std/ws.kn` (`ws_*`) |
+| Environment & signals | `std/env.kn` (`env_*`, `sig_*`) |
 | TLS 1.3, HTTPS | `std/tls.kn` (`tls_client_connect_verified`, `tls_server_respond_chain`), `std/https.kn`: `certpool_add_system_roots`, `https_get_str url roots (https_now) (inout status) -> (Res HttpResponse)`, `https_serve_once listener seed chain max handler` |
 | Time, storage, SQL | `std/time.kn`, `std/pager.kn`, `std/db.kn` (`db_exec`) |
 | Multithreading & channels | `std/thread.kn` (`cpu_count`, `sleep_ms`, `par_reduce_*`, `ThreadPool`, `ComputePool`), `std/chan.kn` (`chan_u32_*`, `chan_u64_*`, `chan_bytes_*`); compiler primitives `(thread_spawn f args...) -> (Handle R)`, `(thread_scope [((read x)...)] ...)`, `(scope_spawn f (read x)...) -> (ScopedHandle R)`, `(thread_join h) -> R`, `(chan_new T cap) -> (ChanPair T)`, `(chan_send tx v)`, `(chan_try_send tx v)`, `(chan_recv rx)`, `(chan_try_recv rx)`, `(chan_sender_clone tx)`, `(chan_receiver_clone rx)`, `(chan_sender_close tx)`, `(chan_receiver_close rx)` (link with `-lpthread`) |

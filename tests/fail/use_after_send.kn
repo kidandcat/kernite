@@ -1,5 +1,5 @@
 ; expect: Linear variable 'pkt' consumed at statement 2, cannot be accessed at statement 3
-; Example 2 of the design PDF: after chan_send, the buffer belongs to the other core.
+; After chan_send, ownership of the buffer moves to the receiver.
 (struct Buffer linear (len U32))
 (struct Channel linear (core U32))
 (fn fill_header (params (inout b Buffer) (read cfg U32)) (ret Unit) (body (set! b len cfg)))

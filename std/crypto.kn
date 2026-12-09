@@ -813,7 +813,7 @@
     (dbuf_free kb)
     (return res)))
 
-; ---- CSPRNG, Constant-Time Comparison & Hex Utilities (v2) ------------------
+; ---- CSPRNG, Constant-Time Comparison & Hex Utilities -----------------------
 
 (fn crypto_random_bytes (params (inout out (DynBuf U8)) (w len U32)) (ret ResUnit)
   (body

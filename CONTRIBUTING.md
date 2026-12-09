@@ -38,11 +38,11 @@ KERNITE_LIVE=1 ./tests/run_tests.sh ./build/stage2
 
 ## Code Formatting
 
-All `.kn` files under `selfhost/`, `std/`, and `examples/` must follow the canonical formatter (`kernc fmt`):
+All `.kn` files under `selfhost/`, `std/`, `examples/`, and `tests/unit/` must follow the canonical formatter (`kernc fmt`):
 
 ```sh
 # Check formatting
-./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn
+./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn tests/unit/*.kn
 
 # Rewrite in place
 ./build/stage2 fmt -w path/to/file.kn
