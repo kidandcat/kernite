@@ -121,12 +121,15 @@
 
 (fn tcp_send_buf (params (inout sock Socket) (read data (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w ok) (net_send_buf sock data))
-    (if ok
-      (then (return OkUnit))
-      (else
-        (let (w r) (ErrUnit ErrIo))
-        (return r)))))
+    (let (w total) (dbuf_len data))
+    (var off U32 0)
+    (while (lt32 off total)
+      (let (w n) (net_send_some sock data off))
+      (if (eq32 n 4294967295) (then (return (ErrUnit ErrIo))))
+      (if (eq32 n 4294967294) (then (return (ErrUnit ErrTimeout))))
+      (if (eq32 n 0) (then (return (ErrUnit ErrIo))))
+      (assign off (add32 off n)))
+    (return OkUnit)))
 
 (fn tcp_send_str (params (inout sock Socket) (w s Str)) (ret ResUnit)
   (body
@@ -243,11 +246,27 @@
 (fn net_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
   (body
     (let (w ok) (net_set_recv_timeout sock timeout_ms))
-    (if ok
-      (then (return OkUnit))
-      (else
-        (let (w r) (ErrUnit ErrIo))
-        (return r)))))
+    (if ok (then (return OkUnit)))
+    (return (ErrUnit ErrIo))))
+
+; Sets SO_RCVTIMEO on sock in milliseconds (0 disables the timeout).
+(fn net_set_recv_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
+  (body
+    (return (net_set_timeout_ms (inout sock) timeout_ms))))
+
+; Sets SO_SNDTIMEO on sock in milliseconds (0 disables the timeout).
+(fn net_set_send_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
+  (body
+    (let (w ok) (net_set_send_timeout sock timeout_ms))
+    (if ok (then (return OkUnit)))
+    (return (ErrUnit ErrIo))))
+
+; Sets both SO_RCVTIMEO and SO_SNDTIMEO on sock in milliseconds (0 disables each).
+(fn net_set_io_timeouts_ms (params (inout sock Socket) (w recv_ms U32) (w send_ms U32)) (ret ResUnit)
+  (body
+    (let (w r1) (net_set_recv_timeout_ms (inout sock) recv_ms))
+    (if (notb (res_unit_is_ok r1)) (then (return r1)))
+    (return (net_set_send_timeout_ms (inout sock) send_ms))))
 
 (fn udp_close (params (1 sock Socket)) (ret Unit)
   (body
@@ -340,6 +359,18 @@
   (body
     (return (net_set_timeout_ms (inout sock) timeout_ms))))
 
+(fn tcp_set_recv_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
+  (body
+    (return (net_set_recv_timeout_ms (inout sock) timeout_ms))))
+
+(fn tcp_set_send_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
+  (body
+    (return (net_set_send_timeout_ms (inout sock) timeout_ms))))
+
+(fn tcp_set_io_timeouts_ms (params (inout sock Socket) (w recv_ms U32) (w send_ms U32)) (ret ResUnit)
+  (body
+    (return (net_set_io_timeouts_ms (inout sock) recv_ms send_ms))))
+
 ; Result of one non-blocking transfer.
 (enum NbIo
   (NbDone U32)
@@ -397,3 +428,196 @@
     (if (net_is_valid (read s)) (then (return (Ok s))))
     (net_close s)
     (return (Err ErrTimeout))))
+
+; ---- PollSet Connection Guard, Idle Timeouts & Lightweight Metrics ---------
+
+(struct NetServerMetrics
+  (active_conns U32)
+  (max_conns U32)
+  (peak_conns U32)
+  (accepted_total U64)
+  (closed_total U64)
+  (timed_out_total U64)
+  (rejected_cap_total U64)
+  (bytes_in_total U64)
+  (bytes_out_total U64))
+
+; Tracks active connections for a PollSet event loop: enforces a max_conns cap
+; (0 = unlimited), tracks per-slot last-activity timestamps (monotonic ms) for
+; idle timeout reaping, and records lightweight server metrics.
+(struct ConnTracker linear
+  (max_conns U32)
+  (idle_timeout_ms U64)
+  (conn_ids (DynBuf U64))
+  (last_active_ms (DynBuf U64))
+  (peak_conns U32)
+  (accepted_total U64)
+  (closed_total U64)
+  (timed_out_total U64)
+  (rejected_cap_total U64)
+  (bytes_in_total U64)
+  (bytes_out_total U64))
+
+(fn conn_tracker_new (params (w max_conns U32) (w idle_timeout_ms U64)) (ret ConnTracker)
+  (body
+    (var cap U32 16)
+    (if (andb (gt32 max_conns 0) (lt32 max_conns 256)) (then (assign cap max_conns)))
+    (return (ConnTracker
+        :max_conns max_conns
+        :idle_timeout_ms idle_timeout_ms
+        :conn_ids (dbuf_new U64 cap)
+        :last_active_ms (dbuf_new U64 cap)
+        :peak_conns 0
+        :accepted_total 0
+        :closed_total 0
+        :timed_out_total 0
+        :rejected_cap_total 0
+        :bytes_in_total 0
+        :bytes_out_total 0))))
+
+(fn conn_tracker_free (params (1 t ConnTracker)) (ret Unit)
+  (body
+    (unpack t (:conn_ids ids :last_active_ms ts))
+    (dbuf_free ids)
+    (dbuf_free ts)))
+
+(fn conn_tracker_len (params (read t ConnTracker)) (ret U32)
+  (body
+    (return (dbuf_len (field t conn_ids)))))
+
+(fn conn_tracker_can_accept (params (read t ConnTracker)) (ret Bool)
+  (body
+    (let (w cap) (get t max_conns))
+    (if (eq32 cap 0) (then (return true)))
+    (return (lt32 (dbuf_len (field t conn_ids)) cap))))
+
+(fn conn_tracker_record_reject (params (inout t ConnTracker)) (ret Unit)
+  (body
+    (set! t rejected_cap_total (add64 (get t rejected_cap_total) 1))))
+
+; Registers a new connection at the next slot. Returns false (and increments
+; rejected_cap_total) when max_conns has been reached.
+(fn conn_tracker_add (params (inout t ConnTracker) (w conn_id U64) (w now_ms U64)) (ret Bool)
+  (body
+    (if (notb (conn_tracker_can_accept (read t)))
+      (then
+        (conn_tracker_record_reject (inout t))
+        (return false)))
+    (dbuf_push (field t conn_ids) conn_id)
+    (dbuf_push (field t last_active_ms) now_ms)
+    (let (w cur) (dbuf_len (field t conn_ids)))
+    (if (gt32 cur (get t peak_conns)) (then (set! t peak_conns cur)))
+    (set! t accepted_total (add64 (get t accepted_total) 1))
+    (return true)))
+
+(fn conn_tracker_touch (params (inout t ConnTracker) (w slot U32) (w now_ms U64)) (ret Bool)
+  (body
+    (if (ge32 slot (dbuf_len (field t last_active_ms))) (then (return false)))
+    (dbuf_set (field t last_active_ms) slot now_ms)
+    (return true)))
+
+(fn conn_tracker_id_at (params (read t ConnTracker) (w slot U32)) (ret U64)
+  (body
+    (if (ge32 slot (dbuf_len (field t conn_ids))) (then (return 0)))
+    (return (dbuf_get (field t conn_ids) slot))))
+
+(fn conn_tracker_last_active_at (params (read t ConnTracker) (w slot U32)) (ret U64)
+  (body
+    (if (ge32 slot (dbuf_len (field t last_active_ms))) (then (return 0)))
+    (return (dbuf_get (field t last_active_ms) slot))))
+
+; O(1) swap-remove matching parallel PollSet connection arrays.
+(fn conn_tracker_remove_swap (params (inout t ConnTracker) (w slot U32) (w timed_out Bool)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field t conn_ids)))
+    (if (ge32 slot n) (then (return false)))
+    (let (w last) (sub32 n 1))
+    (if (ne32 slot last)
+      (then
+        (dbuf_set (field t conn_ids) slot (dbuf_get (field t conn_ids) last))
+        (dbuf_set (field t last_active_ms) slot (dbuf_get (field t last_active_ms) last))))
+    (let (w _id) (dbuf_pop (field t conn_ids)))
+    (let (w _ts) (dbuf_pop (field t last_active_ms)))
+    (set! t closed_total (add64 (get t closed_total) 1))
+    (if timed_out (then (set! t timed_out_total (add64 (get t timed_out_total) 1))))
+    (return true)))
+
+(fn conn_tracker_record_io (params (inout t ConnTracker) (w bytes_in U64) (w bytes_out U64)) (ret Unit)
+  (body
+    (set! t bytes_in_total (add64 (get t bytes_in_total) bytes_in))
+    (set! t bytes_out_total (add64 (get t bytes_out_total) bytes_out))))
+
+; Collects slot indices whose idle duration (now_ms - last_active_ms) >=
+; idle_timeout_ms into out_slots in DESCENDING order so callers can safely
+; swap-remove each slot without shifting unvisited indices.
+(fn conn_tracker_collect_expired (params (read t ConnTracker) (w now_ms U64) (inout out_slots (DynBuf U32))) (ret U32)
+  (body
+    (dbuf_clear out_slots)
+    (let (w lim) (get t idle_timeout_ms))
+    (if (eq64 lim 0) (then (return 0)))
+    (let (w n) (dbuf_len (field t last_active_ms)))
+    (var i U32 n)
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (let (w ts) (dbuf_get (field t last_active_ms) i))
+      (if (ge64 now_ms ts)
+        (then
+          (if (ge64 (sub64 now_ms ts) lim)
+            (then (dbuf_push out_slots i))))))
+    (return (dbuf_len out_slots))))
+
+; Computes the next poll_wait timeout (<= max_wait_ms) so the event loop wakes
+; up right when the oldest active connection reaches idle_timeout_ms.
+(fn conn_tracker_next_timeout_ms (params (read t ConnTracker) (w now_ms U64) (w max_wait_ms U32)) (ret U32)
+  (body
+    (let (w lim) (get t idle_timeout_ms))
+    (if (eq64 lim 0) (then (return max_wait_ms)))
+    (let (w n) (dbuf_len (field t last_active_ms)))
+    (if (eq32 n 0) (then (return max_wait_ms)))
+    (var best U64 (cast U64 max_wait_ms))
+    (for (i 0..n)
+      (let (w ts) (dbuf_get (field t last_active_ms) i))
+      (var rem U64 lim)
+      (if (ge64 now_ms ts)
+        (then
+          (let (w elapsed) (sub64 now_ms ts))
+          (if (ge64 elapsed lim)
+            (then (return 0))
+            (else (assign rem (sub64 lim elapsed))))))
+      (if (lt64 rem best) (then (assign best rem))))
+    (if (gt64 best 4294967294) (then (return 4294967294)))
+    (return (cast U32 best))))
+
+(fn conn_tracker_metrics (params (read t ConnTracker)) (ret NetServerMetrics)
+  (body
+    (return (NetServerMetrics
+        :active_conns (dbuf_len (field t conn_ids))
+        :max_conns (get t max_conns)
+        :peak_conns (get t peak_conns)
+        :accepted_total (get t accepted_total)
+        :closed_total (get t closed_total)
+        :timed_out_total (get t timed_out_total)
+        :rejected_cap_total (get t rejected_cap_total)
+        :bytes_in_total (get t bytes_in_total)
+        :bytes_out_total (get t bytes_out_total)))))
+
+; Accepts one non-blocking connection when tracker has capacity, puts it in
+; non-blocking mode, and registers it in tracker. Returns Err ErrOverflow if
+; at max_conns (and increments rejected_cap_total), or Err ErrTimeout if no
+; connection is queued.
+(fn tcp_accept_capped_nb (params (inout listener Socket) (inout tracker ConnTracker) (w conn_id U64) (w now_ms U64)) (ret (Res Socket))
+  (body
+    (if (notb (conn_tracker_can_accept (read tracker)))
+      (then
+        (conn_tracker_record_reject (inout tracker))
+        (return (Err ErrOverflow))))
+    (match (tcp_accept_nb (inout listener))
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (let (w nb) (tcp_set_nonblocking (inout sock) true))
+        (if (notb (res_unit_is_ok nb))
+          (then
+            (tcp_close sock)
+            (return (Err (res_unit_err nb)))))
+        (let (w _added) (conn_tracker_add (inout tracker) conn_id now_ms))
+        (return (Ok sock))))))

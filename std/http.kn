@@ -277,9 +277,51 @@
       ((Ok req) (http_req_free req))
       ((Err _)))))
 
+(fn http_headers_clone (params (read h HttpHeaders)) (ret HttpHeaders)
+  (body
+    (let (1 entries) (dbuf_new HttpHeaderEntry (dbuf_len (field h entries))))
+    (let (w n) (dbuf_len (field h entries)))
+    (for (i 0..n)
+      (dbuf_push entries (dbuf_get (field h entries) i)))
+    (let (1 pool) (buf_clone (read (field h pool))))
+    (return (HttpHeaders entries pool))))
+
+(fn http_headers_merge (params (inout dst HttpHeaders) (read src HttpHeaders)) (ret Unit)
+  (body
+    (let (w n) (http_headers_len (read src)))
+    (let (1 nb) (dbuf_new U8 32))
+    (defer (dbuf_free nb))
+    (let (1 vb) (dbuf_new U8 64))
+    (defer (dbuf_free vb))
+    (for (i 0..n)
+      (dbuf_clear nb)
+      (dbuf_clear vb)
+      (if (http_headers_get_at (read src) i (inout nb) (inout vb))
+        (then (http_headers_add_buf (inout dst) (read nb) (read vb)))))))
+
+; Replaces all existing occurrences of header `name` (case-insensitive) with `val`,
+; or appends it when not present.
+(fn http_headers_set_str (params (inout h HttpHeaders) (w name Str) (w val Str)) (ret Unit)
+  (body
+    (let (w n) (dbuf_len (field h entries)))
+    (var dst U32 0)
+    (for (i 0..n)
+      (let (w e) (dbuf_get (field h entries) i))
+      (let (w nsp) (StrSpan (get e name_off) (get e name_len)))
+      (if (notb (http_span_eq_ci_str (read (field h pool)) nsp name))
+        (then
+          (dbuf_set (field h entries) dst e)
+          (assign dst (add32 dst 1)))))
+    (dbuf_trunc (field h entries) dst)
+    (http_headers_add_str (inout h) name val)))
+
 (fn http_req_add_header (params (inout req HttpRequest) (w name Str) (w val Str)) (ret Unit)
   (body
     (http_headers_add_str (inout (field req headers)) name val)))
+
+(fn http_req_set_header (params (inout req HttpRequest) (w name Str) (w val Str)) (ret Unit)
+  (body
+    (http_headers_set_str (inout (field req headers)) name val)))
 
 (fn http_req_set_body_buf (params (inout req HttpRequest) (read data (DynBuf U8))) (ret Unit)
   (body
@@ -318,6 +360,10 @@
 (fn http_resp_add_header (params (inout resp HttpResponse) (w name Str) (w val Str)) (ret Unit)
   (body
     (http_headers_add_str (inout (field resp headers)) name val)))
+
+(fn http_resp_set_header (params (inout resp HttpResponse) (w name Str) (w val Str)) (ret Unit)
+  (body
+    (http_headers_set_str (inout (field resp headers)) name val)))
 
 (fn http_resp_set_body_buf (params (inout resp HttpResponse) (read data (DynBuf U8))) (ret Unit)
   (body
@@ -369,8 +415,93 @@
       (else))
     (buf_push_str (inout out) "\r\n")))
 
+(fn http_push_hex_u32 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (if (eq32 v 0)
+      (then (dbuf_push out '0') (return)))
+    (let (1 rev) (dbuf_new U8 8))
+    (defer (dbuf_free rev))
+    (var x U32 v)
+    (while (gt32 x 0)
+      (let (w nib) (and32 x 15))
+      (if (lt32 nib 10)
+        (then (dbuf_push rev (u32_to_u8 (add32 48 nib))))
+        (else (dbuf_push rev (u32_to_u8 (add32 87 nib)))))
+      (assign x (shr32 x 4)))
+    (var i U32 (dbuf_len rev))
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (dbuf_push out (dbuf_get rev i)))))
+
+; Encodes `data` in RFC 9112 chunked transfer coding (chunk_size=0 uses 16384).
+(fn http_encode_chunked (params (read data (DynBuf U8)) (w chunk_size U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (var csz U32 chunk_size)
+    (if (eq32 csz 0) (then (assign csz 16384)))
+    (let (w total) (dbuf_len data))
+    (var off U32 0)
+    (while (lt32 off total)
+      (let (w rem) (sub32 total off))
+      (var take U32 csz)
+      (if (lt32 rem take) (then (assign take rem)))
+      (http_push_hex_u32 (inout out) take)
+      (buf_push_str (inout out) "\r\n")
+      (buf_push_span (inout out) (read data) (StrSpan off take))
+      (buf_push_str (inout out) "\r\n")
+      (assign off (add32 off take)))
+    (buf_push_str (inout out) "0\r\n\r\n")))
+
+(fn http_write_headers_block_chunked (params (read h HttpHeaders) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w nh) (http_headers_len (read h)))
+    (let (1 nb) (dbuf_new U8 32))
+    (defer (dbuf_free nb))
+    (let (1 vb) (dbuf_new U8 64))
+    (defer (dbuf_free vb))
+    (for (i 0..nh)
+      (dbuf_clear nb)
+      (dbuf_clear vb)
+      (if (http_headers_get_at (read h) i (inout nb) (inout vb))
+        (then
+          (let (w nsp) (StrSpan 0 (dbuf_len nb)))
+          (let (w skip_cl) (http_span_eq_ci_str (read nb) nsp "Content-Length"))
+          (let (w skip_te) (http_span_eq_ci_str (read nb) nsp "Transfer-Encoding"))
+          (if (notb (orb skip_cl skip_te))
+            (then
+              (buf_push_buf (inout out) (read nb))
+              (buf_push_str (inout out) ": ")
+              (buf_push_buf (inout out) (read vb))
+              (buf_push_str (inout out) "\r\n"))))))
+    (buf_push_str (inout out) "Transfer-Encoding: chunked\r\n\r\n")))
+
+(fn http_write_request_chunked (params (read req HttpRequest) (w chunk_size U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_buf (inout out) (read (field req method)))
+    (dbuf_push out ' ')
+    (buf_push_buf (inout out) (read (field req target)))
+    (dbuf_push out ' ')
+    (buf_push_buf (inout out) (read (field req version)))
+    (buf_push_str (inout out) "\r\n")
+    (http_write_headers_block_chunked (read (field req headers)) (inout out))
+    (http_encode_chunked (read (field req body)) chunk_size (inout out))))
+
+(fn http_write_response_chunked (params (read resp HttpResponse) (w chunk_size U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_buf (inout out) (read (field resp version)))
+    (dbuf_push out ' ')
+    (buf_push_u32 (inout out) (get resp status))
+    (dbuf_push out ' ')
+    (buf_push_buf (inout out) (read (field resp reason)))
+    (buf_push_str (inout out) "\r\n")
+    (http_write_headers_block_chunked (read (field resp headers)) (inout out))
+    (http_encode_chunked (read (field resp body)) chunk_size (inout out))))
+
 (fn http_write_request (params (read req HttpRequest) (inout out (DynBuf U8))) (ret Unit)
   (body
+    (if (http_headers_is_chunked (read (field req headers)))
+      (then
+        (http_write_request_chunked (read req) 16384 (inout out))
+        (return)))
     (buf_push_buf (inout out) (read (field req method)))
     (dbuf_push out ' ')
     (buf_push_buf (inout out) (read (field req target)))
@@ -383,6 +514,10 @@
 
 (fn http_write_response (params (read resp HttpResponse) (inout out (DynBuf U8))) (ret Unit)
   (body
+    (if (http_headers_is_chunked (read (field resp headers)))
+      (then
+        (http_write_response_chunked (read resp) 16384 (inout out))
+        (return)))
     (buf_push_buf (inout out) (read (field resp version)))
     (dbuf_push out ' ')
     (let (w st) (get resp status))
@@ -1265,3 +1400,238 @@
         (let (1 resp) (http_read_response (inout sock) 1048576))
         (tcp_close sock)
         (return resp)))))
+
+; ---- Chunked Socket Helpers, URL Parser, Config, Full Client & Metrics -----
+
+(fn http_send_request_chunked (params (inout sock Socket) (read req HttpRequest) (w chunk_size U32)) (ret ResUnit)
+  (body
+    (let (1 wire) (dbuf_new U8 256))
+    (defer (dbuf_free wire))
+    (http_write_request_chunked (read req) chunk_size (inout wire))
+    (return (tcp_send_buf (inout sock) (read wire)))))
+
+(fn http_send_response_chunked (params (inout sock Socket) (read resp HttpResponse) (w chunk_size U32)) (ret ResUnit)
+  (body
+    (let (1 wire) (dbuf_new U8 256))
+    (defer (dbuf_free wire))
+    (http_write_response_chunked (read resp) chunk_size (inout wire))
+    (return (tcp_send_buf (inout sock) (read wire)))))
+
+; Splits "http://host[:port][/path][?query]" into host and path ("/" default)
+; and returns the port (80 default). Drops "#..." fragment; rejects other
+; schemes, userinfo, IPv6 literals, control bytes, or invalid ports.
+(fn http_parse_url (params (read url (DynBuf U8)) (inout host (DynBuf U8)) (inout path (DynBuf U8))) (ret (Res U32))
+  (body
+    (dbuf_clear host)
+    (dbuf_clear path)
+    (let (w n) (dbuf_len url))
+    (if (notb (buf_starts_with_str (read url) "http://")) (then (return (Err ErrSyntax))))
+    (var p U32 7)
+    (var port U32 80)
+    (while (lt32 p n)
+      (let (w c) (dbuf_get url p))
+      (if (orb (orb (eq8 c '/') (eq8 c ':')) (orb (eq8 c '?') (eq8 c '#'))) (then (break)))
+      (if (orb (orb (eq8 c '@') (eq8 c '[')) (orb (le8 c 32) (eq8 c 127))) (then (return (Err ErrSyntax))))
+      (dbuf_push host c)
+      (assign p (add32 p 1)))
+    (if (eq32 (dbuf_len host) 0) (then (return (Err ErrSyntax))))
+    (var has_port Bool false)
+    (if (lt32 p n) (then (assign has_port (eq8 (dbuf_get url p) ':'))))
+    (if has_port
+      (then
+        (assign p (add32 p 1))
+        (var v U32 0)
+        (var digits U32 0)
+        (while (lt32 p n)
+          (let (w c) (dbuf_get url p))
+          (if (notb (byte_is_digit c)) (then (break)))
+          (assign v (add32 (mul32 v 10) (sub32 (cast U32 c) 48)))
+          (assign digits (add32 digits 1))
+          (if (gt32 digits 5) (then (return (Err ErrSyntax))))
+          (assign p (add32 p 1)))
+        (if (orb (orb (eq32 digits 0) (eq32 v 0)) (gt32 v 65535)) (then (return (Err ErrSyntax))))
+        (assign port v)))
+    (var slash Bool false)
+    (if (lt32 p n) (then (assign slash (eq8 (dbuf_get url p) '/'))))
+    (if (notb slash) (then (dbuf_push path '/')))
+    (while (lt32 p n)
+      (let (w c) (dbuf_get url p))
+      (if (eq8 c '#') (then (break)))
+      (if (orb (le8 c 32) (eq8 c 127)) (then (return (Err ErrSyntax))))
+      (dbuf_push path c)
+      (assign p (add32 p 1)))
+    (return (Ok port))))
+
+(struct HttpClientConfig
+  (recv_timeout_ms U32)
+  (send_timeout_ms U32)
+  (max_resp_bytes U32)
+  (use_chunked_req Bool))
+
+(fn http_client_config_default (params) (ret HttpClientConfig)
+  (body
+    (return (HttpClientConfig
+        :recv_timeout_ms 15000
+        :send_timeout_ms 15000
+        :max_resp_bytes 8388608
+        :use_chunked_req false))))
+
+(struct HttpMetrics
+  (requests_total U64)
+  (responses_2xx U64)
+  (responses_3xx U64)
+  (responses_4xx U64)
+  (responses_5xx U64)
+  (errors_total U64)
+  (bytes_sent U64)
+  (bytes_recv U64))
+
+(fn http_metrics_new (params) (ret HttpMetrics)
+  (body
+    (return (HttpMetrics
+        :requests_total 0
+        :responses_2xx 0
+        :responses_3xx 0
+        :responses_4xx 0
+        :responses_5xx 0
+        :errors_total 0
+        :bytes_sent 0
+        :bytes_recv 0))))
+
+(fn http_metrics_record_response (params (inout m HttpMetrics) (w status U32) (w sent U64) (w recv U64)) (ret Unit)
+  (body
+    (set! m requests_total (add64 (get m requests_total) 1))
+    (set! m bytes_sent (add64 (get m bytes_sent) sent))
+    (set! m bytes_recv (add64 (get m bytes_recv) recv))
+    (if (andb (ge32 status 200) (lt32 status 300))
+      (then (set! m responses_2xx (add64 (get m responses_2xx) 1))))
+    (if (andb (ge32 status 300) (lt32 status 400))
+      (then (set! m responses_3xx (add64 (get m responses_3xx) 1))))
+    (if (andb (ge32 status 400) (lt32 status 500))
+      (then (set! m responses_4xx (add64 (get m responses_4xx) 1))))
+    (if (ge32 status 500)
+      (then (set! m responses_5xx (add64 (get m responses_5xx) 1))))))
+
+(fn http_metrics_record_error (params (inout m HttpMetrics)) (ret Unit)
+  (body
+    (set! m requests_total (add64 (get m requests_total) 1))
+    (set! m errors_total (add64 (get m errors_total) 1))))
+
+; Executes an arbitrary HTTP/1.1 request against `url` ("http://host[:port]/path")
+; with socket SO_RCVTIMEO/SO_SNDTIMEO timeouts, custom headers, body, and either
+; Content-Length or chunked transfer encoding.
+(fn http_request_with_config (params (read url (DynBuf U8)) (1 req HttpRequest) (w cfg HttpClientConfig)) (ret (Res HttpResponse))
+  (body
+    (defer (http_req_free req))
+    (let (1 host) (dbuf_new U8 64))
+    (defer (dbuf_free host))
+    (let (1 path) (dbuf_new U8 64))
+    (defer (dbuf_free path))
+    (var port U32 0)
+    (match (http_parse_url (read url) (inout host) (inout path))
+      ((Err e) (return (Err e)))
+      ((Ok pt) (assign port pt)))
+    (dbuf_clear (field req target))
+    (buf_push_buf (inout (field req target)) (read path))
+    (if (notb (http_headers_has_str (read (field req headers)) "Host"))
+      (then
+        (let (1 hn) (buf_from_str "Host"))
+        (defer (dbuf_free hn))
+        (let (1 hv) (dbuf_new U8 64))
+        (defer (dbuf_free hv))
+        (buf_push_buf (inout hv) (read host))
+        (if (ne32 port 80) (then (dbuf_push hv ':') (buf_push_u32 (inout hv) port)))
+        (http_headers_add_buf (inout (field req headers)) (read hn) (read hv))))
+    (if (notb (http_headers_has_str (read (field req headers)) "Connection"))
+      (then (http_req_add_header (inout req) "Connection" "close")))
+    (match (tcp_connect_buf (read host) port)
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (defer (tcp_close sock))
+        (if (gt32 (get cfg recv_timeout_ms) 0)
+          (then
+            (let (w rt) (tcp_set_recv_timeout_ms (inout sock) (get cfg recv_timeout_ms)))
+            (if (notb (res_unit_is_ok rt)) (then (return (Err (res_unit_err rt)))))))
+        (if (gt32 (get cfg send_timeout_ms) 0)
+          (then
+            (let (w st) (tcp_set_send_timeout_ms (inout sock) (get cfg send_timeout_ms)))
+            (if (notb (res_unit_is_ok st)) (then (return (Err (res_unit_err st)))))))
+        (var sres ResUnit OkUnit)
+        (if (get cfg use_chunked_req)
+          (then (assign sres (http_send_request_chunked (inout sock) (read req) 16384)))
+          (else (assign sres (http_send_request (inout sock) (read req)))))
+        (if (notb (res_unit_is_ok sres)) (then (return (Err (res_unit_err sres)))))
+        (var max_b U32 (get cfg max_resp_bytes))
+        (if (eq32 max_b 0) (then (assign max_b 8388608)))
+        (return (http_read_response (inout sock) max_b))))))
+
+(fn http_request (params (read url (DynBuf U8)) (1 req HttpRequest)) (ret (Res HttpResponse))
+  (body
+    (return (http_request_with_config (read url) req (http_client_config_default)))))
+
+; Generic method helper (GET, POST, PUT, DELETE, PATCH, ...) with custom headers,
+; request body, and HttpClientConfig.
+(fn http_request_method (params (w method Str) (read url (DynBuf U8)) (read extra_headers HttpHeaders) (read body (DynBuf U8)) (w cfg HttpClientConfig)) (ret (Res HttpResponse))
+  (body
+    (let (1 req) (http_req_new method "/"))
+    (http_headers_merge (inout (field req headers)) (read extra_headers))
+    (if (gt32 (dbuf_len body) 0) (then (http_req_set_body_buf (inout req) (read body))))
+    (return (http_request_with_config (read url) req cfg))))
+
+(fn http_get_url (params (w url Str) (read extra_headers HttpHeaders)) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (let (1 empty) (dbuf_new U8 0))
+    (defer (dbuf_free empty))
+    (return (http_request_method "GET" (read u) (read extra_headers) (read empty) (http_client_config_default)))))
+
+(fn http_post_url (params (w url Str) (read extra_headers HttpHeaders) (read body (DynBuf U8))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (return (http_request_method "POST" (read u) (read extra_headers) (read body) (http_client_config_default)))))
+
+(fn http_put_url (params (w url Str) (read extra_headers HttpHeaders) (read body (DynBuf U8))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (return (http_request_method "PUT" (read u) (read extra_headers) (read body) (http_client_config_default)))))
+
+(fn http_delete_url (params (w url Str) (read extra_headers HttpHeaders)) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (let (1 empty) (dbuf_new U8 0))
+    (defer (dbuf_free empty))
+    (return (http_request_method "DELETE" (read u) (read extra_headers) (read empty) (http_client_config_default)))))
+
+(fn http_put_json_str (params (w host Str) (w port U32) (w target Str) (read json_body (DynBuf U8))) (ret (Res HttpResponse))
+  (body
+    (match (tcp_connect_str host port)
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (defer (tcp_close sock))
+        (let (1 req) (http_req_new "PUT" target))
+        (http_req_add_header (inout req) "Host" host)
+        (http_req_add_header (inout req) "Content-Type" "application/json")
+        (http_req_add_header (inout req) "Connection" "close")
+        (http_req_set_body_buf (inout req) (read json_body))
+        (let (w sres) (http_send_request (inout sock) (read req)))
+        (http_req_free req)
+        (if (notb (res_unit_is_ok sres)) (then (return (Err (res_unit_err sres)))))
+        (return (http_read_response (inout sock) 1048576))))))
+
+(fn http_delete_str (params (w host Str) (w port U32) (w target Str)) (ret (Res HttpResponse))
+  (body
+    (match (tcp_connect_str host port)
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (defer (tcp_close sock))
+        (let (1 req) (http_req_new "DELETE" target))
+        (http_req_add_header (inout req) "Host" host)
+        (http_req_add_header (inout req) "Connection" "close")
+        (let (w sres) (http_send_request (inout sock) (read req)))
+        (http_req_free req)
+        (if (notb (res_unit_is_ok sres)) (then (return (Err (res_unit_err sres)))))
+        (return (http_read_response (inout sock) 1048576))))))

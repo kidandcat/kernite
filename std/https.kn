@@ -373,3 +373,191 @@
             (let (w _n) (tls_send_close_notify (inout c)))
             (tls_close c)
             (return sr)))))))
+
+; ---- Chunked TLS Senders, Timed Connect/Accept & Complete HTTP/HTTPS Client -
+
+(fn https_send_request_chunked (params (inout c TlsConn) (read req HttpRequest) (w chunk_size U32)) (ret ResUnit)
+  (body
+    (let (1 out) (dbuf_new U8 512))
+    (defer (dbuf_free out))
+    (http_write_request_chunked (read req) chunk_size (inout out))
+    (return (tls_send_app_data (inout c) (read out)))))
+
+(fn https_send_response_chunked (params (inout c TlsConn) (read resp HttpResponse) (w chunk_size U32)) (ret ResUnit)
+  (body
+    (let (1 out) (dbuf_new U8 512))
+    (defer (dbuf_free out))
+    (http_write_response_chunked (read resp) chunk_size (inout out))
+    (return (tls_send_app_data (inout c) (read out)))))
+
+; Opens a verified TLS 1.3 connection with SO_RCVTIMEO and SO_SNDTIMEO applied
+; before the handshake so stalled peers time out cleanly.
+(fn https_connect_timed (params (read host (DynBuf U8)) (w port U32) (read roots CertPool) (w now U64) (w recv_timeout_ms U32) (w send_timeout_ms U32) (inout status (DynBuf U32))) (ret (Res TlsConn))
+  (body
+    (dbuf_clear status)
+    (dbuf_push status 1)
+    (match (tcp_connect_buf (read host) port)
+      ((Err ec) (return (Err ec)))
+      ((Ok sock)
+        (if (gt32 recv_timeout_ms 0)
+          (then
+            (let (w rt) (tcp_set_recv_timeout_ms (inout sock) recv_timeout_ms))
+            (if (notb (res_unit_is_ok rt))
+              (then (tcp_close sock) (return (Err (res_unit_err rt)))))))
+        (if (gt32 send_timeout_ms 0)
+          (then
+            (let (w st) (tcp_set_send_timeout_ms (inout sock) send_timeout_ms))
+            (if (notb (res_unit_is_ok st))
+              (then (tcp_close sock) (return (Err (res_unit_err st)))))))
+        (let (1 sni) (dbuf_new U8 64))
+        (defer (dbuf_free sni))
+        (let (1 ip4) (dbuf_new U8 4))
+        (defer (dbuf_free ip4))
+        (if (notb (x509_parse_ipv4 (read host) (inout ip4)))
+          (then (buf_push_buf (inout sni) (read host))))
+        (match (tls_client_start_buf sock (read sni) 4865)
+          ((Err ec) (return (Err ec)))
+          ((Ok pend)
+            (return (tls_client_finish_verified pend (read roots) (read host) now (inout status)))))))))
+
+; Full configurable HTTPS request (GET/POST/PUT/DELETE/etc.) with socket I/O
+; timeouts, custom headers, body, Content-Length or chunked request framing,
+; verified TLS 1.3 chain, and gzip/deflate response decoding.
+(fn https_request_with_config (params (read url (DynBuf U8)) (1 req HttpRequest) (read roots CertPool) (w now U64) (w cfg HttpClientConfig) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (defer (http_req_free req))
+    (dbuf_clear status)
+    (dbuf_push status 1)
+    (let (1 host) (dbuf_new U8 64))
+    (defer (dbuf_free host))
+    (let (1 path) (dbuf_new U8 64))
+    (defer (dbuf_free path))
+    (var port U32 0)
+    (match (https_parse_url (read url) (inout host) (inout path))
+      ((Err e) (return (Err e)))
+      ((Ok v) (assign port v)))
+    (dbuf_clear (field req target))
+    (buf_push_buf (inout (field req target)) (read path))
+    (if (notb (http_headers_has_str (read (field req headers)) "Host"))
+      (then
+        (let (1 hn) (buf_from_str "Host"))
+        (defer (dbuf_free hn))
+        (let (1 hv) (dbuf_new U8 64))
+        (defer (dbuf_free hv))
+        (buf_push_buf (inout hv) (read host))
+        (if (ne32 port 443) (then (dbuf_push hv ':') (buf_push_u32 (inout hv) port)))
+        (http_headers_add_buf (inout (field req headers)) (read hn) (read hv))))
+    (if (notb (http_headers_has_str (read (field req headers)) "Connection"))
+      (then (http_req_add_header (inout req) "Connection" "close")))
+    (match (https_connect_timed (read host) port (read roots) now (get cfg recv_timeout_ms) (get cfg send_timeout_ms) (inout status))
+      ((Err e) (return (Err e)))
+      ((Ok c)
+        (defer (tls_close c))
+        (var sr ResUnit OkUnit)
+        (if (get cfg use_chunked_req)
+          (then (assign sr (https_send_request_chunked (inout c) (read req) 16384)))
+          (else (assign sr (https_send_request (inout c) (read req)))))
+        (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+        (var max_b U32 (get cfg max_resp_bytes))
+        (if (eq32 max_b 0) (then (assign max_b 8388608)))
+        (match (https_read_response (inout c) max_b)
+          ((Err e) (return (Err e)))
+          ((Ok resp)
+            (let (w dr) (https_decode_body (inout resp) max_b))
+            (if (notb (res_unit_is_ok dr))
+              (then (http_resp_free resp) (return (Err (res_unit_err dr)))))
+            (return (Ok resp))))))))
+
+(fn https_request_method (params (w method Str) (read url (DynBuf U8)) (read extra_headers HttpHeaders) (read body (DynBuf U8)) (read roots CertPool) (w now U64) (w cfg HttpClientConfig) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 req) (http_req_new method "/"))
+    (http_headers_merge (inout (field req headers)) (read extra_headers))
+    (if (notb (http_headers_has_str (read (field req headers)) "User-Agent"))
+      (then (http_req_add_header (inout req) "User-Agent" "kernite-https/1")))
+    (if (notb (http_headers_has_str (read (field req headers)) "Accept-Encoding"))
+      (then (http_req_add_header (inout req) "Accept-Encoding" "gzip")))
+    (if (gt32 (dbuf_len body) 0) (then (http_req_set_body_buf (inout req) (read body))))
+    (return (https_request_with_config (read url) req (read roots) now cfg (inout status)))))
+
+(fn https_get_with_headers_str (params (w url Str) (read extra_headers HttpHeaders) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (let (1 empty) (dbuf_new U8 0))
+    (defer (dbuf_free empty))
+    (return (https_request_method "GET" (read u) (read extra_headers) (read empty) (read roots) now (http_client_config_default) (inout status)))))
+
+(fn https_post_str (params (w url Str) (read extra_headers HttpHeaders) (read body (DynBuf U8)) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (return (https_request_method "POST" (read u) (read extra_headers) (read body) (read roots) now (http_client_config_default) (inout status)))))
+
+(fn https_put_str (params (w url Str) (read extra_headers HttpHeaders) (read body (DynBuf U8)) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (return (https_request_method "PUT" (read u) (read extra_headers) (read body) (read roots) now (http_client_config_default) (inout status)))))
+
+(fn https_delete_str (params (w url Str) (read extra_headers HttpHeaders) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (let (1 empty) (dbuf_new U8 0))
+    (defer (dbuf_free empty))
+    (return (https_request_method "DELETE" (read u) (read extra_headers) (read empty) (read roots) now (http_client_config_default) (inout status)))))
+
+; Unified HTTP/HTTPS client dispatcher supporting "http://" and "https://".
+(fn http_client_fetch (params (w method Str) (read url (DynBuf U8)) (read extra_headers HttpHeaders) (read body (DynBuf U8)) (read roots CertPool) (w now U64) (w cfg HttpClientConfig) (inout status (DynBuf U32))) (ret (Res HttpResponse))
+  (body
+    (if (buf_starts_with_str (read url) "https://")
+      (then (return (https_request_method method (read url) (read extra_headers) (read body) (read roots) now cfg (inout status)))))
+    (if (buf_starts_with_str (read url) "http://")
+      (then
+        (dbuf_clear status)
+        (dbuf_push status 0)
+        (return (http_request_method method (read url) (read extra_headers) (read body) cfg))))
+    (return (Err ErrSyntax))))
+
+; Accepts one TCP connection, applies SO_RCVTIMEO/SO_SNDTIMEO before the TLS
+; handshake, and finishes the TLS 1.3 server handshake.
+(fn https_accept_timed (params (inout listener Socket) (read seed32 (DynBuf U8)) (read chain CertPool) (w recv_timeout_ms U32) (w send_timeout_ms U32)) (ret (Res TlsConn))
+  (body
+    (match (tcp_accept (inout listener))
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (if (gt32 recv_timeout_ms 0)
+          (then
+            (let (w rt) (tcp_set_recv_timeout_ms (inout sock) recv_timeout_ms))
+            (if (notb (res_unit_is_ok rt))
+              (then (tcp_close sock) (return (Err (res_unit_err rt)))))))
+        (if (gt32 send_timeout_ms 0)
+          (then
+            (let (w st) (tcp_set_send_timeout_ms (inout sock) send_timeout_ms))
+            (if (notb (res_unit_is_ok st))
+              (then (tcp_close sock) (return (Err (res_unit_err st)))))))
+        (match (tls_server_respond_chain sock (read seed32) (read chain) 4865)
+          ((Err e) (return (Err e)))
+          ((Ok pend) (return (tls_server_finish pend))))))))
+
+(fn https_serve_once_timed (params (inout listener Socket) (read seed32 (DynBuf U8)) (read chain CertPool) (w max_bytes U32) (w recv_timeout_ms U32) (w send_timeout_ms U32) (w handler (Fn ((read HttpRequest) (inout HttpResponse)) Unit))) (ret ResUnit)
+  (body
+    (match (https_accept_timed (inout listener) (read seed32) (read chain) recv_timeout_ms send_timeout_ms)
+      ((Err e) (return (ErrUnit e)))
+      ((Ok c)
+        (defer (tls_close c))
+        (match (https_read_request (inout c) max_bytes)
+          ((Err e)
+            (let (1 bad) (http_resp_new 400))
+            (let (w _s) (https_send_response (inout c) (read bad)))
+            (http_resp_free bad)
+            (let (w _n) (tls_send_close_notify (inout c)))
+            (return (ErrUnit e)))
+          ((Ok req)
+            (let (1 resp) (http_resp_new 200))
+            (handler (read req) (inout resp))
+            (http_req_free req)
+            (let (w sr) (https_send_response (inout c) (read resp)))
+            (http_resp_free resp)
+            (let (w _n) (tls_send_close_notify (inout c)))
+            (return sr)))))))
