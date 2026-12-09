@@ -107,6 +107,9 @@
     (let (w cs) (get c cs))
     (return cs)))
 
+(fn tls_conn_fd (params (read c TlsConn)) (ret U32)
+  (body (return (net_fd (read (field c sock))))))
+
 ; ---- Binary Encoding Helpers -----------------------------------------------
 
 (fn tls_push_be16 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)

@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=80
+TOTAL=81
 
 check_no_runtime() {
     local cfile="$1"
@@ -2103,7 +2103,12 @@ assert_fails std_neg_pollset_dropped \
     (let (w r) (poll_wait (inout p) 0))
     (return 0)))" \
 "is never consumed"
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (35/35 rejected)"
+assert_fails std_neg_wss_conn_leak \
+"(import \"std/ws.kn\")
+(fn drop_wss (params (1 c WssConn)) (ret U32) (body (return 0)))" \
+"is never consumed"
+
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (36/36 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.kn"
@@ -5666,6 +5671,11 @@ unit_suite 79 net_http_client_test "5 passed, 0 failed" "std_net_http_client (SO
 # 80. thread_trap_test: per-thread KN_TRAP() isolation (thread_join_try, thread_trap,
 # automatic LIFO unwinding of linear resources & thread_scope without leaks or deadlocks).
 unit_suite 80 thread_trap_test "6 passed, 0 failed" "thread_trap_isolation (thread_join_try on Handle/ScopedHandle/Unit, bounds/div0/nat-ovf traps, LIFO resource unwind, 0 leaks/races)"
+
+# 81. wss_test: secure WebSockets (wss:// over TLS 1.3 + X.509 chain verification)
+# in std/ws.kn: URL parser, full loopback session (text/binary/fragments/ping/pong/close),
+# untrusted root rejection, and 400 rejection of plain HTTP over TLS.
+unit_suite 81 wss_test "4 passed, 0 failed" "std_wss (wss:// over TLS 1.3 + X.509, URL parser, loopback text/binary/fragments/ping/pong/close, cert & HTTP-400 reject)"
 
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against

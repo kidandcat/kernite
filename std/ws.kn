@@ -13,6 +13,7 @@
 (import "net.kn")
 (import "crypto.kn")
 (import "http.kn")
+(import "https.kn")
 
 ; ---- Opcodes and close codes ---------------------------------------------
 
@@ -602,34 +603,40 @@
     (dbuf_free reason)
     (if ok (then (return (Ok code))) (else (return (Err ErrInvalid))))))
 
-; Returns the next complete message already buffered, or None. Pings are
-; answered with a pong automatically (and still reported). A close frame is
-; echoed once and reported as WsClosed. Protocol violations return
-; Err ErrInvalid; the connection should then be closed.
-(fn ws_next (params (inout c WsConn) (w max_len U32)) (ret (Res (Opt WsEvent)))
+; Shared RFC 6455 frame-processing state machine for both ws:// and wss://.
+; Any automatic control-frame reply (pong or close echo) is serialized into
+; reply_wire for the caller to send over TCP or TLS.
+(struct WsStepMeta
+  (frag_op U32)
+  (close_sent Bool)
+  (close_received Bool))
+
+(fn ws_step_buf (params (inout rbuf (DynBuf U8)) (inout frag (DynBuf U8)) (inout meta WsStepMeta) (w is_client Bool) (w max_len U32) (inout reply_wire (DynBuf U8))) (ret (Res (Opt WsEvent)))
   (body
+    (dbuf_clear reply_wire)
     (var lim U32 max_len)
     (if (eq32 lim 0) (then (assign lim (ws_default_max_message))))
     (while true
-      (if (get c close_received) (then (return (Ok None))))
+      (if (get meta close_received) (then (return (Ok None))))
       (var head WsFrameHead (WsFrameHead false 0 false 0 0 0 0))
-      (match (ws_frame_parse (read (field c rbuf)) 0 lim)
+      (match (ws_frame_parse (read rbuf) 0 lim)
         (WsNeedMore (return (Ok None)))
         (WsBad (return (Err ErrInvalid)))
         ((WsFrame h) (assign head h)))
       ; a server must receive masked frames, a client unmasked ones
-      (let (w want_mask) (notb (get c is_client)))
+      (let (w want_mask) (notb is_client))
       (if (orb (andb (get head masked) (notb want_mask)) (andb want_mask (notb (get head masked)))) (then (return (Err ErrInvalid))))
       (let (1 payload) (dbuf_new U8 (get head payload_len)))
-      (ws_frame_payload (read (field c rbuf)) head (inout payload))
-      (ws_buf_drop_front (inout (field c rbuf)) (get head total))
+      (ws_frame_payload (read rbuf) head (inout payload))
+      (ws_buf_drop_front (inout rbuf) (get head total))
       (let (w op) (get head opcode))
       (let (w fin) (get head fin))
       (if (ge32 op 8)
         (then
           (if (eq32 op (ws_op_ping))
             (then
-              (if (notb (get c close_sent)) (then (let (w _r) (ws_send_pong (inout c) (read payload)))))
+              (if (notb (get meta close_sent))
+                (then (let (w _wr) (ws_frame_write true (ws_op_pong) (read payload) is_client (inout reply_wire)))))
               (return (Ok (Some (WsPing payload))))))
           (if (eq32 op (ws_op_pong)) (then (return (Ok (Some (WsPong payload))))))
           ; close
@@ -639,36 +646,39 @@
             ((Err e)
               (dbuf_free payload)
               (return (Err e))))
-          (set! c close_received true)
-          (if (notb (get c close_sent))
+          (set! meta close_received true)
+          (if (notb (get meta close_sent))
             (then
-              (let (1 empty) (dbuf_new U8 0))
+              (let (1 p) (dbuf_new U8 2))
               (var echo U32 code)
               (if (eq32 echo (ws_close_no_status)) (then (assign echo (ws_close_normal))))
-              (let (w _r) (ws_send_close (inout c) echo (read empty)))
-              (dbuf_free empty)))
+              (dbuf_push p (cast U8 (shr32 echo 8)))
+              (dbuf_push p (cast U8 echo))
+              (let (w wr) (ws_frame_write true (ws_op_close) (read p) is_client (inout reply_wire)))
+              (dbuf_free p)
+              (if (res_unit_is_ok wr) (then (set! meta close_sent true)))))
           (dbuf_free payload)
           (return (Ok (Some (WsClosed code)))))
         (else
           (if (eq32 op (ws_op_cont))
             (then
-              (if (eq32 (get c frag_op) 0)
+              (if (eq32 (get meta frag_op) 0)
                 (then
                   (dbuf_free payload)
                   (return (Err ErrInvalid))))
-              (if (gt32 (add32 (dbuf_len (field c frag)) (dbuf_len payload)) lim)
+              (if (gt32 (add32 (dbuf_len frag) (dbuf_len payload)) lim)
                 (then
                   (dbuf_free payload)
                   (return (Err ErrOverflow))))
-              (buf_push_buf (inout (field c frag)) (read payload))
+              (buf_push_buf (inout frag) (read payload))
               (dbuf_free payload)
               (if fin
                 (then
-                  (let (w fop) (get c frag_op))
-                  (set! c frag_op 0)
-                  (let (1 msg) (dbuf_new U8 (dbuf_len (field c frag))))
-                  (buf_push_buf (inout msg) (read (field c frag)))
-                  (dbuf_clear (field c frag))
+                  (let (w fop) (get meta frag_op))
+                  (set! meta frag_op 0)
+                  (let (1 msg) (dbuf_new U8 (dbuf_len frag)))
+                  (buf_push_buf (inout msg) (read frag))
+                  (dbuf_clear frag)
                   (if (eq32 fop (ws_op_text))
                     (then
                       (if (notb (ws_utf8_valid (read msg)))
@@ -681,7 +691,7 @@
             )
             (else
               ; text or binary
-              (if (ne32 (get c frag_op) 0)
+              (if (ne32 (get meta frag_op) 0)
                 (then
                   (dbuf_free payload)
                   (return (Err ErrInvalid))))
@@ -696,11 +706,28 @@
                       (return (Ok (Some (WsText payload)))))
                     (else (return (Ok (Some (WsBinary payload)))))))
                 (else
-                  (set! c frag_op op)
-                  (dbuf_clear (field c frag))
-                  (buf_push_buf (inout (field c frag)) (read payload))
+                  (set! meta frag_op op)
+                  (dbuf_clear frag)
+                  (buf_push_buf (inout frag) (read payload))
                   (dbuf_free payload))))))))
     (return (Ok None))))
+
+; Returns the next complete message already buffered, or None. Pings are
+; answered with a pong automatically (and still reported). A close frame is
+; echoed once and reported as WsClosed. Protocol violations return
+; Err ErrInvalid; the connection should then be closed.
+(fn ws_next (params (inout c WsConn) (w max_len U32)) (ret (Res (Opt WsEvent)))
+  (body
+    (let (1 reply) (dbuf_new U8 0))
+    (defer (dbuf_free reply))
+    (var meta WsStepMeta (WsStepMeta (get c frag_op) (get c close_sent) (get c close_received)))
+    (let (1 ev) (ws_step_buf (inout (field c rbuf)) (inout (field c frag)) (inout meta) (get c is_client) max_len (inout reply)))
+    (set! c frag_op (get meta frag_op))
+    (set! c close_sent (get meta close_sent))
+    (set! c close_received (get meta close_received))
+    (if (gt32 (dbuf_len reply) 0)
+      (then (let (w _s) (tcp_send_buf (inout (field c sock)) (read reply)))))
+    (return ev)))
 
 ; Blocking receive: reads from the socket until a whole message (or the
 ; close) is available. Err ErrEof when the peer closes the TCP connection.
@@ -734,3 +761,378 @@
         ((Err _) (assign rounds 8)))
       (assign rounds (add32 rounds 1)))
     (ws_close c)))
+
+; ---- URL parser (ws:// and wss://) -----------------------------------------
+
+; Parses "ws://host[:port][/path]" (default port 80, is_tls=false) or
+; "wss://host[:port][/path]" (default port 443, is_tls=true).
+(struct WsUrl
+  (port U32)
+  (is_tls Bool))
+
+(fn ws_parse_url (params (read url (DynBuf U8)) (inout host (DynBuf U8)) (inout path (DynBuf U8))) (ret (Res WsUrl))
+  (body
+    (dbuf_clear host)
+    (dbuf_clear path)
+    (let (w n) (dbuf_len url))
+    (var p U32 0)
+    (var port U32 80)
+    (var tls Bool false)
+    (if (buf_starts_with_str (read url) "wss://")
+      (then
+        (assign tls true)
+        (assign p 6)
+        (assign port 443))
+      (else
+        (if (buf_starts_with_str (read url) "ws://")
+          (then
+            (assign tls false)
+            (assign p 5)
+            (assign port 80))
+          (else (return (Err ErrSyntax))))))
+    (while (lt32 p n)
+      (let (w c) (dbuf_get url p))
+      (if (orb (orb (eq8 c '/') (eq8 c ':')) (orb (eq8 c '?') (eq8 c '#'))) (then (break)))
+      (if (orb (eq8 c '@') (eq8 c '[')) (then (return (Err ErrSyntax))))
+      (dbuf_push host c)
+      (assign p (add32 p 1)))
+    (if (eq32 (dbuf_len host) 0) (then (return (Err ErrSyntax))))
+    (var has_port Bool false)
+    (if (lt32 p n) (then (assign has_port (eq8 (dbuf_get url p) ':'))))
+    (if has_port
+      (then
+        (assign p (add32 p 1))
+        (var v U32 0)
+        (var digits U32 0)
+        (while (lt32 p n)
+          (let (w c) (dbuf_get url p))
+          (if (notb (byte_is_digit c)) (then (break)))
+          (assign v (add32 (mul32 v 10) (sub32 (cast U32 c) 48)))
+          (assign digits (add32 digits 1))
+          (if (gt32 digits 5) (then (return (Err ErrSyntax))))
+          (assign p (add32 p 1)))
+        (if (orb (orb (eq32 digits 0) (eq32 v 0)) (gt32 v 65535)) (then (return (Err ErrSyntax))))
+        (assign port v)))
+    (var slash Bool false)
+    (if (lt32 p n) (then (assign slash (eq8 (dbuf_get url p) '/'))))
+    (if (notb slash) (then (dbuf_push path '/')))
+    (while (lt32 p n)
+      (let (w c) (dbuf_get url p))
+      (if (eq8 c '#') (then (break)))
+      (if (orb (le8 c 32) (eq8 c 127)) (then (return (Err ErrSyntax))))
+      (dbuf_push path c)
+      (assign p (add32 p 1)))
+    (return (Ok (WsUrl port tls)))))
+
+; ---- Secure WebSocket (wss:// over TLS 1.3) --------------------------------
+
+(struct WssConn linear
+  (tls TlsConn)
+  (rbuf (DynBuf U8))
+  (frag (DynBuf U8))
+  (frag_op U32)
+  (is_client Bool)
+  (close_sent Bool)
+  (close_received Bool))
+
+(fn wss_conn_new (params (1 tls TlsConn) (w is_client Bool)) (ret WssConn)
+  (body
+    (let (1 rb) (dbuf_new U8 4096))
+    (let (1 fb) (dbuf_new U8 0))
+    (return (WssConn tls rb fb 0 is_client false false))))
+
+; Closes the TLS connection and frees every buffer (no close frame is sent).
+(fn wss_close (params (1 c WssConn)) (ret Unit)
+  (body
+    (unpack c (tls rbuf frag _ _ _ _))
+    (tls_close tls)
+    (dbuf_free rbuf)
+    (dbuf_free frag)))
+
+(fn wss_is_client (params (read c WssConn)) (ret Bool) (body (return (get c is_client))))
+(fn wss_close_sent (params (read c WssConn)) (ret Bool) (body (return (get c close_sent))))
+(fn wss_close_received (params (read c WssConn)) (ret Bool) (body (return (get c close_received))))
+(fn wss_socket (params (read c WssConn)) (ret U32) (body (return (tls_conn_fd (read (field c tls))))))
+(fn wss_cipher_suite (params (read c WssConn)) (ret U32) (body (return (tls_conn_cipher_suite (read (field c tls))))))
+
+; Reads TLS application data into raw until "\r\n\r\n" appears (O(n) scan).
+; Returns the byte offset of "\r\n\r\n"; any trailing bytes remain in raw.
+(fn wss_recv_until_header_end (params (inout c TlsConn) (inout raw (DynBuf U8)) (w max_bytes U32)) (ret (Res U32))
+  (body
+    (var scan U32 0)
+    (while true
+      (match (http_find_header_end_from (read raw) scan)
+        ((Some off) (return (Ok off)))
+        (None))
+      (let (w n) (dbuf_len raw))
+      (if (gt32 n max_bytes) (then (return (Err ErrOverflow))))
+      (if (ge32 n 3) (then (assign scan (sub32 n 3))) (else (assign scan 0)))
+      (match (tls_recv_app_data (inout c) (inout raw))
+        ((Err e) (return (Err e)))
+        ((Ok more)
+          (if (notb more) (then (return (Err ErrEof)))))))
+    (return (Err ErrEof))))
+
+; Runs the RFC 6455 client opening handshake over an established TLS 1.3
+; connection. Closes tls on any failure; preserves trailing frame bytes.
+(fn wss_client_handshake (params (1 tls TlsConn) (read host (DynBuf U8)) (read path (DynBuf U8))) (ret (Res WssConn))
+  (body
+    (let (1 key) (dbuf_new U8 32))
+    (defer (dbuf_free key))
+    (let (w kr) (ws_client_key (inout key)))
+    (if (notb (res_unit_is_ok kr))
+      (then
+        (tls_close tls)
+        (return (Err (res_unit_err kr)))))
+    (let (1 req) (dbuf_new U8 256))
+    (ws_client_request (read host) (read path) (read key) (inout req))
+    (let (w sr) (tls_send_app_data (inout tls) (read req)))
+    (dbuf_free req)
+    (if (notb (res_unit_is_ok sr))
+      (then
+        (tls_close tls)
+        (return (Err (res_unit_err sr)))))
+    (let (1 raw) (dbuf_new U8 1024))
+    (defer (dbuf_free raw))
+    (var hend U32 0)
+    (var err ErrCode ErrNone)
+    (match (wss_recv_until_header_end (inout tls) (inout raw) 16384)
+      ((Ok he) (assign hend he))
+      ((Err e) (assign err e)))
+    (if (err_code_eq err ErrNone)
+      (then
+        (let (1 resp) (http_resp_new 200))
+        (let (w pr) (http_parse_resp_head_into (read raw) hend (inout resp)))
+        (if (res_unit_is_ok pr)
+          (then
+            (let (w cr) (ws_check_server_response (read resp) (read key)))
+            (if (notb (res_unit_is_ok cr)) (then (assign err (res_unit_err cr)))))
+          (else (assign err (res_unit_err pr))))
+        (http_resp_free resp)))
+    (if (notb (err_code_eq err ErrNone))
+      (then
+        (tls_close tls)
+        (return (Err err))))
+    (let (1 c) (wss_conn_new tls true))
+    (ws_buf_drop_front (inout raw) (add32 hend 4))
+    (buf_push_buf (inout (field c rbuf)) (read raw))
+    (return (Ok c))))
+
+; Connects over verified TLS 1.3 (X.509 chain + SAN + Ed25519/RSA/ECDSA) and
+; performs the WebSocket client handshake. status[0] := x509_status_id.
+(fn wss_connect (params (read host (DynBuf U8)) (w port U32) (read path (DynBuf U8)) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res WssConn))
+  (body
+    (match (https_connect (read host) port (read roots) now (inout status))
+      ((Err e) (return (Err e)))
+      ((Ok tls) (return (wss_client_handshake tls (read host) (read path)))))))
+
+(fn wss_connect_str (params (w host Str) (w port U32) (w path Str) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res WssConn))
+  (body
+    (let (1 h) (buf_from_str host))
+    (defer (dbuf_free h))
+    (let (1 p) (buf_from_str path))
+    (defer (dbuf_free p))
+    (return (wss_connect (read h) port (read p) (read roots) now (inout status)))))
+
+; Connects over verified TLS 1.3 with SO_RCVTIMEO/SO_SNDTIMEO timeouts and
+; performs the WebSocket client handshake.
+(fn wss_connect_timed (params (read host (DynBuf U8)) (w port U32) (read path (DynBuf U8)) (read roots CertPool) (w now U64) (w recv_timeout_ms U32) (w send_timeout_ms U32) (inout status (DynBuf U32))) (ret (Res WssConn))
+  (body
+    (match (https_connect_timed (read host) port (read roots) now recv_timeout_ms send_timeout_ms (inout status))
+      ((Err e) (return (Err e)))
+      ((Ok tls) (return (wss_client_handshake tls (read host) (read path)))))))
+
+; Parses a "wss://host[:port][/path]" URL, opens a verified TLS 1.3 connection,
+; and performs the WebSocket client handshake.
+(fn wss_connect_url (params (read url (DynBuf U8)) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res WssConn))
+  (body
+    (let (1 host) (dbuf_new U8 64))
+    (defer (dbuf_free host))
+    (let (1 path) (dbuf_new U8 64))
+    (defer (dbuf_free path))
+    (match (ws_parse_url (read url) (inout host) (inout path))
+      ((Err e) (return (Err e)))
+      ((Ok parsed)
+        (if (notb (get parsed is_tls)) (then (return (Err ErrSyntax))))
+        (return (wss_connect (read host) (get parsed port) (read path) (read roots) now (inout status)))))))
+
+(fn wss_connect_url_str (params (w url Str) (read roots CertPool) (w now U64) (inout status (DynBuf U32))) (ret (Res WssConn))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (return (wss_connect_url (read u) (read roots) now (inout status)))))
+
+; Server side: validates an already parsed HTTP upgrade request and sends 101
+; over TLS. On a bad request a 400 is sent, close_notify is emitted, and tls
+; is closed.
+(fn wss_upgrade (params (1 tls TlsConn) (read req HttpRequest)) (ret (Res WssConn))
+  (body
+    (let (1 key) (dbuf_new U8 32))
+    (defer (dbuf_free key))
+    (let (w cr) (ws_server_check_request (read req) (inout key)))
+    (if (notb (res_unit_is_ok cr))
+      (then
+        (let (1 bad) (buf_from_str "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        (let (w _s) (tls_send_app_data (inout tls) (read bad)))
+        (dbuf_free bad)
+        (let (w _n) (tls_send_close_notify (inout tls)))
+        (tls_close tls)
+        (return (Err (res_unit_err cr)))))
+    (let (1 out) (dbuf_new U8 256))
+    (ws_server_response (read key) (inout out))
+    (let (w sr) (tls_send_app_data (inout tls) (read out)))
+    (dbuf_free out)
+    (if (notb (res_unit_is_ok sr))
+      (then
+        (tls_close tls)
+        (return (Err (res_unit_err sr)))))
+    (return (Ok (wss_conn_new tls false)))))
+
+; Server side: reads the client HTTP upgrade over an established TLS 1.3
+; connection, validates it, sends 101, and preserves any pipelined frame bytes.
+(fn wss_server_handshake (params (1 tls TlsConn)) (ret (Res WssConn))
+  (body
+    (let (1 raw) (dbuf_new U8 1024))
+    (defer (dbuf_free raw))
+    (var hend U32 0)
+    (var err ErrCode ErrNone)
+    (match (wss_recv_until_header_end (inout tls) (inout raw) 16384)
+      ((Ok he) (assign hend he))
+      ((Err e) (assign err e)))
+    (if (notb (err_code_eq err ErrNone))
+      (then
+        (tls_close tls)
+        (return (Err err))))
+    (let (1 req) (http_req_new "GET" "/"))
+    (let (w pr) (http_parse_req_head_into (read raw) hend (inout req)))
+    (if (notb (res_unit_is_ok pr))
+      (then
+        (http_req_free req)
+        (let (1 bad) (buf_from_str "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        (let (w _s) (tls_send_app_data (inout tls) (read bad)))
+        (dbuf_free bad)
+        (let (w _n) (tls_send_close_notify (inout tls)))
+        (tls_close tls)
+        (return (Err (res_unit_err pr)))))
+    (let (1 r) (wss_upgrade tls (read req)))
+    (http_req_free req)
+    (match r
+      ((Err e) (return (Err e)))
+      ((Ok c)
+        (ws_buf_drop_front (inout raw) (add32 hend 4))
+        (if (gt32 (dbuf_len raw) 0)
+          (then (buf_push_buf (inout (field c rbuf)) (read raw))))
+        (return (Ok c))))))
+
+; Server side: accepts one TCP connection, completes the TLS 1.3 server
+; handshake with seed32 + chain, and performs the WebSocket upgrade.
+(fn wss_accept (params (inout listener Socket) (read seed32 (DynBuf U8)) (read chain CertPool)) (ret (Res WssConn))
+  (body
+    (match (https_accept (inout listener) (read seed32) (read chain))
+      ((Err e) (return (Err e)))
+      ((Ok tls) (return (wss_server_handshake tls))))))
+
+(fn wss_accept_timed (params (inout listener Socket) (read seed32 (DynBuf U8)) (read chain CertPool) (w recv_timeout_ms U32) (w send_timeout_ms U32)) (ret (Res WssConn))
+  (body
+    (match (https_accept_timed (inout listener) (read seed32) (read chain) recv_timeout_ms send_timeout_ms)
+      ((Err e) (return (Err e)))
+      ((Ok tls) (return (wss_server_handshake tls))))))
+
+; ---- Secure WebSocket Sending & Receiving ----------------------------------
+
+(fn wss_send_frame (params (inout c WssConn) (w fin Bool) (w opcode U32) (read payload (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (get c close_sent) (then (return (ErrUnit ErrEof))))
+    (let (1 wire) (dbuf_new U8 (add32 (dbuf_len payload) 14)))
+    (defer (dbuf_free wire))
+    (let (w wr) (ws_frame_write fin opcode (read payload) (get c is_client) (inout wire)))
+    (if (notb (res_unit_is_ok wr)) (then (return wr)))
+    (return (tls_send_app_data (inout (field c tls)) (read wire)))))
+
+(fn wss_send_text (params (inout c WssConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body (return (wss_send_frame (inout c) true (ws_op_text) (read data)))))
+
+(fn wss_send_text_str (params (inout c WssConn) (w s Str)) (ret ResUnit)
+  (body
+    (let (1 b) (buf_from_str s))
+    (defer (dbuf_free b))
+    (return (wss_send_frame (inout c) true (ws_op_text) (read b)))))
+
+(fn wss_send_binary (params (inout c WssConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body (return (wss_send_frame (inout c) true (ws_op_binary) (read data)))))
+
+(fn wss_send_ping (params (inout c WssConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 (dbuf_len data) 125) (then (return (ErrUnit ErrOverflow))))
+    (return (wss_send_frame (inout c) true (ws_op_ping) (read data)))))
+
+(fn wss_send_pong (params (inout c WssConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 (dbuf_len data) 125) (then (return (ErrUnit ErrOverflow))))
+    (return (wss_send_frame (inout c) true (ws_op_pong) (read data)))))
+
+(fn wss_send_close (params (inout c WssConn) (w code U32) (read reason (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 (dbuf_len reason) 123) (then (return (ErrUnit ErrOverflow))))
+    (if (notb (ws_utf8_valid (read reason))) (then (return (ErrUnit ErrInvalid))))
+    (let (1 p) (dbuf_new U8 (add32 (dbuf_len reason) 2)))
+    (defer (dbuf_free p))
+    (if (ne32 code (ws_close_no_status))
+      (then
+        (dbuf_push p (cast U8 (shr32 code 8)))
+        (dbuf_push p (cast U8 code))
+        (buf_push_buf (inout p) (read reason))))
+    (let (w r) (wss_send_frame (inout c) true (ws_op_close) (read p)))
+    (if (res_unit_is_ok r) (then (set! c close_sent true)))
+    (return r)))
+
+(fn wss_feed (params (inout c WssConn) (read bytes (DynBuf U8))) (ret Unit)
+  (body (buf_push_buf (inout (field c rbuf)) (read bytes))))
+
+(fn wss_next (params (inout c WssConn) (w max_len U32)) (ret (Res (Opt WsEvent)))
+  (body
+    (let (1 reply) (dbuf_new U8 0))
+    (defer (dbuf_free reply))
+    (var meta WsStepMeta (WsStepMeta (get c frag_op) (get c close_sent) (get c close_received)))
+    (let (1 ev) (ws_step_buf (inout (field c rbuf)) (inout (field c frag)) (inout meta) (get c is_client) max_len (inout reply)))
+    (set! c frag_op (get meta frag_op))
+    (set! c close_sent (get meta close_sent))
+    (set! c close_received (get meta close_received))
+    (if (gt32 (dbuf_len reply) 0)
+      (then (let (w _s) (tls_send_app_data (inout (field c tls)) (read reply)))))
+    (return ev)))
+
+; Blocking receive over TLS 1.3: decrypts TLS application data until a whole
+; WebSocket message (or close) is available.
+(fn wss_recv (params (inout c WssConn) (w max_len U32)) (ret (Res WsEvent))
+  (body
+    (while true
+      (match (wss_next (inout c) max_len)
+        ((Err e) (return (Err e)))
+        ((Ok o)
+          (match o
+            ((Some ev) (return (Ok ev)))
+            (None))))
+      (if (get c close_received) (then (return (Err ErrEof))))
+      (match (tls_recv_app_data (inout (field c tls)) (inout (field c rbuf)))
+        ((Err e) (return (Err e)))
+        ((Ok more) (if (notb more) (then (return (Err ErrEof)))))))
+    (return (Err ErrEof))))
+
+; Sends a WebSocket close frame (if not yet sent), waits for the peer's close
+; (bounded by a few reads), sends TLS close_notify, and closes the connection.
+(fn wss_shutdown (params (1 c WssConn) (w code U32)) (ret Unit)
+  (body
+    (if (notb (get c close_sent))
+      (then
+        (let (1 empty) (dbuf_new U8 0))
+        (let (w _r) (wss_send_close (inout c) code (read empty)))
+        (dbuf_free empty)))
+    (var rounds U32 0)
+    (while (andb (lt32 rounds 8) (notb (get c close_received)))
+      (match (wss_recv (inout c) 0)
+        ((Ok ev) (ws_event_free ev))
+        ((Err _) (assign rounds 8)))
+      (assign rounds (add32 rounds 1)))
+    (let (w _n) (tls_send_close_notify (inout (field c tls))))
+    (wss_close c)))
