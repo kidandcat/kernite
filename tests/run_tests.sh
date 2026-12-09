@@ -2749,13 +2749,18 @@ cat << 'EOF' > "$OUT_DIR/std_time.kn"
     (let (w m0) (time_mono_ms))
     (let (w m1) (time_mono_ms))
     (let (w el) (time_elapsed_ms m0 m1))
+    (let (w big_el) (time_elapsed_ms 1000 5000000000))
     (let (w u_ok) (gt32 now_u 1700000000))
-    (let (w e_ok) (le32 el 5000))
+    (let (w e_ok) (andb (le64 el 5000) (eq64 big_el 4999999000)))
     (let (w all_t) (andb u_ok e_ok))
     (if all_t (then (return 42)) (else (return 94)))))
 EOF
 build_and_run std_time "$OUT_DIR/std_time.kn" 42 0
-echo "  [32/$TOTAL] ok: std_time -> exit 42 (clocks, leap years, ISO-8601 & U32 bounds verified)"
+if ! grep -Fq "static inline uint64_t kn_time_mono_ms(void)" "$OUT_DIR/std_time.c"; then
+    echo "FAIL: std_time: expected 64-bit kn_time_mono_ms" >&2
+    exit 1
+fi
+echo "  [32/$TOTAL] ok: std_time -> exit 42 (64-bit monotonic clock, leap years, ISO-8601 & U32 bounds verified)"
 
 # 33. std_pager_wal (4KB pages, CRC32, WAL rollback, crash recovery, checkpoint)
 cat << 'EOF' > "$OUT_DIR/std_pager_wal.kn"
@@ -5139,12 +5144,75 @@ echo "  [62/$TOTAL] ok: poll_echo_server_example (examples/poll_echo_server.kn b
 
 # 63. env_test: environment variables and signal flags (std/env.kn).
 unit_suite 63 env_test "9 passed, 0 failed" "std_env (PATH, unset -> ErrNotFound, defaults, U32/bool parsing, SIGTERM/SIGINT/SIGHUP flags raised, observed and taken)"
+for pat in "static volatile sig_atomic_t kn_g_sig_int = 0;" "sigprocmask(SIG_BLOCK, &set, &old);"; do
+    if ! grep -Fq -- "$pat" "$OUT_DIR/ut_env_test.c"; then
+        echo "FAIL: std_env: expected '$pat' in generated C" >&2
+        exit 1
+    fi
+done
 
 # 64. ws_test: WebSockets (std/ws.kn) + SHA-1/Base64 in std/crypto.kn.
 unit_suite 64 ws_test "10 passed, 0 failed" "std_ws (SHA-1 FIPS vectors, Base64, RFC 6455 accept key, section 5.7 frames, 16/64-bit lengths, rejects, UTF-8, handshake messages, loopback session with text/binary/ping/pong/fragments/close, 400 for plain HTTP)"
 
 # 65. db_opt_test: std/pager SyncNormal, auto-checkpoint, page cache; std/db PK/secondary indexes, PRAGMA, in-place UPDATE.
-unit_suite 65 db_opt_test "3 passed, 0 failed" "std_db_opt (SyncNormal + close sync, auto-checkpoint, page cache, PRAGMA, in-place UPDATE, CREATE/DROP INDEX, OR/AND index scans, rollback consistency)"
+unit_suite 65 db_opt_test "4 passed, 0 failed" "std_db_opt (SyncNormal + fflush/abort survival, exclusive DB lock, auto-checkpoint, page cache, PRAGMA, in-place UPDATE, CREATE/DROP INDEX, OR/AND index scans, rollback consistency)"
+for pat in "kn_flush_file(" "kn_lock_file_ex("; do
+    if ! grep -Fq -- "$pat" "$OUT_DIR/ut_db_opt_test.c"; then
+        echo "FAIL: std_db_opt: expected '$pat' in generated C" >&2
+        exit 1
+    fi
+done
+# Verify SyncNormal commits survive an immediate KN_TRAP()/abort() without db_close.
+cat << 'EOF' > "$OUT_DIR/db_sync_normal_crash.kn"
+(import "std/db.kn")
+(fn main (params) (ret U32)
+  (body
+    (match (db_open_str "/tmp/kn_test_sync_crash.db")
+      ((Err _) (return 1))
+      ((Ok db)
+        (match (db_exec (inout db) "PRAGMA synchronous = NORMAL") ((Ok r) (db_result_free r)) ((Err _)))
+        (match (db_exec (inout db) "CREATE TABLE t (id INT PRIMARY KEY, v INT)") ((Ok r) (db_result_free r)) ((Err _)))
+        (match (db_exec (inout db) "INSERT INTO t VALUES (1, 777)") ((Ok r) (db_result_free r)) ((Err _)))
+        ; Trigger KN_TRAP()/abort() immediately after commit without closing db
+        (let (1 empty) (dbuf_new U8 0))
+        (let (w _boom) (dbuf_get empty 0))
+        (dbuf_free empty)
+        (db_close db)
+        (return 0)))))
+EOF
+cat << 'EOF' > "$OUT_DIR/db_sync_normal_check.kn"
+(import "std/db.kn")
+(fn main (params) (ret U32)
+  (body
+    (var ok Bool false)
+    (match (db_open_str "/tmp/kn_test_sync_crash.db")
+      ((Err _) (return 1))
+      ((Ok db)
+        (match (db_exec (inout db) "SELECT v FROM t WHERE id = 1")
+          ((Err _))
+          ((Ok res)
+            (if (eq32 (db_result_row_count (read res)) 1)
+              (then
+                (match (db_result_cell_u32 (read res) 0 0)
+                  ((Some v) (if (eq32 v 777) (then (assign ok true))))
+                  (None))))
+            (db_result_free res)))
+        (db_close db)))
+    (if ok (then (return 42)) (else (return 2)))))
+EOF
+rm -f /tmp/kn_test_sync_crash.db /tmp/kn_test_sync_crash.db-wal
+"$KERNC" build "$OUT_DIR/db_sync_normal_crash.kn" -o "$OUT_DIR/db_sync_normal_crash.c"
+compile_c "$OUT_DIR/db_sync_normal_crash.c" "$OUT_DIR/db_sync_normal_crash"
+set +e
+sh -c '"$1" >/dev/null 2>&1' _ "$OUT_DIR/db_sync_normal_crash"
+crash_rc=$?
+set -e
+if [ "$crash_rc" -eq 0 ]; then
+    echo "FAIL: db_sync_normal_crash should have aborted via KN_TRAP()" >&2
+    exit 1
+fi
+build_and_run db_sync_normal_check "$OUT_DIR/db_sync_normal_check.kn" 42 0
+rm -f /tmp/kn_test_sync_crash.db /tmp/kn_test_sync_crash.db-wal
 
 # 66. f64_test: native IEEE 754 F64 (literals, arithmetic, math, NaN/Inf, bitcasts, total cast/fits, formatting/parsing, containers).
 unit_suite 66 f64_test "4 passed, 0 failed" "f64_native (IEEE 754 literals, arith/math, NaN/Inf/finite, bitcasts, saturating cast/fits with U8..I64/SInt, format/parse, structs/generics/DynBuf/Fn)"

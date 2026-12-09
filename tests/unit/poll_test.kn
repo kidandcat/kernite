@@ -50,10 +50,10 @@
     (let (1 p) (poll_new))
     (let (w t0) (time_now_mono_ms))
     (let (w r) (poll_wait (inout p) 20))
-    (let (w dt) (sub32 (time_now_mono_ms) t0))
+    (let (w dt) (sub64 (time_now_mono_ms) t0))
     (poll_free p)
     (if (notb (res_u32_is_ok r)) (then (return false)))
-    (return (andb (eq32 (res_u32_unwrap_or r 9) 0) (ge32 dt 15)))))
+    (return (andb (eq32 (res_u32_unwrap_or r 9) 0) (ge64 dt 15)))))
 
 (fn test_idle_listener_not_ready (params) (ret Bool)
   (body

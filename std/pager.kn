@@ -261,6 +261,11 @@
         (io_close db_f)
         (dbuf_free wal_path)
         (return (Err ErrIo))))
+    (if (notb (io_lock_ex db_f))
+      (then
+        (io_close db_f)
+        (dbuf_free wal_path)
+        (return (Err ErrIo))))
     (let (1 wal_f) (io_open_rw wal_path))
     (if (notb (io_is_valid wal_f))
       (then
@@ -730,7 +735,9 @@
       (SyncNormal (assign need_fsync false)))
     (if need_fsync
       (then
-        (if (notb (io_fsync (field p wal_file))) (then (return (ErrUnit ErrIo))))))
+        (if (notb (io_fsync (field p wal_file))) (then (return (ErrUnit ErrIo)))))
+      (else
+        (if (notb (io_flush (field p wal_file))) (then (return (ErrUnit ErrIo))))))
 
     ; Update WAL index and page cache for committed dirty pages
     (var fidx U32 fc0)

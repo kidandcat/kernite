@@ -208,3 +208,27 @@
     (let (w _3) (fs_remove_str path))
     (let (w _4) (fs_remove_str walp))
     (return ok)))
+
+(fn test_db_exclusive_lock (params) (ret Bool)
+  (body
+    (let (w path) "/tmp/kn_test_db_lock.db")
+    (let (w walp) "/tmp/kn_test_db_lock.db-wal")
+    (let (w _1) (fs_remove_str path))
+    (let (w _2) (fs_remove_str walp))
+    (var ok Bool true)
+    (match (db_open_str path)
+      ((Err _) (return false))
+      ((Ok db1)
+        ; Second open while db1 holds the exclusive lock must fail with ErrIo
+        (match (db_open_str path)
+          ((Ok db2) (db_close db2) (assign ok false))
+          ((Err e)
+            (if (notb (err_code_eq e ErrIo)) (then (assign ok false)))))
+        (db_close db1)))
+    ; After close, reopening must succeed
+    (match (db_open_str path)
+      ((Err _) (assign ok false))
+      ((Ok db3) (db_close db3)))
+    (let (w _3) (fs_remove_str path))
+    (let (w _4) (fs_remove_str walp))
+    (return ok)))

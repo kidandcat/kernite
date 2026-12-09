@@ -559,10 +559,12 @@
     (let (w _u_tslp_hdr) (get c used_thread_sleep))
     (let (w _u_tyld_hdr) (get c used_thread_yield))
     (let (w _u_nrp_hdr) (get c used_net_reuseport))
+    (let (w _u_flock_hdr) (get c used_file_lock))
     (let (w _posix_3) (orb (orb _u_thr_hdr _u_tcpu_hdr) (orb _u_tslp_hdr _u_tyld_hdr)))
-    (let (w _need_posix) (orb (orb _posix_1 _posix_2) (orb _u_sig_hdr _posix_3)))
+    (let (w _need_posix) (orb (orb (orb _posix_1 _posix_2) (orb _u_sig_hdr _posix_3)) _u_flock_hdr))
     (if _need_posix (then (buf_push_str (inout (field c out_c)) "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200112L\n#endif\n")) (else))
-    (if (orb _u_tcpu_hdr _u_nrp_hdr) (then (buf_push_str (inout (field c out_c)) "#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE 1\n#endif\n")))
+    (if (orb (orb _u_tcpu_hdr _u_nrp_hdr) (orb _u_fsync_hdr _u_flock_hdr)) (then (buf_push_str (inout (field c out_c)) "#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE 1\n#endif\n")))
+    (if _u_flock_hdr (then (buf_push_str (inout (field c out_c)) "#if defined(__linux__) && !defined(_DEFAULT_SOURCE)\n#define _DEFAULT_SOURCE 1\n#endif\n")))
     (buf_push_str (inout (field c out_c)) "#include <stdint.h>\n#include <stdbool.h>\n")
     (let (w _u_f64) (get c f64_used))
     (if (ne32 _u_f64 0) (then (buf_push_str (inout (field c out_c)) "#pragma STDC FP_CONTRACT OFF\n")))
@@ -585,12 +587,13 @@
       (then (buf_push_str (inout (field c out_c)) "#ifndef KN_TRAP\n#include <stdlib.h>\n#define KN_TRAP() abort()\n#endif\n")))
     (let (w _need_time) (orb (orb _u_tunix_hdr _u_tmono_hdr) _u_tslp_hdr))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
-    (if (andb _u_tslp_hdr (notb _u_net_hdr)) (then (buf_push_str (inout (field c out_c)) "#include <errno.h>\n")))
+    (if (andb (orb _u_tslp_hdr _u_flock_hdr) (notb _u_net_hdr)) (then (buf_push_str (inout (field c out_c)) "#include <errno.h>\n")))
     (if _u_tyld_hdr (then (buf_push_str (inout (field c out_c)) "#include <sched.h>\n")))
     (if _u_thr_hdr (then (buf_push_str (inout (field c out_c)) "#include <pthread.h>\n")))
     (if _u_net_hdr (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n#include <errno.h>\n#include <sys/types.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n")) (else))
     (if (get c used_net_poll) (then (buf_push_str (inout (field c out_c)) "#include <poll.h>\n")))
-    (if (get c used_net_nonblock) (then (buf_push_str (inout (field c out_c)) "#include <fcntl.h>\n")))
+    (if (orb (get c used_net_nonblock) (orb _u_fsync_hdr _u_flock_hdr)) (then (buf_push_str (inout (field c out_c)) "#include <fcntl.h>\n")))
+    (if _u_flock_hdr (then (buf_push_str (inout (field c out_c)) "#include <sys/file.h>\n")))
     (if _u_sig_hdr (then (buf_push_str (inout (field c out_c)) "#include <signal.h>\n#include <string.h>\n")))
     (let (w _un_1) (orb _u_fsync_hdr _u_trunc_hdr))
     (let (w _need_unistd) (orb (orb _u_net_hdr _un_1) _u_tcpu_hdr))
@@ -785,22 +788,26 @@
         (buf_push_str (inout (field c out_c)) "static inline bool kn_os_getenv(const DynBuf_uint8_t* restrict name, DynBuf_uint8_t* restrict out) {\n    size_t n = (size_t)name->len;\n    size_t i;\n    char* nm = (char*)malloc(n + 1u);\n    const char* v;\n    if (!nm) KN_TRAP();\n    for (i = 0u; i < n; i++) nm[i] = (char)name->data[i];\n    nm[n] = 0;\n    v = getenv(nm);\n    free(nm);\n    if (!v) return false;\n    for (i = 0u; v[i]; i++) DynBuf_uint8_t_push(out, (uint8_t)v[i]);\n    return true;\n}\n\n")))
     (if (orb (get c used_os_signal) (orb (get c used_os_sig_pending) (get c used_os_sig_take)))
       (then
-        (buf_push_str (inout (field c out_c)) "static volatile sig_atomic_t kn_g_signals = 0;\n\n")))
+        (buf_push_str (inout (field c out_c)) "static volatile sig_atomic_t kn_g_sig_int = 0;\nstatic volatile sig_atomic_t kn_g_sig_term = 0;\nstatic volatile sig_atomic_t kn_g_sig_hup = 0;\n\n")))
     (if (get c used_os_signal)
       (then
-        (buf_push_str (inout (field c out_c)) "static void kn_on_signal(int sig) {\n    if (sig == SIGINT) kn_g_signals |= 1;\n    else if (sig == SIGTERM) kn_g_signals |= 2;\n    else if (sig == SIGHUP) kn_g_signals |= 4;\n}\n\n")))
+        (buf_push_str (inout (field c out_c)) "static void kn_on_signal(int sig) {\n    if (sig == SIGINT) kn_g_sig_int = 1;\n    else if (sig == SIGTERM) kn_g_sig_term = 1;\n    else if (sig == SIGHUP) kn_g_sig_hup = 1;\n}\n\n")))
     (if (orb (get c used_os_signal) (get c used_os_raise))
       (then
         (buf_push_str (inout (field c out_c)) "static inline int kn_signal_of(uint32_t which) {\n    if (which == 1u) return SIGINT;\n    if (which == 2u) return SIGTERM;\n    if (which == 4u) return SIGHUP;\n    return -1;\n}\n\n")))
     (if (get c used_os_signal)
       (then
-        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_signal_watch(uint32_t mask) {\n    struct sigaction sa;\n    bool ok = true;\n    uint32_t bit;\n    memset(&sa, 0, sizeof(sa));\n    sa.sa_handler = kn_on_signal;\n    sigemptyset(&sa.sa_mask);\n    sa.sa_flags = 0;\n    for (bit = 1u; bit <= 4u; bit <<= 1) {\n        if ((mask & bit) && sigaction(kn_signal_of(bit), &sa, NULL) != 0) ok = false;\n    }\n    if (mask & 8u) {\n        struct sigaction ign;\n        memset(&ign, 0, sizeof(ign));\n        ign.sa_handler = SIG_IGN;\n        sigemptyset(&ign.sa_mask);\n        if (sigaction(SIGPIPE, &ign, NULL) != 0) ok = false;\n    }\n    return ok;\n}\n\n")))
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_signal_watch(uint32_t mask) {\n    struct sigaction sa;\n    bool ok = true;\n    uint32_t bit;\n    memset(&sa, 0, sizeof(sa));\n    sa.sa_handler = kn_on_signal;\n    sigemptyset(&sa.sa_mask);\n    sigaddset(&sa.sa_mask, SIGINT);\n    sigaddset(&sa.sa_mask, SIGTERM);\n    sigaddset(&sa.sa_mask, SIGHUP);\n    sa.sa_flags = 0;\n    for (bit = 1u; bit <= 4u; bit <<= 1) {\n        if ((mask & bit) && sigaction(kn_signal_of(bit), &sa, NULL) != 0) ok = false;\n    }\n    if (mask & 8u) {\n        struct sigaction ign;\n        memset(&ign, 0, sizeof(ign));\n        ign.sa_handler = SIG_IGN;\n        sigemptyset(&ign.sa_mask);\n        if (sigaction(SIGPIPE, &ign, NULL) != 0) ok = false;\n    }\n    return ok;\n}\n\n")))
     (if (get c used_os_sig_pending)
       (then
-        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_pending(void) {\n    return (uint32_t)kn_g_signals;\n}\n\n")))
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_pending(void) {\n    uint32_t m = 0u;\n    if (kn_g_sig_int) m |= 1u;\n    if (kn_g_sig_term) m |= 2u;\n    if (kn_g_sig_hup) m |= 4u;\n    return m;\n}\n\n")))
     (if (get c used_os_sig_take)
       (then
-        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_take(void) {\n    uint32_t m = (uint32_t)kn_g_signals;\n    kn_g_signals = 0;\n    return m;\n}\n\n")))
+        (if _u_thr_hdr
+          (then
+            (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_take(void) {\n    sigset_t set, old;\n    sigemptyset(&set);\n    sigaddset(&set, SIGINT);\n    sigaddset(&set, SIGTERM);\n    sigaddset(&set, SIGHUP);\n    (void)pthread_sigmask(SIG_BLOCK, &set, &old);\n    uint32_t m = 0u;\n    if (kn_g_sig_int) { kn_g_sig_int = 0; m |= 1u; }\n    if (kn_g_sig_term) { kn_g_sig_term = 0; m |= 2u; }\n    if (kn_g_sig_hup) { kn_g_sig_hup = 0; m |= 4u; }\n    (void)pthread_sigmask(SIG_SETMASK, &old, NULL);\n    return m;\n}\n\n"))
+          (else
+            (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_signal_take(void) {\n    sigset_t set, old;\n    sigemptyset(&set);\n    sigaddset(&set, SIGINT);\n    sigaddset(&set, SIGTERM);\n    sigaddset(&set, SIGHUP);\n    (void)sigprocmask(SIG_BLOCK, &set, &old);\n    uint32_t m = 0u;\n    if (kn_g_sig_int) { kn_g_sig_int = 0; m |= 1u; }\n    if (kn_g_sig_term) { kn_g_sig_term = 0; m |= 2u; }\n    if (kn_g_sig_hup) { kn_g_sig_hup = 0; m |= 4u; }\n    (void)sigprocmask(SIG_SETMASK, &old, NULL);\n    return m;\n}\n\n")))))
     (if (get c used_os_raise)
       (then
         (buf_push_str (inout (field c out_c)) "static inline bool kn_os_signal_raise(uint32_t which) {\n    int s = kn_signal_of(which);\n    if (s < 0) return false;\n    return raise(s) == 0;\n}\n\n")))
@@ -827,8 +834,14 @@
     (let (w _u_fsy) (get c used_fsync))
     (if _u_fsy
       (then
-        (buf_push_str (inout (field c out_c)) "static inline bool kn_fsync_file(FILE* f) {\n    if (!f) return false;\n    if (fflush(f) != 0) return false;\n    int fd = fileno(f);\n    if (fd < 0) return false;\n    return fsync(fd) == 0;\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_fsync_file(FILE* f) {\n    if (!f) return false;\n    if (fflush(f) != 0) return false;\n    int fd = fileno(f);\n    if (fd < 0) return false;\n#ifdef F_FULLFSYNC\n    if (fcntl(fd, F_FULLFSYNC) == 0) return true;\n#endif\n    return fsync(fd) == 0;\n}\n\n"))
       (else))
+    (if (get c used_flush)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_flush_file(FILE* f) {\n    if (!f) return false;\n    return fflush(f) == 0;\n}\n\n")))
+    (if (get c used_file_lock)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_lock_file_ex(FILE* f) {\n    if (!f) return false;\n    int fd = fileno(f);\n    if (fd < 0) return false;\n#ifdef LOCK_EX\n    int rc;\n    do {\n        rc = flock(fd, LOCK_EX | LOCK_NB);\n    } while (rc != 0 && errno == EINTR);\n    return rc == 0;\n#else\n    struct flock fl;\n    fl.l_type = F_WRLCK;\n    fl.l_whence = SEEK_SET;\n    fl.l_start = 0;\n    fl.l_len = 0;\n    return fcntl(fd, F_SETLK, &fl) == 0;\n#endif\n}\n\n")))
     (let (w _u_trn) (get c used_truncate))
     (if _u_trn
       (then
@@ -842,7 +855,7 @@
     (let (w _u_tm) (get c used_time_mono))
     (if _u_tm
       (then
-        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_time_mono_ms(void) {\n    struct timespec ts;\n    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;\n    uint64_t ms = (uint64_t)ts.tv_sec * (uint64_t)1000u + (uint64_t)(ts.tv_nsec / 1000000L);\n    return (uint32_t)(ms & (uint64_t)4294967295u);\n}\n\n"))
+        (buf_push_str (inout (field c out_c)) "static inline uint64_t kn_time_mono_ms(void) {\n    struct timespec ts;\n    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return UINT64_C(0);\n    return (uint64_t)ts.tv_sec * UINT64_C(1000) + (uint64_t)(ts.tv_nsec / 1000000L);\n}\n\n"))
       (else))
     (if (get c used_thread_cpu)
       (then

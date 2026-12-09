@@ -211,7 +211,7 @@
 
 (fn rt_primitive_names (params) (ret Str)
   (body
-    (return "add16 add32 add64 add8 addi32 addi64 and16 and32 and64 and8 andb andi32 andi64 arr_get arr_set assign break cast consume continue dbuf_clear dbuf_free dbuf_get dbuf_len dbuf_new dbuf_pop dbuf_push dbuf_set dbuf_take dbuf_trunc div16 div32 div64 div8 divi32 divi64 eq16 eq32 eq64 eq8 eqi32 eqi64 fin_shift fin_to_nat fin_to_u32 fin_weaken fits for ge16 ge32 ge64 ge8 gei32 gei64 get gt16 gt32 gt64 gt8 gti32 gti64 if if_lt io_argc io_argv io_close io_file_size io_flush_stderr io_flush_stdout io_fsync io_is_valid io_open_append io_open_read io_open_rw io_open_write io_print_stderr io_print_stdout io_random_bytes io_read_buf io_read_byte io_read_stdin_byte io_remove io_seek io_truncate io_write_buf le16 le32 le64 le8 lei32 lei64 let local lt16 lt32 lt64 lt8 lti32 lti64 match mod16 mod32 mod64 mod8 modi32 modi64 mul16 mul32 mul64 mul8 muli32 muli64 nat_add nat_to_u32 ne16 ne32 ne64 ne8 nei32 nei64 net_close net_fd net_is_valid net_local_port net_poll net_recv_buf net_send_buf net_send_some net_set_nonblocking net_set_recv_timeout net_tcp_accept net_tcp_connect net_tcp_listen net_udp_bind net_udp_recv_from net_udp_send_to notb or16 or32 or64 or8 orb ori32 ori64 os_getenv os_signal_pending os_signal_raise os_signal_take os_signal_watch ovf_add16 ovf_add32 ovf_add64 ovf_add8 ovf_addi32 ovf_addi64 ovf_mul16 ovf_mul32 ovf_mul64 ovf_mul8 ovf_muli32 ovf_muli64 ovf_sub16 ovf_sub32 ovf_sub64 ovf_sub8 ovf_subi32 ovf_subi64 return set! setf shl16 shl32 shl64 shl8 shli32 shli64 shr16 shr32 shr64 shr8 shri32 shri64 str_eq str_get str_len sub16 sub32 sub64 sub8 subi32 subi64 chan_cap chan_len chan_new chan_receiver_clone chan_receiver_close chan_recv chan_send chan_sender_clone chan_sender_close chan_try_recv chan_try_send net_tcp_listen_reuseport scope_spawn thread_cpu_count thread_current_id thread_join thread_scope thread_sleep_ms thread_spawn thread_yield time_now_mono_ms time_now_unix_sec u32_to_nat u32_to_u8 u8_to_u32 unpack var while xor16 xor32 xor64 xor8 xori32 xori64 absf64 addf64 atan2f64 ceilf64 cosf64 divf64 eqf64 expf64 f64_from_bits f64_is_finite f64_is_inf f64_is_nan f64_parse f64_parse_ok f64_to_bits f64_to_buf f64_to_buf_fixed floorf64 gef64 gtf64 lef64 logf64 ltf64 maxf64 minf64 modf64 mulf64 nef64 negf64 powf64 roundf64 sinf64 sqrtf64 subf64 truncf64")))
+    (return "add16 add32 add64 add8 addi32 addi64 and16 and32 and64 and8 andb andi32 andi64 arr_get arr_set assign break cast consume continue dbuf_clear dbuf_free dbuf_get dbuf_len dbuf_new dbuf_pop dbuf_push dbuf_set dbuf_take dbuf_trunc div16 div32 div64 div8 divi32 divi64 eq16 eq32 eq64 eq8 eqi32 eqi64 fin_shift fin_to_nat fin_to_u32 fin_weaken fits for ge16 ge32 ge64 ge8 gei32 gei64 get gt16 gt32 gt64 gt8 gti32 gti64 if if_lt io_argc io_argv io_close io_file_size io_flush io_flush_stderr io_flush_stdout io_fsync io_is_valid io_lock_ex io_open_append io_open_read io_open_rw io_open_write io_print_stderr io_print_stdout io_random_bytes io_read_buf io_read_byte io_read_stdin_byte io_remove io_seek io_truncate io_write_buf le16 le32 le64 le8 lei32 lei64 let local lt16 lt32 lt64 lt8 lti32 lti64 match mod16 mod32 mod64 mod8 modi32 modi64 mul16 mul32 mul64 mul8 muli32 muli64 nat_add nat_to_u32 ne16 ne32 ne64 ne8 nei32 nei64 net_close net_fd net_is_valid net_local_port net_poll net_recv_buf net_send_buf net_send_some net_set_nonblocking net_set_recv_timeout net_tcp_accept net_tcp_connect net_tcp_listen net_udp_bind net_udp_recv_from net_udp_send_to notb or16 or32 or64 or8 orb ori32 ori64 os_getenv os_signal_pending os_signal_raise os_signal_take os_signal_watch ovf_add16 ovf_add32 ovf_add64 ovf_add8 ovf_addi32 ovf_addi64 ovf_mul16 ovf_mul32 ovf_mul64 ovf_mul8 ovf_muli32 ovf_muli64 ovf_sub16 ovf_sub32 ovf_sub64 ovf_sub8 ovf_subi32 ovf_subi64 return set! setf shl16 shl32 shl64 shl8 shli32 shli64 shr16 shr32 shr64 shr8 shri32 shri64 str_eq str_get str_len sub16 sub32 sub64 sub8 subi32 subi64 chan_cap chan_len chan_new chan_receiver_clone chan_receiver_close chan_recv chan_send chan_sender_clone chan_sender_close chan_try_recv chan_try_send net_tcp_listen_reuseport scope_spawn thread_cpu_count thread_current_id thread_join thread_scope thread_sleep_ms thread_spawn thread_yield time_now_mono_ms time_now_unix_sec u32_to_nat u32_to_u8 u8_to_u32 unpack var while xor16 xor32 xor64 xor8 xori32 xori64 absf64 addf64 atan2f64 ceilf64 cosf64 divf64 eqf64 expf64 f64_from_bits f64_is_finite f64_is_inf f64_is_nan f64_parse f64_parse_ok f64_to_bits f64_to_buf f64_to_buf_fixed floorf64 gef64 gtf64 lef64 logf64 ltf64 maxf64 minf64 modf64 mulf64 nef64 negf64 powf64 roundf64 sinf64 sqrtf64 subf64 truncf64")))
 
 ; Closest known fn / def / primitive to `name_sp` (written into `out`), if any is close enough.
 (fn suggest_name (params (read c Comp) (w name_sp U32) (inout out (DynBuf U8))) (ret Bool)
@@ -3242,6 +3242,42 @@
         (let (w r) (ExprRes false 0 vb csp false 0))
         (return r))
       (else))
+    (let (w is_iflush) (span_eq_str (read c) hsp "io_flush"))
+    (if is_iflush
+      (then
+        (if (notb (rt_check_arity (inout c) e nargs 1)) (then (return (ExprRes false 0 0 0 false 0))))
+        (set! c used_file true)
+        (set! c used_flush true)
+        (let (w a0) (sexp_list_get (read c) e arg_off))
+        (let (w fpl) (rt_resolve_place (inout c) a0 3))
+        (if (get c has_err) (then (return (ExprRes false 0 0 0 false 0))))
+        (let (w vf) (mk_val (inout c) VlFile 0 0 0 0))
+        (if (notb (rt_expect (inout c) a0 vf (get fpl ty))) (then (return (ExprRes false 0 0 0 false 0))))
+        (let (1 tmp) (dbuf_new U8 48))
+        (buf_push_str (inout tmp) "kn_flush_file(")
+        (span_push_to (read c) (inout tmp) (get fpl c_val))
+        (dbuf_push tmp ')')
+        (let (w csp) (pool_intern_buf (inout c) (read tmp)))
+        (dbuf_free tmp)
+        (return (ExprRes false 0 (mk_val (inout c) VlBool 0 0 0 0) csp false 0))))
+    (let (w is_ilock) (span_eq_str (read c) hsp "io_lock_ex"))
+    (if is_ilock
+      (then
+        (if (notb (rt_check_arity (inout c) e nargs 1)) (then (return (ExprRes false 0 0 0 false 0))))
+        (set! c used_file true)
+        (set! c used_file_lock true)
+        (let (w a0) (sexp_list_get (read c) e arg_off))
+        (let (w fpl) (rt_resolve_place (inout c) a0 3))
+        (if (get c has_err) (then (return (ExprRes false 0 0 0 false 0))))
+        (let (w vf) (mk_val (inout c) VlFile 0 0 0 0))
+        (if (notb (rt_expect (inout c) a0 vf (get fpl ty))) (then (return (ExprRes false 0 0 0 false 0))))
+        (let (1 tmp) (dbuf_new U8 48))
+        (buf_push_str (inout tmp) "kn_lock_file_ex(")
+        (span_push_to (read c) (inout tmp) (get fpl c_val))
+        (dbuf_push tmp ')')
+        (let (w csp) (pool_intern_buf (inout c) (read tmp)))
+        (dbuf_free tmp)
+        (return (ExprRes false 0 (mk_val (inout c) VlBool 0 0 0 0) csp false 0))))
     (let (w is_itrunc) (span_eq_str (read c) hsp "io_truncate"))
     (if is_itrunc
       (then
@@ -3299,8 +3335,8 @@
         (if na (then (let (w r) (ExprRes false 0 0 0 false 0)) (return r)) (else))
         (set! c used_time_mono true)
         (let (w csp) (pool_intern_str (inout c) "kn_time_mono_ms()"))
-        (let (w vu32) (mk_val (inout c) VlU32 0 0 0 0))
-        (let (w r) (ExprRes false 0 vu32 csp false 0))
+        (let (w vu64) (mk_val (inout c) VlInt 64 0 0 0))
+        (let (w r) (ExprRes false 0 vu64 csp false 0))
         (return r))
       (else))
     (let (w is_aget) (span_eq_str (read c) hsp "arr_get"))

@@ -423,6 +423,8 @@
   (used_thread_yield Bool)
   (used_thread_id Bool)
   (used_net_reuseport Bool)
+  (used_flush Bool)
+  (used_file_lock Bool)
   (dbuf_types (DynBuf U32))
   (dbuf_helpers (DynBuf U32))
   (c_inc_seen (DynBuf U32))
@@ -569,7 +571,7 @@
         false false false false false false false false
         false false false false
         false false false false false false false false false
-        false false false false false false
+        false false false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
         src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295
@@ -592,7 +594,7 @@
         _ _ _ _ _ _ _ _
         _ _ _ _
         _ _ _ _ _ _ _ _ _
-        _ _ _ _ _ _
+        _ _ _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
         src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _

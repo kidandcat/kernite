@@ -12,7 +12,7 @@
     (let (1 status) (dbuf_new U32 1))
     (let (w t0) (time_now_mono_ms))
     (let (1 r) (https_get (read url) (read roots) (https_now) (inout status)))
-    (let (w dt) (sub32 (time_now_mono_ms) t0))
+    (let (w dt) (cast U32 (sub64 (time_now_mono_ms) t0)))
     (let (1 line) (dbuf_new U8 128))
     (var ok Bool false)
     (match r

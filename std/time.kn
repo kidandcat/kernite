@@ -17,14 +17,14 @@
     (let (w t) (time_now_unix_sec))
     (return t)))
 
-(fn time_mono_ms (params) (ret U32)
+(fn time_mono_ms (params) (ret U64)
   (body
     (let (w m) (time_now_mono_ms))
     (return m)))
 
-(fn time_elapsed_ms (params (w start_ms U32) (w end_ms U32)) (ret U32)
+(fn time_elapsed_ms (params (w start_ms U64) (w end_ms U64)) (ret U64)
   (body
-    (let (w d) (sub32 end_ms start_ms))
+    (let (w d) (sub64 end_ms start_ms))
     (return d)))
 
 (fn time_is_leap_year (params (w year U32)) (ret Bool)
