@@ -565,6 +565,7 @@
     (if (orb _u_tcpu_hdr _u_nrp_hdr) (then (buf_push_str (inout (field c out_c)) "#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE 1\n#endif\n")))
     (buf_push_str (inout (field c out_c)) "#include <stdint.h>\n#include <stdbool.h>\n")
     (let (w _u_f64) (get c f64_used))
+    (if (ne32 _u_f64 0) (then (buf_push_str (inout (field c out_c)) "#pragma STDC FP_CONTRACT OFF\n")))
     (let (w _f64_stdio) (ne32 (and32 _u_f64 393216) 0))
     (let (w _f64_stdlib) (ne32 (and32 _u_f64 1572864) 0))
     (let (w _a123) (get c used_file))

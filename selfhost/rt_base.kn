@@ -188,7 +188,7 @@
       (VlFin (let (w sp) (pool_intern_str (inout c) "uint32_t")) (return sp))
       (VlU8 (let (w sp) (pool_intern_str (inout c) "uint8_t")) (return sp))
       (VlInt (let (w sp) (pool_intern_str (inout c) (int_kind_ctype a))) (return sp))
-      (VlF64 (let (w sp) (pool_intern_str (inout c) "double")) (return sp))
+      (VlF64 (set! c f64_used (or32 (get c f64_used) 2097152)) (let (w sp) (pool_intern_str (inout c) "double")) (return sp))
       (VlBool (let (w sp) (pool_intern_str (inout c) "bool")) (return sp))
       (VlUnit (let (w sp) (pool_intern_str (inout c) "void")) (return sp))
       (VlStr (let (w sp) (pool_intern_str (inout c) "KnStr")) (return sp))
@@ -480,7 +480,8 @@
             (err_append_span (inout c) fname)
             (err_append_str (inout c) "' cannot be used as a value: a Fn has no erased (0), Array or Unit parameters and no Array result; wrap it in a fn that has none")))
         (return bad)))
-    (let (w csp) (c_ident_span (inout c) fname))
+    (var csp U32 fname)
+    (if (notb (get sig is_extern)) (then (assign csp (c_ident_span (inout c) fname))))
     (let (w tm) (mk_term (inout c) TmTT 0 0 0 0))
     (return (AtomRes tm ty csp))))
 
@@ -1621,7 +1622,8 @@
       (else))
     (let (w rty) (core_eval (inout c) env ret_tm))
     (rt_register_ty (inout c) rty)
-    (let (w fnc) (c_ident_span (inout c) fname))
+    (var fnc U32 fname)
+    (if (notb (get sig is_extern)) (then (assign fnc (c_ident_span (inout c) fname))))
     (let (1 tmp) (dbuf_new U8 64))
     (span_push_to (read c) (inout tmp) fnc)
     (dbuf_push tmp '(')
@@ -1851,7 +1853,8 @@
     (if is_main
       (then (let (w mp) (pool_intern_str (inout c) "int main(void)")) (assign proto_sp mp))
       (else
-        (let (w fnc) (c_ident_span (inout c) name))
+        (var fnc U32 name)
+        (if (notb is_extern) (then (assign fnc (c_ident_span (inout c) name))))
         (let (1 pb) (dbuf_new U8 64))
         (span_push_to (read c) (inout pb) rct)
         (dbuf_push pb ' ')

@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=70
+TOTAL=71
 
 check_no_runtime() {
     local cfile="$1"
@@ -5148,6 +5148,10 @@ unit_suite 65 db_opt_test "3 passed, 0 failed" "std_db_opt (SyncNormal + close s
 
 # 66. f64_test: native IEEE 754 F64 (literals, arithmetic, math, NaN/Inf, bitcasts, total cast/fits, formatting/parsing, containers).
 unit_suite 66 f64_test "4 passed, 0 failed" "f64_native (IEEE 754 literals, arith/math, NaN/Inf/finite, bitcasts, saturating cast/fits with U8..I64/SInt, format/parse, structs/generics/DynBuf/Fn)"
+if ! grep -Fq "#pragma STDC FP_CONTRACT OFF" "$OUT_DIR/ut_f64_test.c"; then
+    echo "FAIL: f64_native: expected #pragma STDC FP_CONTRACT OFF in generated C" >&2
+    exit 1
+fi
 
 # 67. thread_safety_negatives: QTT + MVS static verification rejects every concurrency hazard.
 assert_fails "thr_neg_use_after_spawn" \
@@ -5474,6 +5478,57 @@ if grep -Fq "if (ch->len != 0u) KN_TRAP();" "$OUT_DIR/ut_drop_test.c"; then
     echo "FAIL: resource_drop_and_scope_join: channel destroy still traps on pending elements" >&2
     exit 1
 fi
+
+# 71. c_symbol_hygiene: user locals, fns, structs, and enums named after C keywords,
+# libc/POSIX symbols, or compiler runtime prefixes (kn_*, Kn*, DynBuf_*, knu_*)
+# compile cleanly under strict C99 warnings and never shadow libc/runtime calls.
+cat << 'EOF' > "$OUT_DIR/c_sym_hygiene.kn"
+(struct DynBuf_uint8_t (free U32) (malloc U32))
+(struct KnStr (abort U32))
+(enum ErrLike (SEEK_SET) (EINTR U32))
+
+(fn abort (params) (ret U32) (body (return 3)))
+(fn malloc (params (w x U32)) (ret U32) (body (return (add32 x 10))))
+(fn memcpy (params (w x U32)) (ret U32) (body (return (add32 x 20))))
+(fn kn_nat_add (params (w a U32) (w b U32)) (ret U32) (body (return (add32 a b))))
+(fn DynBuf_uint32_t_push (params (w a U32)) (ret U32) (body (return a)))
+(fn knu_abort (params) (ret U32) (body (return 7)))
+
+(fn local_shadow (params (w n U32)) (ret U32)
+  (body
+    (let (1 free) (dbuf_new U32 4))
+    (dbuf_push free n)
+    (let (w NULL) (dbuf_get free 0))
+    (let (w malloc) (add32 NULL 1))
+    (let (w abort) malloc)
+    (let (w EOF) abort)
+    (let (w bool) EOF)
+    (let (w uint32_t) bool)
+    (let (w realloc) uint32_t)
+    (dbuf_push free realloc)
+    (dbuf_free free)
+    (return realloc)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b (abort))
+    (let (w d) (DynBuf_uint8_t (malloc 1) (memcpy 2)))
+    (let (w k) (KnStr (str_len "hola")))
+    (let (w e) (EINTR 5))
+    (var ev U32 0)
+    (match e
+      (SEEK_SET (assign ev 0))
+      ((EINTR v) (assign ev v)))
+    (let (w n) (nat_add 1 2))
+    (let (w s) (add32 (local_shadow 1) (add32 (dbuf_get b 0) (add32 (get d free) (get d malloc)))))
+    (let (w s2) (add32 s (add32 (get k abort) (add32 ev (add32 (kn_nat_add 1 2) (add32 (DynBuf_uint32_t_push 4) (add32 (knu_abort) (nat_to_u32 n))))))))
+    (dbuf_free b)
+    (return s2)))
+EOF
+# Expected: local_shadow(1)=2 + abort()=3 + malloc(1)=11 + memcpy(2)=22 + KnStr(4)=4 + ev=5 + kn_nat_add(1,2)=3 + push(4)=4 + knu_abort()=7 + nat_add(1,2)=3 => 64
+build_and_run c_sym_hygiene "$OUT_DIR/c_sym_hygiene.kn" 64 0 "-Wextra -Wconversion -Wsign-conversion"
+echo "  [71/$TOTAL] ok: c_symbol_hygiene (locals/fns/structs/enums colliding with libc/POSIX/runtime prefixes compile cleanly -> exit 64)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.
