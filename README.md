@@ -10,9 +10,9 @@
 ## Overview
 
 * **Self-hosted C99 seed (`bootstrap/kernc.c`)**: builds `stage0` directly with any ISO C99 compiler (`cc`, `gcc`, `clang`, or `zig cc`) with zero external toolchain dependencies;
-* **Self-hosted compiler (`selfhost/`, 11 modules, 19,209 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, and C99 backend;
-* **Built-in standard library (`std/`, 28 modules, 24,735 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
-* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,228,596 bytes**, SHA-256 `feab04df59d1175177a0af75c20a3f4cdcb371e4af4256298466100d47a4512c`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Self-hosted compiler (`selfhost/`, 11 modules, 19,624 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, and C99 backend;
+* **Built-in standard library (`std/`, 28 modules, 24,813 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
+* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,290,834 bytes**, SHA-256 `33ba0378894319350ed48fca1f9a5683cd23f32c9057c4a075475e59928dd0ad`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Core capabilities:
 
@@ -30,7 +30,7 @@ Only an ISO C99 compiler is required (`cc`, `gcc`, `clang`, or `zig cc`):
 git clone https://github.com/kidandcat/kernite.git
 cd kernite
 
-# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 69 test groups
+# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 72 test groups
 ./bootstrap.sh
 
 # Compile and run a zero-runtime example (erased bounds proof -> minimal C99)
@@ -88,8 +88,8 @@ rm -rf build/regen
 Kernite enforces data-race freedom, linear ownership across threads, and zero leaks at compile time through QTT + MVS—eliminating `Arc<Mutex<T>>` on hot paths—and compiles directly to strict C99 + POSIX `pthread` (emitted only when concurrency primitives are used):
 
 * **Linear thread handles**: `(thread_spawn f args...) -> (Handle R)` moves `1`-mode arguments linearly (rejecting use-after-spawn with `E0601`), forbids `read`/`inout` borrows on unscoped threads (`E0602`), and returns a linear `(Handle R)` that must be consumed by `(thread_join h) -> R` (`E0601` on handle leak).
-* **Structured concurrency with zero-copy `read` borrows**: `(thread_scope [((read x) ...)] body...)` freezes outer places as read-only for the entire scope (rejecting mutation, moves, or `dbuf_free` with `E0602`), allows `(scope_spawn f (read x) ...)` to share immutable pointers across threads with zero copies and zero atomic refcounts, returns a non-escaping linear `(ScopedHandle R)` (cannot appear in `fn` signatures, channels, or outer buffers; no `return`/`break`/`continue` out of `thread_scope`), and ensures all child threads are joined before unfreezing.
-* **Linear bounded channels**: `(chan_new T cap) -> (ChanPair T)` creates linear `(Sender T)` and `(Receiver T)` endpoints over a bounded ring buffer (`chan_send`, `chan_try_send`, `chan_recv`, `chan_try_recv`, `chan_sender_clone`, `chan_receiver_clone`, `chan_sender_close`, `chan_receiver_close`, `chan_len`, `chan_cap`). Sending consumes `T` linearly (`1`); if a channel is closed or full, ownership of `T` is returned via `(ChanRejected T)` / `(TrySendFull T)` / `(TrySendClosed T)` so linear values never leak.
+* **Structured concurrency with zero-copy `read` borrows**: `(thread_scope [((read x) ...)] body...)` freezes outer places as read-only for the entire scope (rejecting mutation, moves, or `dbuf_free` with `E0602`), allows `(scope_spawn f (read x) ...)` to share immutable pointers across threads with zero copies and zero atomic refcounts, returns a non-escaping linear `(ScopedHandle R)` (cannot appear in `fn` signatures, channels, or outer buffers; no `return`/`break`/`continue` out of `thread_scope`), and structurally joins every child thread before unfreezing (enforced both statically by linearity and dynamically via a per-scope thread registry).
+* **Linear bounded channels**: `(chan_new T cap) -> (ChanPair T)` creates linear `(Sender T)` and `(Receiver T)` endpoints over a bounded ring buffer (`chan_send`, `chan_try_send`, `chan_recv`, `chan_try_recv`, `chan_sender_clone`, `chan_receiver_clone`, `chan_sender_close`, `chan_receiver_close`, `chan_len`, `chan_cap`). Sending consumes `T` linearly (`1`); if a channel is closed or full, ownership of `T` is returned via `(ChanRejected T)` / `(TrySendFull T)` / `(TrySendClosed T)` and destroying a channel with queued linear elements automatically drops them via generated drop glue so linear values never leak or abort.
 * **Standard library & share-nothing scaling**: [`std/thread.kn`](std/thread.kn) (`cpu_count`, `sleep_ms`, `par_reduce_u64`, `par_reduce_bytes_u64`, `par_reduce_u32_buf`, `par_for_ranges`, linear `ThreadPool` and `ComputePool`), [`std/chan.kn`](std/chan.kn) (typed `U32`/`U64`/linear-bytes channel helpers), and `SO_REUSEPORT` (`tcp_listen_reuseport_*` in [`std/net.kn`](std/net.kn)) for multi-core share-nothing servers.
 
 Run the multi-core zero-copy parallel benchmark:
@@ -102,7 +102,7 @@ cc -std=c99 -Wall -Werror -pedantic -O2 build/parallel_bench.c -o build/parallel
 
 ## Standard Library (`std/`)
 
-Pure Kernite standard library (**28 modules, 24,735 lines**) with zero external C library dependencies (full API reference in [`std/README.md`](std/README.md)):
+Pure Kernite standard library (**28 modules, 24,813 lines**) with zero external C library dependencies (full API reference in [`std/README.md`](std/README.md)):
 
 | Module | Lines | What it provides |
 |---|---:|---|
@@ -149,9 +149,9 @@ Live HTTPS verification against real production servers (`api.steampowered.com`,
 | [`examples/agent_tour.kn`](examples/agent_tour.kn) | Everyday `fn`-level tour: value and linear structs, enums with `match`, `inout`/`read`/`1` parameters, loops, and `unpack`. | exit `42` |
 | [`examples/poll_echo_server.kn`](examples/poll_echo_server.kn) | Single-threaded non-blocking TCP echo server using `PollSet` (`poll(2)`), `(DynBuf Conn)` of linear connections, and graceful signal shutdown. | builds & runs |
 | [`examples/parallel_bench.kn`](examples/parallel_bench.kn) | Multi-core benchmark using `thread_scope` zero-copy `read` borrows and `par_reduce_u64` scaling across CPU cores. | builds & runs |
-| `tests/fail/*.kn` | 30 negative programs testing compile-time rejection of linearity violations, aliasing, `DynBuf`/`File`/`Handle`/`Sender`/`Receiver` leaks, use-after-free, use-after-spawn, scope borrow mutation, non-exhaustive `match`, unproven array indexing, and non-termination. | 30/30 rejected |
-| `tests/unit/*.kn` | 14 native unit test suites run with `kernc test`: `std_str_test.kn`, `ints_test.kn`, `generics_test.kn`, `fn_test.kn`, `f64_test.kn`, `deflate_test.kn`, `regex_test.kn`, `pki_test.kn`, `https_test.kn`, `poll_test.kn`, `env_test.kn`, `ws_test.kn`, `db_opt_test.kn`, and `thread_test.kn`. | all ok |
-| [`tests/run_tests.sh`](tests/run_tests.sh) | Full shell suite (**69/69 test groups**) covering the compiler kernel, logic/universes/inductives, QTT+MVS safety, runtime safety & `KN_TRAP`, multi-error JSON diagnostics, automatic ANF, `try`, canonical `fmt`, `kernc test`, `kernc lsp`, MCP server, integers, `F64`, generics, `Nat` soundness, first-class `Fn`/closures, all 28 `std/` modules (including diamond-import `std_all`, 35 linearity negatives, TLS/PKI/HTTPS/WebSockets/poll/DB), and 18 compile-time concurrency negatives + multithreading tests. Verified under `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`69/69`), **TSan** (`0 data races`), and `leaks --atExit` (`0 leaks`). | 69/69 OK |
+| `tests/fail/*.kn` | 34 negative programs testing compile-time rejection of linearity violations, aliasing, `DynBuf`/`File`/`Handle`/`Sender`/`Receiver` leaks, use-after-free, use-after-spawn, scope borrow mutation, non-exhaustive `match`, unproven array indexing, and non-termination. | 34/34 rejected |
+| `tests/unit/*.kn` | 16 native unit test suites run with `kernc test`: `std_str_test.kn`, `ints_test.kn`, `generics_test.kn`, `fn_test.kn`, `f64_test.kn`, `deflate_test.kn`, `regex_test.kn`, `pki_test.kn`, `https_test.kn`, `poll_test.kn`, `env_test.kn`, `ws_test.kn`, `db_opt_test.kn`, `thread_test.kn`, `drop_test.kn`, and `http_smuggling_test.kn`. | all ok |
+| [`tests/run_tests.sh`](tests/run_tests.sh) | Full shell suite (**72/72 test groups**) covering the compiler kernel, logic/universes/inductives, QTT+MVS safety, runtime safety & `KN_TRAP`, multi-error JSON diagnostics, automatic ANF, `try`, canonical `fmt`, `kernc test`, `kernc lsp`, MCP server, integers, `F64`, generics, `Nat` soundness, first-class `Fn`/closures, all 28 `std/` modules (including diamond-import `std_all`, 35 linearity negatives, TLS/PKI/HTTPS/WebSockets/poll/DB), and 26 compile-time concurrency negatives + multithreading tests. Verified under `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`72/72`), **TSan** (`0 data races`), and `leaks --atExit` (`0 leaks`). | 72/72 OK |
 
 ## Language Reference
 
@@ -193,8 +193,8 @@ Parameters carry `q ∈ {0, 1, w, inout, read, imp}`. The `inout` and `read` mod
 * **Monomorphized generic data types:** `(struct (Pair A B) (a A) (b B))` and `(enum (Opt T) (Some T) (None))` instantiate concrete C types on first use (`Opt_U32_`, `Pair_U8__Opt_U32__`). An instance is linear if the template is `linear` or any substituted field is linear (`(Res File)` is linear; `(Res U32)` is not). Variant names are shared and inferred from the expected type or constructor arguments whose field type is a type parameter; when ambiguous, `E0402` reports the required annotation. Self-recursive value templates are rejected (`E0801`).
 * **First-class functions and explicit closures:** `(Fn (T1 (read T2) (inout T3)) R)` compiles to a C function pointer typedef with zero allocation or trampoline overhead. Top-level `fn` names are copyable values and locals of `Fn` type are invoked with full mode, borrow, and linearity checking. A **closure** is a struct pairing an explicit environment with a `Fn`: `(struct (Clo E) (env E) (code (Fn ((inout E) U32) U32)))`. The environment's mode determines whether the closure is pure `(read E)`, stateful `(inout E)`, or one-shot `E`, and a linear environment makes the closure linear automatically (see [`tests/unit/fn_test.kn`](tests/unit/fn_test.kn)).
   *Why explicit closures:* implicit capturing lambdas require hidden environments with GC, RC, or lifetime tracking. An explicit environment keeps every closure an ordinary value whose linearity, borrows, memory layout, and cost are checked by the existing QTT+MVS rules and remain transparent in emitted C.
-* **Strings (`Str`) & linear dynamic buffers (`(DynBuf T)`):** static string literals (`str_len`, `str_get`, `str_eq`, zero heap) and linear buffers (`dbuf_new`, `dbuf_free`, `dbuf_len`, `dbuf_get`, `dbuf_set`, `dbuf_push`, `dbuf_pop`, `dbuf_clear`, `dbuf_trunc`, `dbuf_take`). `T` may itself be linear (`(DynBuf Socket)`, `(DynBuf Conn)`): `push`/`pop`/`take` move, copying/overwriting accessors (`get`/`set`/`clear`/`trunc`) are rejected at compile time, and `dbuf_free` traps if non-empty.
-* **Linear I/O, networking, signals, and clocks:** linear `File` (`io_open_*`, `io_read_*`, `io_write_buf`, `io_seek`, `io_file_size`, `io_fsync`, `io_truncate`, `io_remove`, `io_close`, `io_random_bytes`), process/time (`io_print_*`, `io_argc`/`io_argv`, `os_getenv`, `os_signal_*`, `time_now_unix_sec`, `time_now_mono_ms`), and linear `Socket` (`net_tcp_listen`, `net_tcp_listen_reuseport`, `net_tcp_connect`, `net_tcp_accept`, `net_udp_bind`, `net_udp_send_to`, `net_udp_recv_from`, `net_set_recv_timeout`, `net_set_nonblocking`, `net_fd`, `net_poll`, `net_send_some`, `net_send_buf`, `net_recv_buf`, `net_close`). Each C header (`<stdlib.h>`, `<stdio.h>`, `<time.h>`, `<unistd.h>`, `<sys/time.h>`, `<poll.h>`, `<pthread.h>`, `<math.h>`, `_POSIX_C_SOURCE`) and `static inline` helper is emitted only when used.
+* **Strings (`Str`) & linear dynamic buffers (`(DynBuf T)`):** static string literals (`str_len`, `str_get`, `str_eq`, zero heap) and linear buffers (`dbuf_new`, `dbuf_free`, `dbuf_len`, `dbuf_get`, `dbuf_set`, `dbuf_push`, `dbuf_pop`, `dbuf_clear`, `dbuf_trunc`, `dbuf_take`). `T` may itself be linear (`(DynBuf Socket)`, `(DynBuf Conn)`): `push`/`pop`/`take` move, copying/overwriting accessors (`get`/`set`/`clear`/`trunc`) are rejected at compile time, and `dbuf_free` (as well as channel destruction) automatically releases any remaining owned resources via generated drop glue.
+* **Linear I/O, networking, signals, and clocks:** linear `File` (`io_open_*`, `io_read_*`, `io_write_buf`, `io_seek`, `io_file_size`, `io_flush`, `io_fsync`, `io_lock_ex`, `io_truncate`, `io_remove`, `io_close`, `io_random_bytes`), process/time (`io_print_*`, `io_argc`/`io_argv`, `os_getenv`, `os_signal_*`, `time_now_unix_sec`, `time_now_mono_ms`), and linear `Socket` (`net_tcp_listen`, `net_tcp_listen_reuseport`, `net_tcp_connect`, `net_tcp_accept`, `net_udp_bind`, `net_udp_send_to`, `net_udp_recv_from`, `net_set_recv_timeout`, `net_set_nonblocking`, `net_fd`, `net_poll`, `net_send_some`, `net_send_buf`, `net_recv_buf`, `net_close`). Each C header (`<stdlib.h>`, `<stdio.h>`, `<time.h>`, `<unistd.h>`, `<sys/time.h>`, `<poll.h>`, `<pthread.h>`, `<math.h>`, `_POSIX_C_SOURCE`) and `static inline` helper is emitted only when used.
 
 ### Runtime safety (no UB outside proofs)
 
@@ -202,7 +202,7 @@ Every runtime primitive that could trigger C undefined behavior is either total 
 
 * Integer division/modulo and shifts are total (`div x 0 = 0`, `mod x 0 = x`, over-wide shifts yield `0`); guards are elided automatically when the right-hand side is an in-range literal.
 * `str_get s i` returns `0` past the end (zero runtime, no `<stdlib.h>`).
-* Out-of-bounds `dbuf_get`/`dbuf_set`/`dbuf_trunc`/`dbuf_take`, `dbuf_pop` on an empty buffer, `dbuf_free` on a non-empty buffer of linear elements, and allocation/overflow failures call `KN_TRAP()` (defaults to `abort()`, overridable via `-DKN_TRAP()=my_panic()` for freestanding firmware).
+* Out-of-bounds `dbuf_get`/`dbuf_set`/`dbuf_trunc`/`dbuf_take`, `dbuf_pop` on an empty buffer, and allocation/overflow failures call `KN_TRAP()` (defaults to `abort()`, overridable via `-DKN_TRAP()=my_panic()` for freestanding firmware).
 * Runtime `Nat` is `uint32_t`; `nat_add` and `fin_shift` trap via `KN_TRAP()` on 32-bit overflow. In proofs, `Nat` numerals are compact O(1) values up to $2^{64}-2$.
 * `Array` indexing requires a static `Lt`/`Fin` proof and emits zero runtime bounds checks.
 
@@ -258,8 +258,8 @@ The compiler uses a data-oriented architecture without GC or RC: all arenas live
 Emitted C99 uses fixed-width integer types (`uint8_t`..`uint64_t`, `int32_t`, `int64_t`, `bool`, `UINT64_C`/`INT64_C`), UB-free arithmetic, and explicit conversions independent of `char` signedness or pointer width (`ILP32`/`LP64`). It compiles cleanly under `-std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror`.
 
 * **Primary verified platforms**:
-  * **macOS `arm64`** (Apple Clang): full 3-stage fixed point, `69/69` tests, strict warnings, **ASan+UBSan** (`69/69`), **TSan** (`0 data races` on `thread_test` and `parallel_bench`), and `leaks --atExit` (`0 leaks`);
-  * **Linux `x86_64`** (GitHub Actions CI with both `gcc` and `clang`): `./bootstrap.sh` (`69/69`), strict warnings, canonical formatting check, and ThreadSanitizer.
+  * **macOS `arm64`** (Apple Clang): full 3-stage fixed point, `72/72` tests, strict warnings, **ASan+UBSan** (`72/72`), **TSan** (`0 data races` on `thread_test` and `parallel_bench`), and `leaks --atExit` (`0 leaks`);
+  * **Linux `x86_64`** (GitHub Actions CI with both `gcc` and `clang`): `./bootstrap.sh` (`72/72`), strict warnings, canonical formatting check, and ThreadSanitizer.
 * **Additional tested targets**: macOS `x86_64`, Linux `aarch64` (GCC/glibc), Linux `i386` (`ILP32`, musl), Linux `x86_64` (`LP64`, musl), and cross-compilation to `riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, and `powerpc-linux-musleabihf`.
 
 ## Current Scope & Limitations

@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**28 modules, 24,735 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**28 modules, 24,813 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -16,7 +16,7 @@ Pure Kernite standard library (**28 modules, 24,735 lines**) with no `extern` ca
 
 ---
 
-## Modules (28 modules, 24,735 lines)
+## Modules (28 modules, 24,813 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -279,7 +279,7 @@ Pure Kernite standard library (**28 modules, 24,735 lines**) with no `extern` ca
 ### `std/time.kn`
 
 * **Types**: `DateTime (year month day hour min sec)` and `(Res DateTime)`.
-* **Clocks**: `time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`.
+* **Clocks**: `time_unix_sec` (`U32`), `time_mono_ms` (`U64`), `time_elapsed_ms` (`U64`).
 * **Calendar and ISO-8601 UTC (`U32` `1970-01-01T00:00:00Z` – `2106-02-07T06:28:15Z`)**: `time_is_leap_year`, `time_days_in_year`, `time_days_in_month`, `time_from_unix_sec`, `time_to_unix_sec`, `time_format_iso8601`, `time_parse_iso8601_buf`, `time_parse_iso8601_str`.
 
 ### `std/pager.kn`
