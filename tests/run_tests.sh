@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=82
+TOTAL=83
 
 check_no_runtime() {
     local cfile="$1"
@@ -5751,6 +5751,83 @@ if [ "$cz_rc" -ne 42 ]; then
     exit 1
 fi
 
+
+# 83. secret_ct_verified: (Secret T), ct_* primitives, secure_zero, E0901, branchless asm check
+"$KERNC" test "$ROOT/tests/unit/secret_ct_test.kn" -o "$OUT_DIR/secret_ct_test.c"
+compile_c "$OUT_DIR/secret_ct_test.c" "$OUT_DIR/secret_ct_test" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+run_bin "$OUT_DIR/secret_ct_test" > "$OUT_DIR/secret_ct_test.out"
+if ! grep -Fq "7 passed, 0 failed" "$OUT_DIR/secret_ct_test.out"; then
+    echo "FAIL: secret_ct_test output:" >&2
+    cat "$OUT_DIR/secret_ct_test.out" >&2
+    exit 1
+fi
+# Verify kernc explain E0901
+if ! "$KERNC" explain E0901 | grep -Fq "E0901: secret timing violation"; then
+    echo "FAIL: kernc explain E0901 did not print expected title" >&2
+    exit 1
+fi
+# Verify zero-stdio/zero-POSIX and branchless assembly (-O2 -S) on kn_ct_select_u64 / kn_ct_eq_u64 / kn_secure_zero
+cat > "$OUT_DIR/secret_asm_probe.kn" <<'EOF'
+(fn probe_ct_select_u64 (params (w m (Secret U64)) (w a (Secret U64)) (w b (Secret U64))) (ret (Secret U64))
+  (body (return (ct_select m a b))))
+
+(fn probe_ct_eq_u64 (params (w a (Secret U64)) (w b (Secret U64))) (ret (Secret U64))
+  (body (return (ct_eq a b))))
+
+(fn probe_ct_lt_u64 (params (w a (Secret U64)) (w b (Secret U64))) (ret (Secret U64))
+  (body (return (ct_lt a b))))
+
+(fn probe_secure_zero_stack (params (w x U8)) (ret Unit)
+  (body
+    (local tmp (Array 32 U8) x)
+    (secure_zero tmp)))
+EOF
+"$KERNC" build "$OUT_DIR/secret_asm_probe.kn" -o "$OUT_DIR/secret_asm_probe.c"
+if grep -Eq "_POSIX_C_SOURCE|<stdio\.h>|<stdlib\.h>" "$OUT_DIR/secret_asm_probe.c"; then
+    echo "FAIL: secret_asm_probe emitted stdio/stdlib/POSIX headers" >&2
+    exit 1
+fi
+for asm_mode in "O2" "strict"; do
+    if [ "$asm_mode" = "O2" ]; then
+        $CC $CC_ARCH_FLAGS -O2 -S "$OUT_DIR/secret_asm_probe.c" -o "$OUT_DIR/secret_asm_probe_${asm_mode}.s"
+    else
+        $CC $CC_ARCH_FLAGS -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -S "$OUT_DIR/secret_asm_probe.c" -o "$OUT_DIR/secret_asm_probe_${asm_mode}.s"
+    fi
+    python3 - "$OUT_DIR/secret_asm_probe_${asm_mode}.s" "$asm_mode" <<'PYEOF'
+import re, sys
+asm = open(sys.argv[1]).read()
+mode = sys.argv[2]
+
+def extract_fn(name):
+    lines = asm.splitlines()
+    out = []
+    inside = False
+    for ln in lines:
+        if re.match(rf'^_?{re.escape(name)}:', ln):
+            inside = True
+            continue
+        if inside:
+            if re.match(r'^_?[A-Za-z_][A-Za-z0-9_]*:', ln) and not ln.startswith('L') and not ln.startswith('.L'):
+                break
+            out.append(ln)
+            if re.match(r'^\s*(ret|retq)\b', ln):
+                break
+    assert out, f"Function {name} not found in {mode} assembly"
+    return out
+
+branch_re = re.compile(r'^\s*(cbz|cbnz|tbz|tbnz|b\.(eq|ne|lt|le|gt|ge|hi|hs|lo|ls|mi|pl|cs|cc)|j[a-z]{1,3})\b')
+for fn in ("probe_ct_select_u64", "probe_ct_eq_u64", "probe_ct_lt_u64"):
+    body = extract_fn(fn)
+    bad = [ln.strip() for ln in body if branch_re.match(ln)]
+    assert not bad, f"[{mode}] {fn} emitted conditional branches: {bad}\n" + "\n".join(body)
+
+# Verify DSE did not eliminate volatile zeroing stores in probe_secure_zero_stack
+sz_body = extract_fn("probe_secure_zero_stack")
+has_zero_store = any(re.search(r'\b(strb|str|stp|movb|movq|movl|stosb)\b', ln) for ln in sz_body)
+assert has_zero_store, f"[{mode}] probe_secure_zero_stack lost zeroing stores:\n" + "\n".join(sz_body)
+PYEOF
+done
+echo "  [83/$TOTAL] ok: secret_ct_verified ((Secret T), E0901, ct_select/eq/lt/cmov/barrier, secure_zero, branchless -O2/-std=c99 asm, zero-stdio/POSIX)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

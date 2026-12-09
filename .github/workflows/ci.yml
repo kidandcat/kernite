@@ -35,7 +35,7 @@ jobs:
 
       - name: Verify multithreading tests under ThreadSanitizer
         run: |
-          for t in thread_test defer_test gen_fn_test dbuf_borrow_test net_http_client_test thread_trap_test wss_test compress_http_test; do
+          for t in thread_test defer_test gen_fn_test dbuf_borrow_test net_http_client_test thread_trap_test wss_test compress_http_test secret_ct_test; do
             ./build/stage2 test "tests/unit/${t}.kn" -o "build/${t}_tsan.c"
             ${{ matrix.cc }} -std=c99 -Wall -Werror -pedantic -O1 -g -fsanitize=thread \
               -fno-omit-frame-pointer "build/${t}_tsan.c" -o "build/${t}_tsan" -lpthread
