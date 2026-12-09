@@ -1,0 +1,194 @@
+; Regression tests for resource release: channels closed and buffers freed
+; with linear elements still inside, and structural join in thread_scope.
+; Run under ASan/TSan/leaks: nothing may abort, leak or be used after free.
+
+(struct Packet linear
+  (id U32)
+  (payload (DynBuf U8)))
+
+(enum Job linear
+  (JobNone)
+  (JobBytes (DynBuf U8))
+  (JobPacket Packet U32))
+
+(fn mk_buf (params (w n U32)) (ret (DynBuf U8))
+  (body
+    (let (1 b) (dbuf_new U8 n))
+    (var i U32 0)
+    (while (lt32 i n)
+      (dbuf_push b (u32_to_u8 i))
+      (assign i (add32 i 1)))
+    (return b)))
+
+(fn send_buf (params (inout tx (Sender (DynBuf U8))) (w n U32)) (ret Bool)
+  (body
+    (match (chan_send tx (mk_buf n))
+      (ChanSent (return true))
+      ((ChanRejected r) (dbuf_free r) (return false)))))
+
+(fn test_chan_close_pending_bufs (params) (ret Bool)
+  (body
+    (let (1 pair) (chan_new (DynBuf U8) 4))
+    (unpack pair (tx rx))
+    (let (w a) (send_buf (inout tx) 8))
+    (let (w b) (send_buf (inout tx) 64))
+    (let (w c) (send_buf (inout tx) 0))
+    (chan_sender_close tx)
+    (chan_receiver_close rx)
+    (return (andb a (andb b c)))))
+
+(fn send_job (params (inout tx (Sender Job)) (1 j Job)) (ret Bool)
+  (body
+    (match (chan_send tx j)
+      (ChanSent (return true))
+      ((ChanRejected r)
+        (match r
+          (JobNone)
+          ((JobBytes b) (dbuf_free b))
+          ((JobPacket p k) (unpack p (id payload)) (dbuf_free payload)))
+        (return false)))))
+
+(fn test_chan_close_pending_enum_struct (params) (ret Bool)
+  (body
+    (let (1 pair) (chan_new Job 8))
+    (unpack pair (tx rx))
+    (let (w a) (send_job (inout tx) (JobNone)))
+    (let (w b) (send_job (inout tx) (JobBytes (mk_buf 16))))
+    (let (w c) (send_job (inout tx) (JobPacket (Packet 7 (mk_buf 32)) 9)))
+    ; Wrap the ring: receive one, send two more.
+    (match (chan_recv rx)
+      ((ChanOk j)
+        (match j
+          (JobNone)
+          ((JobBytes b2) (dbuf_free b2))
+          ((JobPacket p k) (unpack p (id payload)) (dbuf_free payload))))
+      (ChanClosed))
+    (let (w d) (send_job (inout tx) (JobBytes (mk_buf 5))))
+    (let (w e) (send_job (inout tx) (JobPacket (Packet 8 (mk_buf 3)) 1)))
+    (chan_receiver_close rx)
+    (chan_sender_close tx)
+    (return (andb (andb a b) (andb c (andb d e))))))
+
+(fn test_dbuf_free_pending_nested (params) (ret Bool)
+  (body
+    (let (1 outer) (dbuf_new (DynBuf U8) 2))
+    (dbuf_push outer (mk_buf 10))
+    (dbuf_push outer (mk_buf 20))
+    (dbuf_push outer (mk_buf 30))
+    (let (w n) (dbuf_len outer))
+    (let (1 jobs) (dbuf_new Job 2))
+    (dbuf_push jobs (JobPacket (Packet 1 (mk_buf 4)) 2))
+    (dbuf_push jobs (JobNone))
+    (dbuf_free jobs)
+    (dbuf_free outer)
+    (return (eq32 n 3))))
+
+(fn w_report (params (1 tx (Sender U32)) (w v U32)) (ret U32)
+  (body
+    (thread_sleep_ms 30)
+    (match (chan_send tx v)
+      (ChanSent)
+      ((ChanRejected r)))
+    (chan_sender_close tx)
+    (return v)))
+
+; A channel destroyed with thread handles queued joins those threads.
+(fn test_chan_close_pending_handles (params) (ret Bool)
+  (body
+    (let (1 res) (chan_new U32 8))
+    (unpack res (rtx rrx))
+    (let (1 hp) (chan_new (Handle U32) 4))
+    (unpack hp (htx hrx))
+    (var i U32 0)
+    (while (lt32 i 3)
+      (let (1 h) (thread_spawn w_report (chan_sender_clone rtx) i))
+      (match (chan_send htx h)
+        (ChanSent)
+        ((ChanRejected hr) (let (w _) (thread_join hr))))
+      (assign i (add32 i 1)))
+    (chan_sender_close htx)
+    (chan_receiver_close hrx)
+    ; All three workers were joined by the close above.
+    (let (w got) (chan_len rrx))
+    (chan_sender_close rtx)
+    (chan_receiver_close rrx)
+    (return (eq32 got 3))))
+
+; Freeing a buffer of handles joins them.
+(fn test_dbuf_free_pending_handles (params) (ret Bool)
+  (body
+    (let (1 res) (chan_new U32 8))
+    (unpack res (rtx rrx))
+    (let (1 hs) (dbuf_new (Handle U32) 4))
+    (var i U32 0)
+    (while (lt32 i 4)
+      (dbuf_push hs (thread_spawn w_report (chan_sender_clone rtx) i))
+      (assign i (add32 i 1)))
+    (dbuf_free hs)
+    (let (w got) (chan_len rrx))
+    (chan_sender_close rtx)
+    (chan_receiver_close rrx)
+    (return (eq32 got 4))))
+
+(fn w_sum_slow (params (read b (DynBuf U8))) (ret U32)
+  (body
+    (thread_sleep_ms 40)
+    (var s U32 0)
+    (var i U32 0)
+    (while (lt32 i (dbuf_len b))
+      (assign s (add32 s (u8_to_u32 (dbuf_get b i))))
+      (assign i (add32 i 1)))
+    (return s)))
+
+; Scoped handles parked in a buffer that is freed inside the scope: the
+; threads are joined before the borrowed buffer can be freed.
+(fn test_scope_handles_dropped_in_dbuf (params) (ret Bool)
+  (body
+    (let (1 data) (mk_buf 100))
+    (thread_scope ((read data))
+      (let (1 hs) (dbuf_new (ScopedHandle U32) 2))
+      (var i U32 0)
+      (while (lt32 i 4)
+        (dbuf_push hs (scope_spawn w_sum_slow (read data)))
+        (assign i (add32 i 1)))
+      (dbuf_free hs))
+    (dbuf_free data)
+    (return true)))
+
+; Nested scopes and ordinary joins still work with the registry.
+(fn test_scope_nested_join (params) (ret Bool)
+  (body
+    (let (1 data) (mk_buf 10))
+    (var total U32 0)
+    (thread_scope
+      (let (1 h1) (scope_spawn w_sum_slow (read data)))
+      (thread_scope
+        (let (1 h2) (scope_spawn w_sum_slow (read data)))
+        (let (1 h3) (scope_spawn w_sum_slow (read data)))
+        (assign total (add32 total (thread_join h3)))
+        (assign total (add32 total (thread_join h2))))
+      (assign total (add32 total (thread_join h1))))
+    (dbuf_free data)
+    (return (eq32 total 135))))
+
+; Channel endpoints queued in another channel are closed with it.
+(fn test_chan_close_pending_endpoints (params) (ret Bool)
+  (body
+    (let (1 inner) (chan_new (DynBuf U8) 2))
+    (unpack inner (itx irx))
+    (let (w sent) (send_buf (inout itx) 12))
+    (let (1 txs) (chan_new (Sender (DynBuf U8)) 2))
+    (unpack txs (ttx trx))
+    (let (1 rxs) (chan_new (Receiver (DynBuf U8)) 2))
+    (unpack rxs (rtx rrx))
+    (match (chan_send ttx itx)
+      (ChanSent)
+      ((ChanRejected r) (chan_sender_close r)))
+    (match (chan_send rtx irx)
+      (ChanSent)
+      ((ChanRejected r) (chan_receiver_close r)))
+    (chan_sender_close ttx)
+    (chan_receiver_close trx)
+    (chan_sender_close rtx)
+    (chan_receiver_close rrx)
+    (return sent)))

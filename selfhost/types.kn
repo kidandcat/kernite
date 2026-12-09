@@ -473,6 +473,12 @@
   (elab_nest U32)
   (meta_mark U32)
   (cur_def_nimp U32)
+  ; Normalizer recursion guard: current depth of core_eval/app/quote/conv,
+  ; whether the limit was hit (sticky until the error is flushed), and the
+  ; S-expression being elaborated, for the error position.
+  (eval_depth U32)
+  (eval_deep Bool)
+  (eval_site U32)
   ; Structured concurrency: open thread_scope stack (3 U32s per scope:
   ; locals_mark, loop_depth, borrows_mark) and frozen local indices.
   (scope_stack (DynBuf U32))
@@ -567,7 +573,7 @@
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
         src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 generics gen_stack false 4294967295
-        inds ind_ctors metas 0 0 0 scope_stack scope_borrows))
+        inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -590,7 +596,7 @@
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
         src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ generics gen_stack _ _
-        inds ind_ctors metas _ _ _ scope_stack scope_borrows))
+        inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows))
     (dbuf_free scope_stack)
     (dbuf_free scope_borrows)
     (dbuf_free inds)

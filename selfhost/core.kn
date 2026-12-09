@@ -167,7 +167,41 @@
     (buf_push_u64 (inout dst) hi lo)
     (buf_push_str (inout dst) "))")))
 
+; ---- Recursion guard ----
+; The normalizer recurses on the C stack. Past this depth (a proof that needs
+; millions of unfolding steps, or a closed Nat sum beyond 2^64 - 2 that falls
+; back to unary) it stops with a diagnostic instead of overflowing the stack.
+(fn core_depth_limit (params) (ret U32)
+  (body (return 4000)))
+
+; Enters one level; false when the limit is hit (the error is recorded once
+; and every level above unwinds with a dummy result).
+(fn core_enter (params (inout c Comp)) (ret Bool)
+  (body
+    (if (get c eval_deep) (then (return false)))
+    (let (w d) (get c eval_depth))
+    (if (ge32 d (core_depth_limit))
+      (then
+        (set! c eval_deep true)
+        (let (w site) (get c eval_site))
+        (if (ne32 site (none_id))
+          (then (err_at (inout c) site "evaluation too deep: checking this needs more than 4000 nested normalization steps (a proof by computation over a huge number, or a closed Nat sum of 2^64 - 1 or more); use smaller numbers or prove it by induction"))
+          (else (err_msg (inout c) (shl32 (get c cur_file) 20) 0 "evaluation too deep: checking this needs more than 4000 nested normalization steps (a proof by computation over a huge number, or a closed Nat sum of 2^64 - 1 or more); use smaller numbers or prove it by induction")))
+        (return false)))
+    (set! c eval_depth (add32 d 1))
+    (return true)))
+
+(fn core_leave (params (inout c Comp)) (ret Unit)
+  (body (set! c eval_depth (sub32 (get c eval_depth) 1))))
+
 (fn core_eval (params (inout c Comp) (w env U32) (w tm_id U32)) (ret U32)
+  (body
+    (if (notb (core_enter (inout c))) (then (return 0)))
+    (let (w r) (core_eval_in (inout c) env tm_id))
+    (core_leave (inout c))
+    (return r)))
+
+(fn core_eval_in (params (inout c Comp) (w env U32) (w tm_id U32)) (ret U32)
   (body
     (let (w tm) (dbuf_get (field c terms) tm_id))
     (let (w tag) (get tm tag))
@@ -418,6 +452,13 @@
       (_ (return false)))))
 
 (fn core_app (params (inout c Comp) (w fv0 U32) (w av U32)) (ret U32)
+  (body
+    (if (notb (core_enter (inout c))) (then (return 0)))
+    (let (w r) (core_app_in (inout c) fv0 av))
+    (core_leave (inout c))
+    (return r)))
+
+(fn core_app_in (params (inout c Comp) (w fv0 U32) (w av U32)) (ret U32)
   (body
     (let (w fv) (core_force (inout c) fv0))
     (let (w fn_nd) (dbuf_get (field c vals) fv))
@@ -793,6 +834,13 @@
 ; ---- Quotation (Val -> Term) ----------------------------------------------
 (fn core_quote (params (inout c Comp) (w d U32) (w val_id0 U32)) (ret U32)
   (body
+    (if (notb (core_enter (inout c))) (then (return 0)))
+    (let (w r) (core_quote_in (inout c) d val_id0))
+    (core_leave (inout c))
+    (return r)))
+
+(fn core_quote_in (params (inout c Comp) (w d U32) (w val_id0 U32)) (ret U32)
+  (body
     (let (w val_id) (core_force (inout c) val_id0))
     (let (w vn) (dbuf_get (field c vals) val_id))
     (let (w tag) (get vn tag))
@@ -1051,6 +1099,13 @@
           (_ (return false)))))))
 
 (fn core_conv (params (inout c Comp) (w d U32) (w va0 U32) (w vb0 U32)) (ret Bool)
+  (body
+    (if (notb (core_enter (inout c))) (then (return false)))
+    (let (w r) (core_conv_in (inout c) d va0 vb0))
+    (core_leave (inout c))
+    (return r)))
+
+(fn core_conv_in (params (inout c Comp) (w d U32) (w va0 U32) (w vb0 U32)) (ret Bool)
   (body
     (let (w same) (eq32 va0 vb0))
     (if same (then (return true)) (else))

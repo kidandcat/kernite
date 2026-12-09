@@ -522,6 +522,8 @@
 (fn diag_classify (params (read m (DynBuf U8))) (ret U32)
   (body
     (if (buf_starts_with (read m) "universe") (then (return 18)))
+    (if (buf_starts_with (read m) "evaluation too deep") (then (return 17)))
+    (if (buf_starts_with (read m) "cannot use consume") (then (return 12)))
     (if (buf_starts_with (read m) "positivity") (then (return 18)))
     (if (buf_starts_with (read m) "cannot eliminate a proof") (then (return 18)))
     (let (w a01) (buf_contains (read m) "A-Normal Form")) (if a01 (then (return 15)) (else))
@@ -817,6 +819,7 @@
     (dbuf_free path)
     (let (w cnt2) (add32 cnt 1))
     (set! c diag_count cnt2)
+    (set! c eval_deep false)
     (set! c has_err false)))
 
 ; ---- Persistent U32List helpers -------------------------------------------

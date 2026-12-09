@@ -1,0 +1,15 @@
+; expect: cannot use consume on a ScopedHandle; use thread_join
+(fn reader (params (read b (DynBuf U8))) (ret U32)
+  (body
+    (thread_sleep_ms 50)
+    (return (cast U32 (dbuf_get b 0)))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 data) (dbuf_new U8 16))
+    (dbuf_push data 7)
+    (thread_scope
+      (let (1 h) (scope_spawn reader (read data)))
+      (consume h))
+    (dbuf_free data)
+    (return 0)))

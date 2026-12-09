@@ -479,6 +479,51 @@
     (dbuf_free nm)
     (return sp)))
 
+; Thread registry runtime, emitted piece by piece as it is needed (an unused
+; static function is a warning). kind: 0 = KnScopeLink typedef, 1 = lock,
+; 2 = kn_scope_init, 3 = kn_scope_add, 4 = kn_scope_unlink, 5 = kn_scope_join,
+; 6 = kn_scope_end. Every thread is joined exactly once: by its handle or by
+; the thread_scope it was spawned in, whichever comes first.
+(fn record_scope_rt (params (inout c Comp) (w kind U32)) (ret Unit)
+  (body
+    (set! c used_thread true)
+    (let (w key) (pool_intern_str (inout c) "KnScopeLink"))
+    (if (eq32 kind 0)
+      (then
+        (if (dbuf_helper_claim (inout c) key "_ty")
+          (then (buf_push_str (inout (field c types_c)) "/* Thread registry: every thread is joined exactly once, by its handle or by\n   the thread_scope it was spawned in, whichever comes first. */\ntypedef struct KnScopeLink {\n    struct KnScopeLink* prev;\n    struct KnScopeLink* next;\n    pthread_t tid;\n    int state;\n} KnScopeLink;\n\n")))
+        (return)))
+    (record_scope_rt (inout c) 0)
+    (if (eq32 kind 1)
+      (then
+        (if (dbuf_helper_claim (inout c) key "_mu")
+          (then (buf_push_str (inout (field c helpers_c)) "static pthread_mutex_t kn_scope_mu = PTHREAD_MUTEX_INITIALIZER;\nstatic pthread_cond_t kn_scope_cv = PTHREAD_COND_INITIALIZER;\n\n")))
+        (return)))
+    (if (eq32 kind 2)
+      (then
+        (if (dbuf_helper_claim (inout c) key "_init")
+          (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_init(KnScopeLink* s) {\n    s->prev = s;\n    s->next = s;\n    s->state = 0;\n}\n\n")))
+        (return)))
+    (record_scope_rt (inout c) 1)
+    (if (eq32 kind 3)
+      (then
+        (if (dbuf_helper_claim (inout c) key "_add")
+          (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_add(KnScopeLink* s, KnScopeLink* n) {\n    (void)pthread_mutex_lock(&kn_scope_mu);\n    n->next = s->next;\n    n->prev = s;\n    s->next->prev = n;\n    s->next = n;\n    (void)pthread_mutex_unlock(&kn_scope_mu);\n}\n\n")))
+        (return)))
+    (if (eq32 kind 4)
+      (then
+        (if (dbuf_helper_claim (inout c) key "_unlink")
+          (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_unlink(KnScopeLink* n) {\n    if (n->next) {\n        n->prev->next = n->next;\n        n->next->prev = n->prev;\n        n->next = NULL;\n        n->prev = NULL;\n    }\n}\n\n")))
+        (return)))
+    (record_scope_rt (inout c) 4)
+    (if (eq32 kind 5)
+      (then
+        (if (dbuf_helper_claim (inout c) key "_join")
+          (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_join(KnScopeLink* n) {\n    (void)pthread_mutex_lock(&kn_scope_mu);\n    while (n->state == 1) (void)pthread_cond_wait(&kn_scope_cv, &kn_scope_mu);\n    if (n->state == 0) {\n        n->state = 1;\n        (void)pthread_mutex_unlock(&kn_scope_mu);\n        if (pthread_join(n->tid, NULL) != 0) KN_TRAP();\n        (void)pthread_mutex_lock(&kn_scope_mu);\n        n->state = 2;\n        (void)pthread_cond_broadcast(&kn_scope_cv);\n    }\n    kn_scope_unlink(n);\n    (void)pthread_mutex_unlock(&kn_scope_mu);\n}\n\n")))
+        (return)))
+    (if (dbuf_helper_claim (inout c) key "_end")
+      (then (buf_push_str (inout (field c helpers_c)) "static inline void kn_scope_end(KnScopeLink* s) {\n    (void)pthread_mutex_lock(&kn_scope_mu);\n    while (s->next != s) {\n        KnScopeLink* n = s->next;\n        if (n->state == 1) {\n            (void)pthread_cond_wait(&kn_scope_cv, &kn_scope_mu);\n            continue;\n        }\n        n->state = 1;\n        (void)pthread_mutex_unlock(&kn_scope_mu);\n        if (pthread_join(n->tid, NULL) != 0) KN_TRAP();\n        (void)pthread_mutex_lock(&kn_scope_mu);\n        n->state = 2;\n        kn_scope_unlink(n);\n        (void)pthread_cond_broadcast(&kn_scope_cv);\n    }\n    (void)pthread_mutex_unlock(&kn_scope_mu);\n}\n\n")))))
+
 ; Emits KnHandleCore_<M> and KnHandle_<M> typedefs once into types_c.
 ; Returns the C type span KnHandle_<M>.
 (fn record_handle_ty (params (inout c Comp) (w elem_ct_sp U32) (w is_void Bool)) (ret U32)
@@ -493,10 +538,11 @@
     (span_push_to (read c) (inout nm) m)
     (let (w name_sp) (pool_intern_buf (inout c) (read nm)))
     (dbuf_free nm)
+    (record_scope_rt (inout c) 0)
     (if (dbuf_helper_claim (inout c) name_sp "_ty")
       (then
         (let (1 tmp) (dbuf_new U8 256))
-        (buf_push_str (inout tmp) "typedef struct {\n    pthread_t tid;\n")
+        (buf_push_str (inout tmp) "typedef struct {\n    KnScopeLink link;\n")
         (if (notb is_void)
           (then
             (buf_push_str (inout tmp) "    ")
@@ -542,6 +588,7 @@
 (fn record_handle_join (params (inout c Comp) (w elem_ct_sp U32) (w is_void Bool)) (ret U32)
   (body
     (let (w h_sp) (record_handle_ty (inout c) elem_ct_sp is_void))
+    (record_scope_rt (inout c) 5)
     (if (dbuf_helper_claim (inout c) h_sp "_join")
       (then
         (let (1 tmp) (dbuf_new U8 256))
@@ -553,7 +600,7 @@
         (span_push_to (read c) (inout tmp) h_sp)
         (buf_push_str (inout tmp) "_join(")
         (span_push_to (read c) (inout tmp) h_sp)
-        (buf_push_str (inout tmp) " h) {\n    if (pthread_join(h.core->tid, NULL) != 0) KN_TRAP();\n")
+        (buf_push_str (inout tmp) " h) {\n    kn_scope_join(&h.core->link);\n")
         (if is_void
           (then (buf_push_str (inout tmp) "    free(h.core);\n}\n\n"))
           (else
@@ -566,7 +613,7 @@
 
 ; Emits KnChanCore_<M>, KnSender_<M>, KnReceiver_<M> into types_c and
 ; KnChan_<M>_destroy into helpers_c once. Returns the mangled suffix M.
-(fn record_chan_ty (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool)) (ret U32)
+(fn record_chan_ty (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool)) (ret U32)
   (body
     (set! c used_thread true)
     (let (w m) (mangle_ct_ident (inout c) elem_ct_sp))
@@ -599,15 +646,19 @@
         (buf_push_str (inout hd) "_destroy(KnChanCore_")
         (span_push_to (read c) (inout hd) m)
         (buf_push_str (inout hd) "* ch) {\n")
-        (if elem_is_lin (then (buf_push_str (inout hd) "    if (ch->len != 0u) KN_TRAP();\n")))
+        (if elem_drops
+          (then
+            (buf_push_str (inout hd) "    while (ch->len != 0u) {\n        kn_drop_")
+            (span_push_to (read c) (inout hd) m)
+            (buf_push_str (inout hd) "(&ch->ring[ch->head]);\n        ch->head = ch->head + 1u == ch->cap ? 0u : ch->head + 1u;\n        ch->len--;\n    }\n")))
         (buf_push_str (inout hd) "    (void)pthread_cond_destroy(&ch->not_full);\n    (void)pthread_cond_destroy(&ch->not_empty);\n    (void)pthread_mutex_destroy(&ch->mu);\n    free(ch->ring);\n    free(ch);\n}\n\n")
         (buf_push_buf (inout (field c helpers_c)) (read hd))
         (dbuf_free hd)))
     (return m)))
 
-(fn record_chan_new (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool) (w pair_ct_sp U32)) (ret U32)
+(fn record_chan_new (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool) (w pair_ct_sp U32)) (ret U32)
   (body
-    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_is_lin))
+    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_drops))
     (let (1 pref) (dbuf_new U8 40))
     (buf_push_str (inout pref) "KnChan_")
     (span_push_to (read c) (inout pref) m)
@@ -639,9 +690,9 @@
         (dbuf_free tmp)))
     (return pref_sp)))
 
-(fn record_chan_send (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool) (w ret_ct_sp U32) (w is_try Bool)) (ret U32)
+(fn record_chan_send (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool) (w ret_ct_sp U32) (w is_try Bool)) (ret U32)
   (body
-    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_is_lin))
+    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_drops))
     (let (1 pref) (dbuf_new U8 40))
     (buf_push_str (inout pref) "KnChan_")
     (span_push_to (read c) (inout pref) m)
@@ -685,9 +736,9 @@
         (dbuf_free tmp)))
     (return pref_sp)))
 
-(fn record_chan_recv (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool) (w ret_ct_sp U32) (w is_try Bool)) (ret U32)
+(fn record_chan_recv (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool) (w ret_ct_sp U32) (w is_try Bool)) (ret U32)
   (body
-    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_is_lin))
+    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_drops))
     (let (1 pref) (dbuf_new U8 40))
     (buf_push_str (inout pref) "KnChan_")
     (span_push_to (read c) (inout pref) m)
@@ -733,9 +784,9 @@
         (dbuf_free tmp)))
     (return pref_sp)))
 
-(fn record_chan_clone (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool) (w is_sender Bool)) (ret U32)
+(fn record_chan_clone (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool) (w is_sender Bool)) (ret U32)
   (body
-    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_is_lin))
+    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_drops))
     (let (1 pref) (dbuf_new U8 40))
     (buf_push_str (inout pref) "KnChan_")
     (span_push_to (read c) (inout pref) m)
@@ -771,9 +822,9 @@
         (dbuf_free tmp)))
     (return pref_sp)))
 
-(fn record_chan_close (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool) (w is_sender Bool)) (ret U32)
+(fn record_chan_close (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool) (w is_sender Bool)) (ret U32)
   (body
-    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_is_lin))
+    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_drops))
     (let (1 pref) (dbuf_new U8 40))
     (buf_push_str (inout pref) "KnChan_")
     (span_push_to (read c) (inout pref) m)
@@ -811,9 +862,9 @@
         (dbuf_free tmp)))
     (return pref_sp)))
 
-(fn record_chan_len (params (inout c Comp) (w elem_ct_sp U32) (w elem_is_lin Bool)) (ret U32)
+(fn record_chan_len (params (inout c Comp) (w elem_ct_sp U32) (w elem_drops Bool)) (ret U32)
   (body
-    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_is_lin))
+    (let (w m) (record_chan_ty (inout c) elem_ct_sp elem_drops))
     (let (1 pref) (dbuf_new U8 40))
     (buf_push_str (inout pref) "KnChan_")
     (span_push_to (read c) (inout pref) m)
@@ -1007,7 +1058,10 @@
 (fn elab_sort (params (inout c Comp) (w ctx Ctx) (w e U32)) (ret InferRes)
   (body
     (let (w mark) (elab_enter (inout c)))
+    (let (w site) (get c eval_site))
+    (set! c eval_site e)
     (let (w r) (elab_infer (inout c) ctx e))
+    (set! c eval_site site)
     (elab_leave (inout c) mark)
     (if (get c has_err) (then (return (InferRes 0 0))))
     (let (w ty) (core_force (inout c) (get r ty)))
@@ -2036,7 +2090,10 @@
 (fn elab_check (params (inout c Comp) (w ctx Ctx) (w e U32) (w ty U32)) (ret U32)
   (body
     (let (w mark) (elab_enter (inout c)))
+    (let (w site) (get c eval_site))
+    (set! c eval_site e)
     (let (w t) (elab_check_raw (inout c) ctx e ty))
+    (set! c eval_site site)
     (elab_leave (inout c) mark)
     (if (get c has_err) (then (return 0)))
     (if (elab_type_is_prop (inout c) ctx ty) (then (return (mk_term (inout c) TmPrf t 0 0 0))))

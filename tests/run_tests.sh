@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=69
+TOTAL=70
 
 check_no_runtime() {
     local cfile="$1"
@@ -1862,7 +1862,7 @@ assert_fails std_neg_raw_socket \
 
 assert_fails std_neg_consume_socket \
 "(fn main (params) (ret U32) (body (let (1 s) (net_tcp_listen 2130706433 0)) (consume s) (return 0)))" \
-"cannot use consume on DynBuf, File or Socket"
+"cannot use consume on a Socket; use net_close"
 
 assert_fails std_neg_ressock \
 "(import \"std/net.kn\")
@@ -4746,6 +4746,12 @@ if grep -Fq "abort" "$OUT_DIR/nat_vec.i"; then
     echo "FAIL: nat_vec.c pulls in <stdlib.h> although KN_TRAP is defined" >&2
     exit 1
 fi
+assert_fails nat_huge_sum_lt "(theorem t5 (params) (ret (Lt (add 18446744073709551614 18446744073709551614) 5)) refl)
+(fn main (params) (ret U32) (body (return 0)))" "evaluation too deep"
+assert_fails nat_huge_sum_open "(theorem t8 (params (0 n Nat)) (ret (Eq Nat (add n 18446744073709551614) (add 18446744073709551614 n))) refl)
+(fn main (params) (ret U32) (body (return 0)))" "evaluation too deep"
+assert_fails nat_huge_sum_eq "(theorem t (params) (ret (Eq Nat (add 18446744073709551614 18446744073709551614) (add 18446744073709551614 18446744073709551614))) refl)
+(fn main (params) (ret U32) (body (return 0)))" "evaluation too deep"
 echo "  [52/$TOTAL] ok: nat_soundness (O(1) numerals up to 2^64-2 in proofs, fast add/ltb, runtime Nat overflow traps via KN_TRAP, freestanding-friendly)"
 
 # 53. first_class_fns: (Fn (P...) R) is a C function pointer to a top-level fn
@@ -5352,7 +5358,99 @@ assert_fails "thr_neg_chan_linear_rejected_leak" \
     (return 0)))' \
 "Linear variable 'sr'"
 
-echo "  [67/$TOTAL] ok: thread_safety_negatives (18/18 concurrency safety violations rejected: use-after-spawn/send, handle/channel leaks, unscoped read, inout spawn, scope mutation/free/escape/return/break)"
+# consume must not discard anything that owns a runtime resource: a consumed
+# ScopedHandle let the scope end with its thread still reading borrowed data.
+assert_fails "thr_neg_consume_scoped_handle" \
+'(fn reader (params (read b (DynBuf U8))) (ret U32)
+  (body (thread_sleep_ms 50) (return (cast U32 (dbuf_get b 0)))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 data) (dbuf_new U8 16))
+    (dbuf_push data 7)
+    (thread_scope
+      (let (1 h) (scope_spawn reader (read data)))
+      (consume h))
+    (dbuf_free data)
+    (return 0)))' \
+"cannot use consume on a ScopedHandle; use thread_join"
+
+assert_fails "thr_neg_consume_handle" \
+'(fn worker (params (w x U32)) (ret U32) (body (return x)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 h) (thread_spawn worker 1))
+    (consume h)
+    (return 0)))' \
+"cannot use consume on a Handle; use thread_join"
+
+assert_fails "thr_neg_consume_sender" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new U32 4))
+    (unpack p (tx rx))
+    (consume tx)
+    (chan_receiver_close rx)
+    (return 0)))' \
+"cannot use consume on a Sender; use chan_sender_close"
+
+assert_fails "thr_neg_consume_receiver" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new U32 4))
+    (unpack p (tx rx))
+    (chan_sender_close tx)
+    (consume rx)
+    (return 0)))' \
+"cannot use consume on a Receiver; use chan_receiver_close"
+
+assert_fails "thr_neg_consume_chan_pair" \
+'(fn main (params) (ret U32)
+  (body
+    (let (1 p) (chan_new U32 4))
+    (consume p)
+    (return 0)))' \
+"cannot use consume on a value that owns"
+
+assert_fails "thr_neg_consume_struct_with_buffer" \
+'(struct Holder linear (id U32) (b (DynBuf U8)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 r) (Holder 1 (dbuf_new U8 1024)))
+    (consume r)
+    (return 0)))' \
+"cannot use consume on a value that owns"
+
+assert_fails "thr_neg_consume_enum_with_handle" \
+'(enum Slot linear (Empty) (Busy (Handle U32)))
+(fn worker (params (w x U32)) (ret U32) (body (return x)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 s) (Busy (thread_spawn worker 1)))
+    (consume s)
+    (return 0)))' \
+"cannot use consume on a value that owns"
+
+assert_fails "thr_neg_consume_nested_generic" \
+'(enum (Opt T) (Some T) (None))
+(struct Outer linear (o (Opt (DynBuf U8))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (let (1 x) (Outer (Some b)))
+    (consume x)
+    (return 0)))' \
+"cannot use consume on a value that owns"
+
+# A linear token that owns nothing is still fine to consume.
+assert_ok "thr_consume_plain_token" \
+'(struct Tok linear (id U32))
+(fn main (params) (ret U32)
+  (body
+    (let (1 t) (Tok 3))
+    (consume t)
+    (return 0)))'
+
+echo "  [67/$TOTAL] ok: thread_safety_negatives (26/26 concurrency safety violations rejected: use-after-spawn/send, handle/channel leaks, unscoped read, inout spawn, scope mutation/free/escape/return/break, consume of handles/endpoints/resource owners)"
 
 # 68. thread_test: verified multithreading (spawn/join, thread_scope zero-copy read, bounded SPSC/MPSC/pipeline channels, ThreadPool, ComputePool, SO_REUSEPORT).
 unit_suite 68 thread_test "10 passed, 0 failed" "std_thread_chan (spawn/join linear+values, thread_scope zero-copy read borrows, SPSC/MPSC/linear-bytes pipeline, try ops & linear rejection, par_reduce, ThreadPool, ComputePool, SO_REUSEPORT)"
@@ -5362,6 +5460,20 @@ unit_suite 68 thread_test "10 passed, 0 failed" "std_thread_chan (spawn/join lin
 compile_c "$OUT_DIR/parallel_bench.c" "$OUT_DIR/parallel_bench" "-Wextra -Wconversion -Wsign-conversion"
 echo "  [69/$TOTAL] ok: parallel_bench_example (examples/parallel_bench.kn builds with strict warnings)"
 
+# 70. resource_drop_and_scope_join: closing a channel or freeing a buffer with
+# linear elements still inside releases them (no abort, no leak), and every
+# thread_scope joins its threads at the closing brace.
+unit_suite 70 drop_test "8 passed, 0 failed" "resource_drop_and_scope_join (channels/buffers destroyed with pending buffers, structs, enums, thread handles and endpoints; scoped handles parked in a buffer; nested scopes)"
+for pat in "KnScopeLink kn_scope_1;" "kn_scope_end(&kn_scope_1);" "kn_scope_end(&kn_scope_2);" "kn_spawn_" "kn_drop_Job(&ch->ring[ch->head]);"; do
+    if ! grep -Fq -- "$pat" "$OUT_DIR/ut_drop_test.c"; then
+        echo "FAIL: resource_drop_and_scope_join: expected '$pat' in the generated C" >&2
+        exit 1
+    fi
+done
+if grep -Fq "if (ch->len != 0u) KN_TRAP();" "$OUT_DIR/ut_drop_test.c"; then
+    echo "FAIL: resource_drop_and_scope_join: channel destroy still traps on pending elements" >&2
+    exit 1
+fi
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

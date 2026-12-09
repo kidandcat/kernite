@@ -107,6 +107,57 @@
         (return false))
       (_ (return false)))))
 
+; True if a value of type `val_id` owns a runtime resource (heap buffer, file,
+; socket, thread or channel endpoint), directly or through a field or payload.
+; Such a value cannot be discarded with `consume`; it is released by its own
+; primitive or, when left inside a freed buffer or a closed channel, by the
+; drop glue of rt_drop_glue.
+(fn rt_ty_owns_resource (params (read c Comp) (w val_id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) val_id))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (let (w none) (none_id))
+    (match tg
+      (VlScopedHandle (return true))
+      (VlDynBuf (return true))
+      (VlHandle (return true))
+      (VlSender (return true))
+      (VlReceiver (return true))
+      (VlFile (return true))
+      (VlSocket (return true))
+      (VlStruct
+        (let (w si) (find_struct (read c) a))
+        (if (eq32 si none) (then (return false)))
+        (let (w sd) (dbuf_get (field c structs) si))
+        (let (w fs) (get sd fstart))
+        (let (w fl) (get sd flen))
+        (var k U32 0)
+        (while (lt32 k fl)
+          (let (w fd) (dbuf_get (field c struct_fields) (add32 fs k)))
+          (if (rt_ty_owns_resource (read c) (get fd ty)) (then (return true)))
+          (assign k (add32 k 1)))
+        (return false))
+      (VlEnum
+        (let (w ei) (find_enum (read c) a))
+        (if (eq32 ei none) (then (return false)))
+        (let (w ed) (dbuf_get (field c enums) ei))
+        (let (w vs) (get ed vstart))
+        (let (w vl) (get ed vlen))
+        (var v U32 0)
+        (while (lt32 v vl)
+          (let (w vd) (dbuf_get (field c variants) (add32 vs v)))
+          (let (w ts) (get vd tstart))
+          (let (w tl) (get vd tlen))
+          (var k U32 0)
+          (while (lt32 k tl)
+            (let (w fty) (dbuf_get (field c variant_tys) (add32 ts k)))
+            (if (rt_ty_owns_resource (read c) fty) (then (return true)))
+            (assign k (add32 k 1)))
+          (assign v (add32 v 1)))
+        (return false))
+      (_ (return false)))))
+
 (fn rt_is_scope_frozen (params (read c Comp) (w local_idx U32)) (ret Bool)
   (body
     (let (w n) (dbuf_len (field c scope_borrows)))
@@ -146,12 +197,158 @@
       (VlDynBuf (let (w ua) (rt_is_unit_or_array (read c) a)) (if ua (then (return none)) (else)) (let (w ect) (rt_ctype (inout c) a)) (let (w no_e) (eq32 ect none)) (if no_e (then (return none)) (else)) (rt_record_nested_dbuf (inout c) a) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlHandle (if (rt_is_array (read c) a) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_handle_ty (inout c) ect false)))))
       (VlScopedHandle (if (rt_is_array (read c) a) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_scoped_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_scoped_handle_ty (inout c) ect false)))))
-      (VlSender (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_is_linear_ty (read c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnSender_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
-      (VlReceiver (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_is_linear_ty (read c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnReceiver_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
+      (VlSender (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnSender_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
+      (VlReceiver (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnReceiver_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlStruct (let (w si) (find_struct (read c) a)) (let (w ok) (ne32 si none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlEnum (let (w ei) (find_enum (read c) a)) (let (w ok) (ne32 ei none)) (if ok (then (let (w sp) (c_ident_span (inout c) a)) (return sp)) (else (return none))))
       (VlPi (return (rt_fn_ctype (inout c) val_id)))
       (_ (return none)))))
+
+; Emits a call `kn_drop_<M>(&<lhs>);` line into `out` when the type owns a resource.
+(fn rt_drop_call_to (params (inout c Comp) (inout out (DynBuf U8)) (w val_id U32) (w indent Str) (w lhs_a Str) (w lhs_sp U32) (w lhs_b Str) (w lhs_n U32)) (ret Unit)
+  (body
+    (let (w none) (none_id))
+    (let (w d) (rt_drop_glue (inout c) val_id))
+    (if (eq32 d none) (then (return)))
+    (buf_push_str (inout out) indent)
+    (span_push_to (read c) (inout out) d)
+    (buf_push_str (inout out) "(&")
+    (buf_push_str (inout out) lhs_a)
+    (if (ne32 lhs_sp none) (then (span_push_to (read c) (inout out) lhs_sp)))
+    (buf_push_str (inout out) lhs_b)
+    (if (ne32 lhs_n none) (then (buf_push_u32 (inout out) lhs_n)))
+    (buf_push_str (inout out) ");\n")))
+
+; Drop glue: emits (once per type) `static inline void kn_drop_<M>(T* p)`,
+; which releases every resource a value of type `val_id` owns: buffers are
+; freed, files and sockets closed, threads joined, channel endpoints closed,
+; recursively through fields, payloads and elements. Returns the function
+; name, or none_id when the type owns nothing. The prototype is emitted
+; before the body, so mutually dependent types (a message that carries a
+; Sender of its own type) work.
+(fn rt_drop_glue (params (inout c Comp) (w val_id U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (if (notb (rt_ty_owns_resource (read c) val_id)) (then (return none)))
+    (rt_register_ty (inout c) val_id)
+    (let (w ct) (rt_ctype (inout c) val_id))
+    (if (eq32 ct none) (then (return none)))
+    (let (w m) (mangle_ct_ident (inout c) ct))
+    (let (1 nm) (dbuf_new U8 48))
+    (buf_push_str (inout nm) "kn_drop_")
+    (span_push_to (read c) (inout nm) m)
+    (let (w name_sp) (pool_intern_buf (inout c) (read nm)))
+    (dbuf_free nm)
+    (if (notb (dbuf_helper_claim (inout c) name_sp "")) (then (return name_sp)))
+    (let (1 pr) (dbuf_new U8 96))
+    (buf_push_str (inout pr) "static inline void ")
+    (span_push_to (read c) (inout pr) name_sp)
+    (dbuf_push pr '(')
+    (span_push_to (read c) (inout pr) ct)
+    (buf_push_str (inout pr) "* p);\n\n")
+    (buf_push_buf (inout (field c helpers_c)) (read pr))
+    (dbuf_free pr)
+    (let (w nd) (dbuf_get (field c vals) val_id))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (let (1 body) (dbuf_new U8 256))
+    (match tg
+      (VlDynBuf
+        (let (w ed) (rt_drop_glue (inout c) a))
+        (if (ne32 ed none)
+          (then
+            (buf_push_str (inout body) "    for (uint32_t i = 0u; i < p->len; i++) ")
+            (span_push_to (read c) (inout body) ed)
+            (buf_push_str (inout body) "(&p->data[i]);\n")))
+        (buf_push_str (inout body) "    free(p->data);\n"))
+      (VlFile (set! c used_file true) (buf_push_str (inout body) "    if (*p) (void)fclose(*p);\n"))
+      (VlSocket (set! c used_net true) (buf_push_str (inout body) "    if (p->fd >= 0) (void)close(p->fd);\n"))
+      (VlHandle
+        (record_scope_rt (inout c) 5)
+        (buf_push_str (inout body) "    kn_scope_join(&p->core->link);\n")
+        (if (notb (rt_is_unit (read c) a)) (then (rt_drop_call_to (inout c) (inout body) a "    " "p->core->result" none "" none)))
+        (buf_push_str (inout body) "    free(p->core);\n"))
+      (VlScopedHandle
+        (record_scope_rt (inout c) 5)
+        (buf_push_str (inout body) "    kn_scope_join(&p->core->link);\n")
+        (if (notb (rt_is_unit (read c) a)) (then (rt_drop_call_to (inout c) (inout body) a "    " "p->core->result" none "" none)))
+        (buf_push_str (inout body) "    free(p->core);\n"))
+      (VlSender
+        (let (w ect) (rt_ctype (inout c) a))
+        (let (w pref) (record_chan_close (inout c) ect (rt_chan_drops (inout c) a) true))
+        (buf_push_str (inout body) "    ")
+        (span_push_to (read c) (inout body) pref)
+        (buf_push_str (inout body) "_sender_close(*p);\n"))
+      (VlReceiver
+        (let (w ect) (rt_ctype (inout c) a))
+        (let (w pref) (record_chan_close (inout c) ect (rt_chan_drops (inout c) a) false))
+        (buf_push_str (inout body) "    ")
+        (span_push_to (read c) (inout body) pref)
+        (buf_push_str (inout body) "_receiver_close(*p);\n"))
+      (VlStruct
+        (let (w si) (find_struct (read c) a))
+        (if (ne32 si none)
+          (then
+            (let (w sd) (dbuf_get (field c structs) si))
+            (let (w fs) (get sd fstart))
+            (let (w fl) (get sd flen))
+            (var k U32 0)
+            (while (lt32 k fl)
+              (let (w fd) (dbuf_get (field c struct_fields) (add32 fs k)))
+              (let (w fc) (c_ident_span (inout c) (get fd name)))
+              (rt_drop_call_to (inout c) (inout body) (get fd ty) "    " "p->" fc "" none)
+              (assign k (add32 k 1))))))
+      (VlEnum
+        (let (w ei) (find_enum (read c) a))
+        (if (ne32 ei none)
+          (then
+            (let (w ed) (dbuf_get (field c enums) ei))
+            (let (w vs) (get ed vstart))
+            (let (w vl) (get ed vlen))
+            (buf_push_str (inout body) "    switch (p->tag) {\n")
+            (var v U32 0)
+            (while (lt32 v vl)
+              (let (w vd) (dbuf_get (field c variants) (add32 vs v)))
+              (let (w ts) (get vd tstart))
+              (let (w tl) (get vd tlen))
+              (let (w vnc) (c_ident_span (inout c) (get vd name)))
+              (let (1 arm) (dbuf_new U8 96))
+              (var k U32 0)
+              (while (lt32 k tl)
+                (let (w fty) (dbuf_get (field c variant_tys) (add32 ts k)))
+                (rt_drop_call_to (inout c) (inout arm) fty "        " "p->data." vnc "._" k)
+                (assign k (add32 k 1)))
+              (if (gt32 (dbuf_len arm) 0)
+                (then
+                  (buf_push_str (inout body) "    case ")
+                  (span_push_to (read c) (inout body) ct)
+                  (dbuf_push body '_')
+                  (span_push_to (read c) (inout body) vnc)
+                  (buf_push_str (inout body) ":\n")
+                  (buf_push_buf (inout body) (read arm))
+                  (buf_push_str (inout body) "        break;\n")))
+              (dbuf_free arm)
+              (assign v (add32 v 1)))
+            (buf_push_str (inout body) "    default:\n        break;\n    }\n"))))
+      (_))
+    (let (1 fnb) (dbuf_new U8 256))
+    (buf_push_str (inout fnb) "static inline void ")
+    (span_push_to (read c) (inout fnb) name_sp)
+    (dbuf_push fnb '(')
+    (span_push_to (read c) (inout fnb) ct)
+    (buf_push_str (inout fnb) "* p) {\n")
+    (buf_push_buf (inout fnb) (read body))
+    (buf_push_str (inout fnb) "}\n\n")
+    (buf_push_buf (inout (field c helpers_c)) (read fnb))
+    (dbuf_free fnb)
+    (dbuf_free body)
+    (return name_sp)))
+
+; True if values of channel element type `ety` need drop glue when the
+; channel is destroyed with elements still queued; emits that glue first so
+; KnChan_<M>_destroy can call it.
+(fn rt_chan_drops (params (inout c Comp) (w ety U32)) (ret Bool)
+  (body (return (ne32 (rt_drop_glue (inout c) ety) (none_id)))))
 
 (fn rt_is_fn_ty (params (read c Comp) (w val_id U32)) (ret Bool)
   (body

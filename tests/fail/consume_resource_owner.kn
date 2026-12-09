@@ -1,0 +1,8 @@
+; expect: cannot use consume on a value that owns
+(struct ResOwner linear (b (DynBuf U8)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 r) (ResOwner (dbuf_new U8 64)))
+    (consume r)
+    (return 0)))

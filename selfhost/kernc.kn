@@ -276,6 +276,7 @@
     (let (w hsp) (sexp_head_span (read c) d))
     (let (w _a4) (eq32 hsp none))
     (if _a4 (then (err_at (inout c) d "expected a top-level declaration") (return false)) (else))
+    (set! c eval_site d)
     (let (w _a5) (span_eq_str (read c) hsp "def"))
     (let (w _a6) (span_eq_str (read c) hsp "theorem"))
     (let (w _a7) (orb _a5 _a6))
@@ -526,6 +527,7 @@
       (let (w _a117) (get pf sexp))
       (let (w _a118) (get pf name))
       (let (w _a119) (get pf proto))
+      (set! c eval_site _a117)
       (let (w _a120) (rt_check_fn_body (inout c) _a117 _a118 _a119))
       (let (w _a121) (notb _a120))
       ; Fn bodies are checked independently: record the error and go on with

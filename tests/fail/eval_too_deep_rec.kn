@@ -1,0 +1,5 @@
+; expect: evaluation too deep
+(def dbl (params (0 n Nat)) (ret Nat)
+  (match n (Z Z) ((S k) (S (S (dbl k))))))
+(theorem t (params) (ret (Eq Nat (dbl 3000000) 6000000)) refl)
+(fn main (params) (ret U32) (body (return 0)))
