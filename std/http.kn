@@ -419,40 +419,22 @@
       (assign i i2))
     (return None)))
 
-(fn http_find_header_end (params (read b (DynBuf U8))) (ret (Opt U32))
+(fn http_find_header_end_from (params (read b (DynBuf U8)) (w start U32)) (ret (Opt U32))
   (body
     (let (w n) (dbuf_len b))
-    (let (w small) (lt32 n 4))
-    (if small (then (return None)) (else))
+    (if (lt32 n 4) (then (return None)))
     (let (w lim) (sub32 n 3))
-    (var i U32 0)
-    (while true
-      (let (w done) (ge32 i lim))
-      (if done (then (break)) (else))
-      (let (w c0) (dbuf_get b i))
-      (let (w eq0) (eq8 c0 '\r'))
-      (if eq0
-        (then
-          (let (w i1) (add32 i 1))
-          (let (w c1) (dbuf_get b i1))
-          (let (w eq1) (eq8 c1 '\n'))
-          (if eq1
-            (then
-              (let (w i2) (add32 i 2))
-              (let (w c2) (dbuf_get b i2))
-              (let (w eq2) (eq8 c2 '\r'))
-              (if eq2
-                (then
-                  (let (w i3) (add32 i 3))
-                  (let (w c3) (dbuf_get b i3))
-                  (let (w eq3) (eq8 c3 '\n'))
-                  (if eq3 (then (return (Some i))) (else)))
-                (else)))
-            (else)))
-        (else))
-      (let (w inc) (add32 i 1))
-      (assign i inc))
+    (var i U32 start)
+    (while (lt32 i lim)
+      (if (andb
+          (andb (eq8 (dbuf_get b i) '\r') (eq8 (dbuf_get b (add32 i 1)) '\n'))
+          (andb (eq8 (dbuf_get b (add32 i 2)) '\r') (eq8 (dbuf_get b (add32 i 3)) '\n')))
+        (then (return (Some i))))
+      (assign i (add32 i 1)))
     (return None)))
+
+(fn http_find_header_end (params (read b (DynBuf U8))) (ret (Opt U32))
+  (body (return (http_find_header_end_from (read b) 0))))
 
 (fn http_find_byte_in_span (params (read b (DynBuf U8)) (w sp StrSpan) (w ch U8)) (ret (Opt U32))
   (body
@@ -487,6 +469,94 @@
     (let (w ok) (orb is0 is1))
     (return ok)))
 
+(fn http_is_tchar (params (w ch U8)) (ret Bool)
+  (body
+    (if (orb (byte_is_alnum ch) (orb (eq8 ch '!') (orb (eq8 ch '#') (eq8 ch '$')))) (then (return true)))
+    (if (orb (eq8 ch '%') (orb (eq8 ch '&') (orb (eq8 ch '\'') (eq8 ch '*')))) (then (return true)))
+    (if (orb (eq8 ch '+') (orb (eq8 ch '-') (orb (eq8 ch '.') (eq8 ch '^')))) (then (return true)))
+    (if (orb (eq8 ch '_') (orb (eq8 ch '`') (orb (eq8 ch '|') (eq8 ch '~')))) (then (return true)))
+    (return false)))
+
+(fn http_is_valid_field_val_byte (params (w ch U8)) (ret Bool)
+  (body
+    (if (eq8 ch '\t') (then (return true)))
+    (let (w c32) (u8_to_u32 ch))
+    (return (andb (ge32 c32 32) (ne32 c32 127)))))
+
+; Strict Transfer-Encoding value parser (RFC 9112 §6.3): comma-separated token
+; list; rejects empty tokens, non-tchar tokens, duplicate chunked, or any
+; coding after chunked. Returns Ok(true) iff the final coding is "chunked".
+(fn http_te_parse_value (params (read b (DynBuf U8)) (w sp StrSpan)) (ret (Res Bool))
+  (body
+    (if (notb (span_valid (read b) sp)) (then (return (Err ErrSyntax))))
+    (let (w start) (get sp off))
+    (let (w end) (add32 start (get sp len)))
+    (var pos U32 start)
+    (var tok_count U32 0)
+    (var saw_chunked Bool false)
+    (var last_chunked Bool false)
+    (while (le32 pos end)
+      (var comma U32 end)
+      (var j U32 pos)
+      (while (lt32 j end)
+        (if (eq8 (dbuf_get b j) ',') (then (assign comma j) (break)))
+        (assign j (add32 j 1)))
+      (let (w tok) (http_trim_ows_span (read b) (StrSpan pos (sub32 comma pos))))
+      (let (w tlen) (get tok len))
+      (if (eq32 tlen 0) (then (return (Err ErrSyntax))))
+      (let (w toff) (get tok off))
+      (var k U32 0)
+      (while (lt32 k tlen)
+        (if (notb (http_is_tchar (dbuf_get b (add32 toff k))))
+          (then (return (Err ErrSyntax))))
+        (assign k (add32 k 1)))
+      (if (http_span_eq_ci_str (read b) tok "chunked")
+        (then
+          (if saw_chunked (then (return (Err ErrSyntax))))
+          (assign saw_chunked true)
+          (assign last_chunked true))
+        (else
+          (if saw_chunked (then (return (Err ErrSyntax))))
+          (assign last_chunked false)))
+      (assign tok_count (add32 tok_count 1))
+      (if (ge32 comma end) (then (break)))
+      (assign pos (add32 comma 1)))
+    (if (eq32 tok_count 0) (then (return (Err ErrSyntax))))
+    (return (Ok last_chunked))))
+
+; Validates message framing headers against request smuggling (RFC 9112 §6.3):
+; rejects TE+CL together, duplicate CL, duplicate TE, invalid CL, and any TE
+; whose final transfer-coding is not exact "chunked".
+(fn http_headers_validate_framing (params (read h HttpHeaders)) (ret ResUnit)
+  (body
+    (let (w n) (dbuf_len (field h entries)))
+    (var te_count U32 0)
+    (var cl_count U32 0)
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w e) (dbuf_get (field h entries) i))
+      (let (w nsp) (StrSpan (get e name_off) (get e name_len)))
+      (let (w vsp) (StrSpan (get e val_off) (get e val_len)))
+      (if (http_span_eq_ci_str (read (field h pool)) nsp "Transfer-Encoding")
+        (then
+          (assign te_count (add32 te_count 1))
+          (if (gt32 te_count 1) (then (return (ErrUnit ErrSyntax))))
+          (match (http_te_parse_value (read (field h pool)) vsp)
+            ((Err err) (return (ErrUnit err)))
+            ((Ok is_ch)
+              (if (notb is_ch) (then (return (ErrUnit ErrSyntax))))))))
+      (if (http_span_eq_ci_str (read (field h pool)) nsp "Content-Length")
+        (then
+          (assign cl_count (add32 cl_count 1))
+          (if (gt32 cl_count 1) (then (return (ErrUnit ErrSyntax))))
+          (match (span_parse_u32 (read (field h pool)) vsp)
+            ((Err _) (return (ErrUnit ErrSyntax)))
+            ((Ok _)))))
+      (assign i (add32 i 1)))
+    (if (andb (gt32 te_count 0) (gt32 cl_count 0))
+      (then (return (ErrUnit ErrSyntax))))
+    (return OkUnit)))
+
 (fn http_parse_headers_from (params (read raw (DynBuf U8)) (w start U32) (w hend U32) (inout hdrs HttpHeaders)) (ret ResUnit)
   (body
     (var pos U32 start)
@@ -513,17 +583,16 @@
           (let (w empty_name) (eq32 nlen 0))
           (if empty_name (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
           (var k U32 pos)
-          (while true
-            (let (w kdone) (ge32 k col_pos))
-            (if kdone (then (break)) (else))
-            (let (w ch) (dbuf_get raw k))
-            (let (w is_sp) (eq8 ch ' '))
-            (let (w is_tb) (eq8 ch '\t'))
-            (let (w bad_ch) (orb is_sp is_tb))
-            (if bad_ch (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
-            (let (w k2) (add32 k 1))
-            (assign k k2))
+          (while (lt32 k col_pos)
+            (if (notb (http_is_tchar (dbuf_get raw k)))
+              (then (return (ErrUnit ErrSyntax))))
+            (assign k (add32 k 1)))
           (let (w vstart) (add32 col_pos 1))
+          (var vk U32 vstart)
+          (while (lt32 vk line_end)
+            (if (notb (http_is_valid_field_val_byte (dbuf_get raw vk)))
+              (then (return (ErrUnit ErrSyntax))))
+            (assign vk (add32 vk 1)))
           (let (w vraw_len) (sub32 line_end vstart))
           (let (w vraw_sp) (StrSpan vstart vraw_len))
           (let (w vsp) (http_trim_ows_span (read raw) vraw_sp))
@@ -533,7 +602,7 @@
           (assign count c2)
           (let (w next_p) (add32 line_end 2))
           (assign pos next_p))))
-    (return OkUnit)))
+    (return (http_headers_validate_framing (read hdrs)))))
 
 (fn http_decode_chunked (params (read raw (DynBuf U8)) (w body_off U32) (inout body_out (DynBuf U8))) (ret (Res U32))
   (body
@@ -649,6 +718,15 @@
     (let (w tlen) (sub32 sp2 t_start))
     (let (w empty_t) (eq32 tlen 0))
     (if empty_t (then (let (w r) (ErrUnit ErrSyntax)) (return r)) (else))
+    (var mi U32 0)
+    (while (lt32 mi sp1)
+      (if (notb (http_is_tchar (dbuf_get raw mi))) (then (return (ErrUnit ErrSyntax))))
+      (assign mi (add32 mi 1)))
+    (var ti U32 t_start)
+    (while (lt32 ti sp2)
+      (let (w tc) (u8_to_u32 (dbuf_get raw ti)))
+      (if (orb (lt32 tc 33) (eq32 tc 127)) (then (return (ErrUnit ErrSyntax))))
+      (assign ti (add32 ti 1)))
     (let (w v_start) (add32 sp2 1))
     (let (w vlen) (sub32 line0_end v_start))
     (dbuf_clear (field req method))
@@ -714,6 +792,10 @@
     (if has_reason
       (then
         (let (w rstart) (add32 st_end 1))
+        (var ri U32 rstart)
+        (while (lt32 ri line0_end)
+          (if (notb (http_is_valid_field_val_byte (dbuf_get raw ri))) (then (return (ErrUnit ErrSyntax))))
+          (assign ri (add32 ri 1)))
         (let (w rlen) (sub32 line0_end rstart))
         (let (w rsp) (StrSpan rstart rlen))
         (buf_push_span (inout (field resp reason)) (read raw) rsp))
@@ -724,25 +806,17 @@
 
 (fn http_headers_is_chunked (params (read h HttpHeaders)) (ret Bool)
   (body
-    (let (1 val) (dbuf_new U8 32))
-    (let (w has) (http_headers_get_str (read h) "Transfer-Encoding" (inout val)))
-    (var res Bool false)
-    (if has
-      (then
-        (let (w vlen) (dbuf_len val))
-        (let (w sp) (StrSpan 0 vlen))
-        (let (w c) (http_span_contains_ci_str (read val) sp "chunked"))
-        (assign res c))
-      (else))
-    (dbuf_free val)
-    (return res)))
+    (if (notb (res_unit_is_ok (http_headers_validate_framing (read h))))
+      (then (return false)))
+    (return (http_headers_has_str (read h) "Transfer-Encoding"))))
 
 (fn http_headers_content_length (params (read h HttpHeaders)) (ret (Res U32))
   (body
+    (if (notb (res_unit_is_ok (http_headers_validate_framing (read h))))
+      (then (return (Err ErrSyntax))))
     (let (1 val) (dbuf_new U8 32))
     (let (w has) (http_headers_get_str (read h) "Content-Length" (inout val)))
-    (let (w nhas) (notb has))
-    (if nhas (then (dbuf_free val) (return (Err ErrNotFound))) (else))
+    (if (notb has) (then (dbuf_free val) (return (Err ErrNotFound))))
     (let (w r) (buf_parse_u32 (read val)))
     (dbuf_free val)
     (match r
@@ -845,24 +919,21 @@
 
 (fn http_recv_until_header_end (params (inout sock Socket) (inout raw (DynBuf U8)) (w max_bytes U32)) (ret (Res U32))
   (body
+    (var scan_from U32 0)
     (while true
-      (let (w hend_opt) (http_find_header_end (read raw)))
-      (match hend_opt
+      (match (http_find_header_end_from (read raw) scan_from)
         (None)
         ((Some he) (return (Ok he))))
       (let (w rlen) (dbuf_len raw))
-      (let (w full) (ge32 rlen max_bytes))
-      (if full (then (return (Err ErrOverflow))) (else))
+      (if (ge32 rlen max_bytes) (then (return (Err ErrOverflow))))
+      (if (ge32 rlen 3) (then (assign scan_from (sub32 rlen 3))) (else (assign scan_from 0)))
       (let (w rem) (sub32 max_bytes rlen))
       (var want U32 4096)
-      (let (w small) (lt32 rem 4096))
-      (if small (then (assign want rem)) (else))
-      (let (w rc) (tcp_recv_chunk (inout sock) (inout raw) want))
-      (match rc
+      (if (lt32 rem 4096) (then (assign want rem)))
+      (match (tcp_recv_chunk (inout sock) (inout raw) want)
         ((Err e) (return (Err e)))
         ((Ok n)
-          (let (w eof) (eq32 n 0))
-          (if eof (then (return (Err ErrEof))) (else)))))
+          (if (eq32 n 0) (then (return (Err ErrEof)))))))
     (return (Err ErrEof))))
 
 (fn http_send_request (params (inout sock Socket) (read req HttpRequest)) (ret ResUnit)

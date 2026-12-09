@@ -1,0 +1,140 @@
+; Regression tests for HTTP/1.1 request-smuggling hardening in std/http.kn.
+(import "../../std/http.kn")
+
+(fn req_is_syntax_err (params (w raw_s Str)) (ret Bool)
+  (body
+    (let (1 b) (buf_from_str raw_s))
+    (var ok Bool false)
+    (match (http_parse_request_buf (read b))
+      ((Ok req) (http_req_free req))
+      ((Err e) (assign ok (err_code_eq e ErrSyntax))))
+    (dbuf_free b)
+    (return ok)))
+
+(fn resp_is_syntax_err (params (w raw_s Str)) (ret Bool)
+  (body
+    (let (1 b) (buf_from_str raw_s))
+    (var ok Bool false)
+    (match (http_parse_response_buf (read b))
+      ((Ok resp) (http_resp_free resp))
+      ((Err e) (assign ok (err_code_eq e ErrSyntax))))
+    (dbuf_free b)
+    (return ok)))
+
+(fn test_reject_te_and_cl_conflict (params) (ret Bool)
+  (body
+    (let (w a) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n"))
+    (let (w b) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nhello"))
+    (let (w c) (resp_is_syntax_err "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n"))
+    (return (andb a (andb b c)))))
+
+(fn test_reject_duplicate_content_length (params) (ret Bool)
+  (body
+    (let (w a) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"))
+    (let (w b) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello"))
+    (let (w c) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5, 5\r\n\r\nhello"))
+    (let (w d) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +5\r\n\r\nhello"))
+    (let (w e) (resp_is_syntax_err "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nhi"))
+    (return (andb (andb a b) (andb c (andb d e))))))
+
+(fn test_reject_duplicate_transfer_encoding (params) (ret Bool)
+  (body
+    (let (w a) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))
+    (let (w b) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))
+    (let (w c) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n0\r\n\r\n"))
+    (let (w d) (resp_is_syntax_err "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))
+    (return (andb (andb a b) (andb c d)))))
+
+(fn test_reject_malformed_transfer_encoding (params) (ret Bool)
+  (body
+    ; Substring traps: xchunked, chunked2 must NOT match chunked
+    (let (w a) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: xchunked\r\n\r\n0\r\n\r\n"))
+    (let (w b) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked2\r\n\r\n0\r\n\r\n"))
+    ; chunked not final, duplicate chunked in list, non-chunked TE, empty TE
+    (let (w c) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n"))
+    (let (w d) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n"))
+    (let (w e) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n"))
+    (let (w f) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: \r\n\r\n"))
+    (let (w g) (req_is_syntax_err "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked,\r\n\r\n0\r\n\r\n"))
+    (return (andb (andb (andb a b) (andb c d)) (andb e (andb f g))))))
+
+(fn test_accept_valid_chunked_and_cl (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    (let (1 b1) (buf_from_str "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: CHUNKED\r\n\r\n5\r\nhello\r\n0\r\n\r\n"))
+    (match (http_parse_request_buf (read b1))
+      ((Err _) (assign ok false))
+      ((Ok req)
+        (if (notb (buf_eq_str (read (field req body)) "hello")) (then (assign ok false)))
+        (http_req_free req)))
+    (dbuf_free b1)
+    (let (1 b2) (buf_from_str "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"))
+    (match (http_parse_request_buf (read b2))
+      ((Err _) (assign ok false))
+      ((Ok req)
+        (if (notb (buf_eq_str (read (field req body)) "ok")) (then (assign ok false)))
+        (http_req_free req)))
+    (dbuf_free b2)
+    (let (1 b3) (buf_from_str "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nworld"))
+    (match (http_parse_request_buf (read b3))
+      ((Err _) (assign ok false))
+      ((Ok req)
+        (if (notb (buf_eq_str (read (field req body)) "world")) (then (assign ok false)))
+        (http_req_free req)))
+    (dbuf_free b3)
+    (return ok)))
+
+(fn test_reject_bad_header_names_and_values (params) (ret Bool)
+  (body
+    (let (w a) (req_is_syntax_err "GET / HTTP/1.1\r\nBad Name: 1\r\n\r\n"))
+    (let (w b) (req_is_syntax_err "GET / HTTP/1.1\r\nBad(Name): 1\r\n\r\n"))
+    (let (w c) (req_is_syntax_err "GET / HTTP/1.1\r\nBad/Name: 1\r\n\r\n"))
+    ; Bare LF and bare CR inside header value
+    (let (w d) (req_is_syntax_err "GET / HTTP/1.1\r\nX-Test: a\nb\r\n\r\n"))
+    (let (w e) (req_is_syntax_err "GET / HTTP/1.1\r\nX-Test: a\rb\r\n\r\n"))
+    ; NUL byte inside header value
+    (let (1 bn) (buf_from_str "GET / HTTP/1.1\r\nX-Test: a"))
+    (dbuf_push bn 0)
+    (buf_push_str (inout bn) "b\r\n\r\n")
+    (var f Bool false)
+    (match (http_parse_request_buf (read bn))
+      ((Ok req) (http_req_free req))
+      ((Err err) (assign f (err_code_eq err ErrSyntax))))
+    (dbuf_free bn)
+    ; DEL (127) inside header value
+    (let (1 bd) (buf_from_str "GET / HTTP/1.1\r\nX-Test: a"))
+    (dbuf_push bd 127)
+    (buf_push_str (inout bd) "b\r\n\r\n")
+    (var g Bool false)
+    (match (http_parse_request_buf (read bd))
+      ((Ok req) (http_req_free req))
+      ((Err err) (assign g (err_code_eq err ErrSyntax))))
+    (dbuf_free bd)
+    (return (andb (andb (andb a b) (andb c d)) (andb e (andb f g))))))
+
+(fn test_headers_helpers_strict (params) (ret Bool)
+  (body
+    (var ok Bool true)
+    ; Direct HttpHeaders with xchunked must return false for is_chunked
+    (let (1 h1) (http_headers_new))
+    (http_headers_add_str (inout h1) "Transfer-Encoding" "xchunked")
+    (if (http_headers_is_chunked (read h1)) (then (assign ok false)))
+    (http_headers_free h1)
+    ; Direct HttpHeaders with duplicate CL must return ErrSyntax
+    (let (1 h2) (http_headers_new))
+    (http_headers_add_str (inout h2) "Content-Length" "5")
+    (http_headers_add_str (inout h2) "Content-Length" "5")
+    (match (http_headers_content_length (read h2))
+      ((Ok _) (assign ok false))
+      ((Err e) (if (notb (err_code_eq e ErrSyntax)) (then (assign ok false)))))
+    (http_headers_free h2)
+    ; Direct HttpHeaders with TE + CL must return false / ErrSyntax
+    (let (1 h3) (http_headers_new))
+    (http_headers_add_str (inout h3) "Transfer-Encoding" "chunked")
+    (http_headers_add_str (inout h3) "Content-Length" "5")
+    (if (http_headers_is_chunked (read h3)) (then (assign ok false)))
+    (match (http_headers_content_length (read h3))
+      ((Ok _) (assign ok false))
+      ((Err e) (if (notb (err_code_eq e ErrSyntax)) (then (assign ok false)))))
+    (http_headers_free h3)
+    (return ok)))

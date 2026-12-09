@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=71
+TOTAL=72
 
 check_no_runtime() {
     local cfile="$1"
@@ -5597,6 +5597,11 @@ EOF
 # Expected: local_shadow(1)=2 + abort()=3 + malloc(1)=11 + memcpy(2)=22 + KnStr(4)=4 + ev=5 + kn_nat_add(1,2)=3 + push(4)=4 + knu_abort()=7 + nat_add(1,2)=3 => 64
 build_and_run c_sym_hygiene "$OUT_DIR/c_sym_hygiene.kn" 64 0 "-Wextra -Wconversion -Wsign-conversion"
 echo "  [71/$TOTAL] ok: c_symbol_hygiene (locals/fns/structs/enums colliding with libc/POSIX/runtime prefixes compile cleanly -> exit 64)"
+
+# 72. http_smuggling_test: strict RFC 7230/9112 framing validation against
+# request smuggling (TE+CL conflict, duplicate CL/TE, exact final chunked token,
+# RFC 7230 tchar header names, no bare CR/LF/NUL/DEL in header values).
+unit_suite 72 http_smuggling_test "7 passed, 0 failed" "std_http_smuggling (TE+CL, dup CL, dup TE, xchunked/non-final chunked, bad header names/values rejected)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.
