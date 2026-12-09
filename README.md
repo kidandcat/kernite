@@ -3,16 +3,16 @@
 [![CI](https://github.com/kidandcat/kernite/actions/workflows/ci.yml/badge.svg)](https://github.com/kidandcat/kernite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Kernite (`v0.9.0`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its compiler (`kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
+**Kernite (`v0.10.0`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its compiler (`kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
 
 > **Case study & benchmarks:** [Rewriting a Production Rust Server in My Own Language](https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html) — head-to-head benchmarks of a real production game backend and deterministic simulator rewritten from Rust (Axum + Tokio + SQLx + SQLite) to pure Kernite.
 
 ## Overview
 
 * **Self-hosted C99 seed (`bootstrap/kernc.c`)**: builds `stage0` directly with any ISO C99 compiler (`cc`, `gcc`, `clang`, or `zig cc`) with zero external toolchain dependencies;
-* **Self-hosted compiler (`selfhost/`, 11 modules, 21,130 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, and C99 backend;
-* **Built-in standard library (`std/`, 28 modules, 24,813 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
-* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,432,100 bytes**, SHA-256 `ad0a19f081cf3872643ccc7bb7e74fe9659b414d9190cb0090080481836ae078`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Self-hosted compiler (`selfhost/`, 11 modules, 21,160 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, and C99 backend;
+* **Built-in standard library (`std/`, 28 modules, 26,496 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
+* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,435,215 bytes**, SHA-256 `78c44f60d1d4bda053eac51ebde7c2e47fda5e9559035c57a994938135d27e18`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Core capabilities:
 
@@ -30,7 +30,7 @@ Only an ISO C99 compiler is required (`cc`, `gcc`, `clang`, or `zig cc`):
 git clone https://github.com/kidandcat/kernite.git
 cd kernite
 
-# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 77 test groups
+# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 79 test groups
 ./bootstrap.sh
 
 # Compile and run a zero-runtime example (erased bounds proof -> minimal C99)
@@ -102,7 +102,7 @@ cc -std=c99 -Wall -Werror -pedantic -O2 build/parallel_bench.c -o build/parallel
 
 ## Standard Library (`std/`)
 
-Pure Kernite standard library (**28 modules, 24,813 lines**) with zero external C library dependencies (full API reference in [`std/README.md`](std/README.md)):
+Pure Kernite standard library (**28 modules, 26,496 lines**) with zero external C library dependencies (full API reference in [`std/README.md`](std/README.md)):
 
 | Module | Lines | What it provides |
 |---|---:|---|
@@ -116,8 +116,8 @@ Pure Kernite standard library (**28 modules, 24,813 lines**) with zero external 
 | [`std/sha512.kn`](std/sha512.kn) | 461 | *Zero-stdio / zero-POSIX*: FIPS 180-4 SHA-512 / SHA-384 and HMAC-SHA-512 / HMAC-SHA-384 (RFC 4231) on native `U64` |
 | [`std/aes.kn`](std/aes.kn) | 782 | *Zero-stdio / zero-POSIX*: FIPS 197 AES-128 / AES-256 block cipher and NIST SP 800-38D GHASH + constant-time AES-128/256-GCM |
 | [`std/curve25519.kn`](std/curve25519.kn) | 1,214 | *Zero-stdio / zero-POSIX*: $\mathbb{F}_{2^{255}-19}$ in 32 limbs, RFC 7748 X25519, and RFC 8032 Ed25519 (`EdPoint linear`, canonical $S < \ell, y < p$) |
-| [`std/net.kn`](std/net.kn) | 399 | Linear `(Res Socket)`, IPv4/loopback, TCP (`tcp_*`, `tcp_listen_reuseport_*`), UDP (`udp_*`), `net_set_timeout_ms`, non-blocking I/O (`tcp_recv_nb`/`tcp_send_nb`/`tcp_accept_nb`, `NbIo`), and linear `PollSet` over `poll(2)` ([`examples/poll_echo_server.kn`](examples/poll_echo_server.kn)) |
-| [`std/http.kn`](std/http.kn) | 1,196 | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, HTTP/1.1 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked`), and client/server helpers (`http_get_str`, `http_post_json_str`) |
+| [`std/net.kn`](std/net.kn) | 623 | Linear `(Res Socket)`, IPv4/loopback, TCP (`tcp_*`, `tcp_listen_reuseport_*`), UDP (`udp_*`), `SO_RCVTIMEO`/`SO_SNDTIMEO` timeouts (`tcp_set_io_timeouts_ms`), non-blocking I/O (`tcp_recv_nb`/`tcp_send_nb`/`tcp_accept_nb`, `NbIo`), linear `PollSet` over `poll(2)`, and `ConnTracker` (connection caps, idle timeout reaping, `NetServerMetrics`) ([`examples/poll_echo_server.kn`](examples/poll_echo_server.kn)) |
+| [`std/http.kn`](std/http.kn) | 1,637 | Linear `HttpHeaders`, `HttpRequest`, `HttpResponse`, RFC 9112 parser/serializer (`Content-Length` and `Transfer-Encoding: chunked` encoding & decoding), URL parser, `HttpClientConfig`, full HTTP/1.1 client (`GET`/`POST`/`PUT`/`DELETE`, custom headers, bodies, timeouts), and `HttpMetrics` |
 | [`std/dns.kn`](std/dns.kn) | 648 | RFC 1035 wire codec with compression pointers (loop-safe jump limit), linear `DnsMessage`, and UDP `A` resolver (`dns_query_udp_a`) |
 | [`std/tls.kn`](std/tls.kn) | 2,241 | RFC 8446 TLS 1.3: HKDF key schedule, AEAD record layer (`0x1301` AES-128-GCM and `0x1303` ChaCha20-Poly1305), linear client/server handshake with Ed25519 key pinning or full X.509 chain verification (`RSA-PSS`, `ECDSA`, `Ed25519`) |
 | [`std/deflate.kn`](std/deflate.kn) | 1,193 | *Zero-stdio / zero-POSIX*: RFC 1951 DEFLATE (inflate with `max_out` limit; LZ77 + hash chains, stored/fixed/dynamic blocks), RFC 1950 zlib, RFC 1952 gzip, Adler-32, CRC-32 |
@@ -126,12 +126,12 @@ Pure Kernite standard library (**28 modules, 24,813 lines**) with zero external 
 | [`std/rsa.kn`](std/rsa.kn) | 303 | RSA public keys (PKCS#1 DER), RSASSA-PKCS1-v1_5 and RSASSA-PSS verification (SHA-256/384/512) |
 | [`std/ecdsa.kn`](std/ecdsa.kn) | 395 | *Zero-stdio / zero-POSIX*: ECDSA signature verification on NIST P-256 and P-384 |
 | [`std/x509.kn`](std/x509.kn) | 1,292 | PEM, DER, X.509 v3 parsing, linear `CertPool`, RFC 5280 chain validation (validity, signatures, `basicConstraints`/`pathLen`, key usage, `serverAuth` EKU, DNS/IPv4 SAN with wildcards, `dNSName` `nameConstraints`, critical extensions; 15 `X509Status` codes), and Ed25519 certificate builder |
-| [`std/https.kn`](std/https.kn) | 375 | HTTPS client (`https_get`/`https_get_system`/`https_request`: verified TLS 1.3, SNI, gzip/deflate bodies, PEM roots or system bundle via `$SSL_CERT_FILE`) and server (`https_serve_once` with a `Fn` handler) |
+| [`std/https.kn`](std/https.kn) | 563 | Full HTTPS/TLS 1.3 client (`GET`/`POST`/`PUT`/`DELETE`, custom headers, chunked & `Content-Length`, `SO_RCVTIMEO`/`SO_SNDTIMEO`, SNI, gzip/deflate, PEM or system roots, unified `http_client_fetch`) and timed server (`https_accept_timed`, `https_serve_once_timed`) |
 | [`std/env.kn`](std/env.kn) | 137 | Environment variables (`env_get`, `env_get_u32`, `env_get_bool`, defaults) and pollable signal flags (`sig_watch_shutdown`, `sig_shutdown_requested`, `sig_take`) for services |
 | [`std/ws.kn`](std/ws.kn) | 736 | WebSockets (RFC 6455): handshake, frame codec (text/binary/ping/pong/close, masking, 7/16/64-bit lengths, fragmentation, UTF-8), linear `WsConn`/`WsEvent`, blocking `ws_recv`, and event-loop `ws_feed`/`ws_next` |
 | [`std/time.kn`](std/time.kn) | 282 | Unix/monotonic clock (`time_unix_sec`, `time_mono_ms`, `time_elapsed_ms`), leap years, Gregorian calendar, and ISO-8601 UTC formatting/parsing (`U32` 1970–2106) |
-| [`std/pager.kn`](std/pager.kn) | 807 | Linear 4096 B page store, table-accelerated CRC32 IEEE 802.3, WAL (`-wal`), `SyncFull`/`SyncNormal`, auto-checkpoint, bounded zero-copy page cache, `begin`/`commit`/`rollback`, crash recovery, and `checkpoint` |
-| [`std/db.kn`](std/db.kn) | 4,277 | Persistent KV store and SQL engine (`CREATE/DROP TABLE`, `CREATE/DROP INDEX`, `PRAGMA`, `PRIMARY KEY`, `INSERT`, `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, `UPDATE`, `DELETE`, transactions) with automatic PK & secondary in-memory indexes, zero-copy cached reads, and in-place `UPDATE` |
+| [`std/pager.kn`](std/pager.kn) | 1,004 | Linear 4096 B page store, table-accelerated CRC32 IEEE 802.3, WAL (`-wal`), `SyncFull`/`SyncNormal`, auto-checkpoint, bounded zero-copy page cache, transactional persistent freelist (`pager_free_page`), atomic compaction truncation, crash recovery, and `PagerStats` |
+| [`std/db.kn`](std/db.kn) | 4,988 | Persistent KV store and SQL engine (`CREATE/DROP TABLE`, `CREATE/DROP INDEX`, `PRAGMA`, `VACUUM`, `PRIMARY KEY`, `INSERT`, `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, `UPDATE`, `DELETE`, transactions) with unlimited-size overflow pages (>4 KB rows/KV), tombstone coalescing & freelist page reuse, crash-safe `db_vacuum`, automatic PK & secondary indexes, zero-copy cached reads, in-place `UPDATE`, and `DbStats` |
 | [`std/chan.kn`](std/chan.kn) | 162 | Bounded linear channel wrappers (`(Sender T)`, `(Receiver T)`) and typed `U32`/`U64`/linear-bytes (`(DynBuf U8)`) helpers with zero-copy ownership transfer |
 | [`std/thread.kn`](std/thread.kn) | 370 | Verified POSIX multithreading: `cpu_count`, `sleep_ms`, `thread_id`, `ChunkRange`, zero-copy structured parallel reducers (`par_reduce_u64`, `par_reduce_bytes_u64`, `par_reduce_u32_buf`, `par_for_ranges`), and linear worker pools (`ThreadPool`, `ComputePool`) |
 
@@ -150,8 +150,8 @@ Live HTTPS verification against real production servers (`api.steampowered.com`,
 | [`examples/poll_echo_server.kn`](examples/poll_echo_server.kn) | Single-threaded non-blocking TCP echo server using `PollSet` (`poll(2)`), `(DynBuf Conn)` of linear connections, and graceful signal shutdown. | builds & runs |
 | [`examples/parallel_bench.kn`](examples/parallel_bench.kn) | Multi-core benchmark using `thread_scope` zero-copy `read` borrows and `par_reduce_u64` scaling across CPU cores. | builds & runs |
 | `tests/fail/*.kn` | 51 negative programs testing compile-time rejection of linearity violations, `defer` double-free/use-after-free/wrong LIFO order, `DynBuf` indexed borrow aliasing, generic `fn` inference/linearity/recursion limits, `const` mutation, named struct/unpack errors, `DynBuf`/`File`/`Handle`/`Sender`/`Receiver` leaks, use-after-spawn, scope borrow mutation, non-exhaustive `match`, unproven array indexing, and non-termination. | 51/51 rejected |
-| `tests/unit/*.kn` | 21 native unit test suites run with `kernc test`: `std_str_test.kn`, `ints_test.kn`, `generics_test.kn`, `fn_test.kn`, `f64_test.kn`, `deflate_test.kn`, `regex_test.kn`, `pki_test.kn`, `https_test.kn`, `poll_test.kn`, `env_test.kn`, `ws_test.kn`, `db_opt_test.kn`, `thread_test.kn`, `drop_test.kn`, `http_smuggling_test.kn`, `defer_test.kn`, `gen_fn_test.kn`, `dbuf_borrow_test.kn`, `for_range_test.kn`, and `const_named_test.kn`. | all ok |
-| [`tests/run_tests.sh`](tests/run_tests.sh) | Full shell suite (**77/77 test groups**) covering the compiler kernel, logic/universes/inductives, QTT+MVS safety, QTT-verified `defer`, monomorphized generic `fn`s, indexed `DynBuf` borrows (`(at buf i)` & `dbuf_borrow_read`/`dbuf_borrow_mut`), range `for` loops, module `const` & named struct/unpack, runtime safety & `KN_TRAP`, multi-error JSON diagnostics, automatic ANF, `try`, canonical `fmt`, `kernc test`, `kernc lsp`, MCP server, integers, `F64`, `Nat` soundness, first-class `Fn`/closures, all 28 `std/` modules (including diamond-import `std_all`, 35 linearity negatives, TLS/PKI/HTTPS/WebSockets/poll/DB), and 26 compile-time concurrency negatives + multithreading tests. Verified under `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`77/77`), **TSan** (`0 data races`), and `leaks --atExit` (`0 leaks`). | 77/77 OK |
+| `tests/unit/*.kn` | 23 native unit test suites run with `kernc test`: `std_str_test.kn`, `ints_test.kn`, `generics_test.kn`, `fn_test.kn`, `f64_test.kn`, `deflate_test.kn`, `regex_test.kn`, `pki_test.kn`, `https_test.kn`, `poll_test.kn`, `env_test.kn`, `ws_test.kn`, `db_opt_test.kn`, `thread_test.kn`, `drop_test.kn`, `http_smuggling_test.kn`, `defer_test.kn`, `gen_fn_test.kn`, `dbuf_borrow_test.kn`, `for_range_test.kn`, `const_named_test.kn`, `db_overflow_vacuum_test.kn`, and `net_http_client_test.kn`. | all ok |
+| [`tests/run_tests.sh`](tests/run_tests.sh) | Full shell suite (**79/79 test groups**) covering the compiler kernel, logic/universes/inductives, QTT+MVS safety, QTT-verified `defer`, monomorphized generic `fn`s, indexed `DynBuf` borrows (`(at buf i)` & `dbuf_borrow_read`/`dbuf_borrow_mut`), range `for` loops, module `const` & named struct/unpack, runtime safety & `KN_TRAP`, multi-error JSON diagnostics, automatic ANF, `try`, canonical `fmt`, `kernc test`, `kernc lsp`, MCP server, integers, `F64`, `Nat` soundness, first-class `Fn`/closures, all 28 `std/` modules (including diamond-import `std_all`, 35 linearity negatives, overflow rows/KV & `VACUUM` stress/crash tests, production HTTP/HTTPS clients & `ConnTracker`, TLS/PKI/WebSockets/poll/DB), and 26 compile-time concurrency negatives + multithreading tests. Verified under `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`79/79`), **TSan** (`0 data races`), and `leaks --atExit` (`0 leaks`). | 79/79 OK |
 
 ## Language Reference
 
@@ -197,7 +197,7 @@ Parameters carry `q ∈ {0, 1, w, ~, inout, read, imp}`. The `inout`, `read`, an
 * **First-class functions and explicit closures:** `(Fn (T1 (read T2) (inout T3)) R)` compiles to a C function pointer typedef with zero allocation or trampoline overhead. Top-level `fn` names are copyable values and locals of `Fn` type are invoked with full mode, borrow, and linearity checking. A **closure** is a struct pairing an explicit environment with a `Fn`: `(struct (Clo E) (env E) (code (Fn ((inout E) U32) U32)))`. The environment's mode determines whether the closure is pure `(read E)`, stateful `(inout E)`, or one-shot `E`, and a linear environment makes the closure linear automatically (see [`tests/unit/fn_test.kn`](tests/unit/fn_test.kn)).
   *Why explicit closures:* implicit capturing lambdas require hidden environments with GC, RC, or lifetime tracking. An explicit environment keeps every closure an ordinary value whose linearity, borrows, memory layout, and cost are checked by the existing QTT+MVS rules and remain transparent in emitted C.
 * **Strings (`Str`) & linear dynamic buffers (`(DynBuf T)`):** static string literals (`str_len`, `str_get`, `str_eq`, zero heap) and linear buffers (`dbuf_new`, `dbuf_free`, `dbuf_len`, `dbuf_get`, `dbuf_set`, `dbuf_push`, `dbuf_pop`, `dbuf_clear`, `dbuf_trunc`, `dbuf_take`). `T` may itself be linear (`(DynBuf Socket)`, `(DynBuf Conn)`): `push`/`pop`/`take` move, copying/overwriting accessors (`get`/`set`/`clear`/`trunc`) are rejected at compile time, and `dbuf_free` (as well as channel destruction) automatically releases any remaining owned resources via generated drop glue.
-* **Linear I/O, networking, signals, and clocks:** linear `File` (`io_open_*`, `io_read_*`, `io_write_buf`, `io_seek`, `io_file_size`, `io_flush`, `io_fsync`, `io_lock_ex`, `io_truncate`, `io_remove`, `io_close`, `io_random_bytes`), process/time (`io_print_*`, `io_argc`/`io_argv`, `os_getenv`, `os_signal_*`, `time_now_unix_sec`, `time_now_mono_ms`), and linear `Socket` (`net_tcp_listen`, `net_tcp_listen_reuseport`, `net_tcp_connect`, `net_tcp_accept`, `net_udp_bind`, `net_udp_send_to`, `net_udp_recv_from`, `net_set_recv_timeout`, `net_set_nonblocking`, `net_fd`, `net_poll`, `net_send_some`, `net_send_buf`, `net_recv_buf`, `net_close`). Each C header (`<stdlib.h>`, `<stdio.h>`, `<time.h>`, `<unistd.h>`, `<sys/time.h>`, `<poll.h>`, `<pthread.h>`, `<math.h>`, `_POSIX_C_SOURCE`) and `static inline` helper is emitted only when used.
+* **Linear I/O, networking, signals, and clocks:** linear `File` (`io_open_*`, `io_read_*`, `io_write_buf`, `io_seek`, `io_file_size`, `io_flush`, `io_fsync`, `io_lock_ex`, `io_truncate`, `io_remove`, `io_close`, `io_random_bytes`), process/time (`io_print_*`, `io_argc`/`io_argv`, `os_getenv`, `os_signal_*`, `time_now_unix_sec`, `time_now_mono_ms`), and linear `Socket` (`net_tcp_listen`, `net_tcp_listen_reuseport`, `net_tcp_connect`, `net_tcp_accept`, `net_udp_bind`, `net_udp_send_to`, `net_udp_recv_from`, `net_set_recv_timeout`, `net_set_send_timeout`, `net_set_nonblocking`, `net_fd`, `net_poll`, `net_send_some`, `net_send_buf`, `net_recv_buf`, `net_close`). Each C header (`<stdlib.h>`, `<stdio.h>`, `<time.h>`, `<unistd.h>`, `<sys/time.h>`, `<poll.h>`, `<pthread.h>`, `<math.h>`, `_POSIX_C_SOURCE`) and `static inline` helper is emitted only when used.
 
 ### Runtime safety (no UB outside proofs)
 
@@ -243,26 +243,26 @@ The compiler uses a data-oriented architecture without GC or RC: all arenas live
 
 | Module | Lines | Responsibility |
 |---|---:|---|
-| `selfhost/types.kn` | 701 | Data structures, arenas, and linear `Comp` (`comp_new`, `comp_free`) |
+| `selfhost/types.kn` | 702 | Data structures, arenas, and linear `Comp` (`comp_new`, `comp_free`) |
 | `selfhost/util.kn` | 1,037 | String pool (`Span`), buffers, formatting, C99 escaping, diagnostics (text/JSON), and path utilities |
 | `selfhost/sexp.kn` | 960 | S-expression lexer/parser, keyword/range helpers, and `(import ...)` expansion with deduplication |
 | `selfhost/core.kn` | 1,858 | QTT kernel: NbE (`eval`, `app`, `nat_case`, `vec_case`), `quote`, `conv`, `show` |
 | `selfhost/elab.kn` | 3,341 | Dependent type checker, index-refining `match`, `cong`/`sym`/`trans`/`subst`, structural termination, and checked/thread/channel C99 emitters |
 | `selfhost/rt_base.kn` | 2,029 | Runtime types, `(field ...)`/`(at ...)` places, MVS exclusivity, borrow/scope freezing, and signature registration (pass 1) |
-| `selfhost/rt.kn` | 7,416 | QTT+MVS statement/expression checker, `defer`, range `for`, `dbuf_borrow_*`, named structs/unpack, multithreading/channels, and C99 generation (pass 2) |
+| `selfhost/rt.kn` | 7,442 | QTT+MVS statement/expression checker, `defer`, range `for`, `dbuf_borrow_*`, named structs/unpack, multithreading/channels, and C99 generation (pass 2) |
 | `selfhost/generic.kn` | 957 | Generic `struct`/`enum`/`fn` templates, structural unification, monomorphization, and inference |
 | `selfhost/fmt.kn` | 254 | Canonical formatter (`kernc fmt`) with re-parse safety check |
 | `selfhost/lsp.kn` | 972 | Language server (`kernc lsp`): JSON-RPC framing, diagnostics, hover, definition, and formatting |
-| `selfhost/kernc.kn` | 1,605 | Embedded prelude, top-level declarations (`const`, `struct`, `enum`, `fn`), C99 assembler, and CLI |
-| **Total** | **21,130** | Complete self-hosted compiler |
+| `selfhost/kernc.kn` | 1,608 | Embedded prelude, top-level declarations (`const`, `struct`, `enum`, `fn`), C99 assembler, and CLI |
+| **Total** | **21,160** | Complete self-hosted compiler |
 
 ## Portability & Verification
 
 Emitted C99 uses fixed-width integer types (`uint8_t`..`uint64_t`, `int32_t`, `int64_t`, `bool`, `UINT64_C`/`INT64_C`), UB-free arithmetic, and explicit conversions independent of `char` signedness or pointer width (`ILP32`/`LP64`). It compiles cleanly under `-std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror`.
 
 * **Primary verified platforms**:
-  * **macOS `arm64`** (Apple Clang): full 3-stage fixed point, `77/77` tests, strict warnings, **ASan+UBSan** (`77/77`), **TSan** (`0 data races` on `thread_test`, `drop_test`, `defer_test`, `gen_fn_test`, `dbuf_borrow_test`, and `parallel_bench`), and `leaks --atExit` (`0 leaks`);
-  * **Linux `x86_64`** (GitHub Actions CI with both `gcc` and `clang`): `./bootstrap.sh` (`77/77`), strict warnings, canonical formatting check, and ThreadSanitizer.
+  * **macOS `arm64`** (Apple Clang): full 3-stage fixed point, `79/79` tests, strict warnings, **ASan+UBSan** (`79/79`), **TSan** (`0 data races` on `net_http_client_test`, `db_overflow_vacuum_test`, `thread_test`, `defer_test`, `gen_fn_test`, `dbuf_borrow_test`, and `parallel_bench`), and `leaks --atExit` (`0 leaks`);
+  * **Linux `x86_64`** (GitHub Actions CI with both `gcc` and `clang`): `./bootstrap.sh` (`79/79`), strict warnings, canonical formatting check, and ThreadSanitizer.
 * **Additional tested targets**: macOS `x86_64`, Linux `aarch64` (GCC/glibc), Linux `i386` (`ILP32`, musl), Linux `x86_64` (`LP64`, musl), and cross-compilation to `riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, and `powerpc-linux-musleabihf`.
 
 ## Current Scope & Limitations
