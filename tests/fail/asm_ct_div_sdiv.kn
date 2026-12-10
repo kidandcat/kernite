@@ -1,0 +1,10 @@
+; expect: E0901
+(fn bad_sdiv (params (w a (Secret U64)) (w b (Secret U64))) (ret (Secret U64))
+  (body
+    (var r (Secret U64) (secret_wrap (cast U64 0)))
+    (asm_ct
+      (out (o r))
+      (in (x a) (y b))
+      (arm64 "sdiv %o, %x, %y")
+      (fallback (assign r (ct_add a b))))
+    (return r)))

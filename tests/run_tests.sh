@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=83
+TOTAL=84
 
 check_no_runtime() {
     local cfile="$1"
@@ -5828,6 +5828,114 @@ assert has_zero_store, f"[{mode}] probe_secure_zero_stack lost zeroing stores:\n
 PYEOF
 done
 echo "  [83/$TOTAL] ok: secret_ct_verified ((Secret T), E0901, ct_select/eq/lt/cmov/barrier, secure_zero, branchless -O2/-std=c99 asm, zero-stdio/POSIX)"
+
+# 84. dit_asm_ct_verified: (with_hardware_dit ...), verified ARM64 DIT (asm_ct ...), 5x51 Field25519, zero-branch asm
+if grep -Fq "kn_dit_enter" "$OUT_DIR/secret_asm_probe.c"; then
+    echo "FAIL: kn_dit_enter emitted when with_hardware_dit was not used" >&2
+    exit 1
+fi
+"$KERNC" test "$ROOT/tests/unit/dit_asm_ct_test.kn" -o "$OUT_DIR/dit_asm_ct_test.c"
+compile_c "$OUT_DIR/dit_asm_ct_test.c" "$OUT_DIR/dit_asm_ct_test" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+run_bin "$OUT_DIR/dit_asm_ct_test" > "$OUT_DIR/dit_asm_ct_test.out"
+if ! grep -Fq "8 passed, 0 failed" "$OUT_DIR/dit_asm_ct_test.out"; then
+    echo "FAIL: dit_asm_ct_test (strict C99 fallback) output:" >&2
+    cat "$OUT_DIR/dit_asm_ct_test.out" >&2
+    exit 1
+fi
+# Also compile & run without -std=c99 so hardware PSTATE.DIT / lfence and ARM64 asm_ct execute directly
+# shellcheck disable=SC2086
+$CC $CC_ARCH_FLAGS $CC_OPT_FLAGS -Wall -Wextra -Werror "$OUT_DIR/dit_asm_ct_test.c" -o "$OUT_DIR/dit_asm_ct_test_hw" -lpthread
+run_bin "$OUT_DIR/dit_asm_ct_test_hw" > "$OUT_DIR/dit_asm_ct_test_hw.out"
+if ! grep -Fq "8 passed, 0 failed" "$OUT_DIR/dit_asm_ct_test_hw.out"; then
+    echo "FAIL: dit_asm_ct_test_hw (native hardware DIT + asm_ct) output:" >&2
+    cat "$OUT_DIR/dit_asm_ct_test_hw.out" >&2
+    exit 1
+fi
+cat > "$OUT_DIR/dit_asm_probe.kn" <<EOF
+(import "$ROOT/std/curve25519.kn")
+
+(fn probe_dit_scope (params (w a (Secret U64)) (w b (Secret U64))) (ret (Secret U64))
+  (body
+    (var acc (Secret U64) a)
+    (with_hardware_dit
+      (assign acc (ct_xor (ct_add acc b) b)))
+    (return acc)))
+
+(fn probe_dit_early_return (params (w a (Secret U64)) (w b (Secret U64))) (ret (Secret U64))
+  (body
+    (with_hardware_dit
+      (let (w p) (fe_mul128_ct a b))
+      (return (ct_xor (get p lo) (get p hi))))))
+EOF
+"$KERNC" build "$OUT_DIR/dit_asm_probe.kn" -o "$OUT_DIR/dit_asm_probe.c"
+if grep -Eq "_POSIX_C_SOURCE|<stdio\.h>" "$OUT_DIR/dit_asm_probe.c"; then
+    echo "FAIL: dit_asm_probe emitted stdio/POSIX headers" >&2
+    exit 1
+fi
+target_triple="$($CC $CC_ARCH_FLAGS -dumpmachine 2>/dev/null || uname -m)"
+for asm_mode in "O2" "strict"; do
+    if [ "$asm_mode" = "O2" ]; then
+        # shellcheck disable=SC2086
+        $CC $CC_ARCH_FLAGS -O2 -S "$OUT_DIR/dit_asm_probe.c" -o "$OUT_DIR/dit_asm_probe_${asm_mode}.s"
+    else
+        # shellcheck disable=SC2086
+        $CC $CC_ARCH_FLAGS -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -S "$OUT_DIR/dit_asm_probe.c" -o "$OUT_DIR/dit_asm_probe_${asm_mode}.s"
+    fi
+    python3 - "$OUT_DIR/dit_asm_probe_${asm_mode}.s" "$asm_mode" "$target_triple" <<'PYEOF'
+import re, sys
+asm = open(sys.argv[1]).read()
+mode = sys.argv[2]
+triple = sys.argv[3].lower()
+
+def extract_fn(name):
+    lines = asm.splitlines()
+    out = []
+    inside = False
+    for ln in lines:
+        if re.match(rf'^_?{re.escape(name)}:', ln):
+            inside = True
+            continue
+        if inside:
+            if re.match(r'^_?[A-Za-z_][A-Za-z0-9_]*:', ln) and not ln.startswith('L') and not ln.startswith('.L'):
+                break
+            out.append(ln)
+            if re.match(r'^\s*(ret|retq)\b', ln):
+                break
+    assert out, f"Function {name} not found in {mode} assembly"
+    return out
+
+bad_re = re.compile(
+    r'^\s*(cbz|cbnz|tbz|tbnz|b\.(eq|ne|lt|le|gt|ge|hi|hs|lo|ls|mi|pl|cs|cc)|'
+    r'j(e|ne|z|nz|l|le|g|ge|b|be|a|ae|s|ns|o|no|p|np)|udiv|sdiv|divq?|idivq?)\b'
+)
+for fn in ("probe_dit_scope", "probe_dit_early_return", "fe_cswap", "fe_cmov", "fe_mul", "fe_sq"):
+    body = extract_fn(fn)
+    bad = [ln.strip() for ln in body if bad_re.match(ln)]
+    assert not bad, f"[{mode}] {fn} emitted forbidden branch/div instructions: {bad}\n" + "\n".join(body)
+
+if mode == "O2":
+    if ("arm64" in triple or "aarch64" in triple) and "apple" in triple:
+        for fn in ("probe_dit_scope", "probe_dit_early_return"):
+            txt = "\n".join(extract_fn(fn))
+            assert re.search(r'\bmrs\s+x\d+,\s*dit\b', txt, re.I), f"[O2 arm64] {fn} missing 'mrs xN, dit':\n{txt}"
+            assert re.search(r'\bmsr\s+dit,\s*#1\b', txt, re.I), f"[O2 arm64] {fn} missing 'msr dit, #1':\n{txt}"
+            assert re.search(r'\bmsr\s+dit,\s*x\d+\b', txt, re.I), f"[O2 arm64] {fn} missing 'msr dit, xN' restore:\n{txt}"
+        cmov_txt = "\n".join(extract_fn("fe_cmov"))
+        assert re.search(r'\bcsel\b', cmov_txt), f"[O2 arm64] fe_cmov missing 'csel':\n{cmov_txt}"
+        cswap_txt = "\n".join(extract_fn("fe_cswap"))
+        assert re.search(r'\beor\b', cswap_txt) and re.search(r'\band\b', cswap_txt), f"[O2 arm64] fe_cswap missing 'eor'/'and':\n{cswap_txt}"
+        for fn in ("fe_mul", "fe_sq"):
+            mtxt = "\n".join(extract_fn(fn))
+            for ins in ("mul", "umulh", "adds", "adc", "extr"):
+                assert re.search(rf'\b{ins}\b', mtxt), f"[O2 arm64] {fn} missing '{ins}':\n{mtxt}"
+    elif "x86_64" in triple or "amd64" in triple:
+        for fn in ("probe_dit_scope", "probe_dit_early_return"):
+            txt = "\n".join(extract_fn(fn))
+            assert re.search(r'\blfence\b', txt), f"[O2 x86_64] {fn} missing 'lfence':\n{txt}"
+PYEOF
+done
+echo "  [84/$TOTAL] ok: dit_asm_ct_verified ((with_hardware_dit ...), PSTATE.DIT mrs/msr + lfence, ARM64 DIT asm_ct, 5x51 Field25519, zero-branch -O2/-std=c99 asm)"
+
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

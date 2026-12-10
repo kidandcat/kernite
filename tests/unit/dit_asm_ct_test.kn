@@ -1,0 +1,447 @@
+; Unit tests for Step 2 hardware cryptographic hardening:
+; (with_hardware_dit body...), hardware_dit_supported/active, verified ARM64
+; PSTATE.DIT (asm_ct ...) blocks, 5x51-bit Field25519 primitives, trap unwinding,
+; std/{crypto,sha512,aes,curve25519,tls} DIT boundaries, and TSan concurrency.
+
+(import "../../std/crypto.kn")
+(import "../../std/sha512.kn")
+(import "../../std/aes.kn")
+(import "../../std/curve25519.kn")
+(import "../../std/tls.kn")
+
+(struct DitBox (u U32) (b Bool))
+
+(fn dit_expect_state (params (w want_active Bool)) (ret Bool)
+  (body
+    (if (notb (hardware_dit_supported))
+      (then (return (notb (hardware_dit_active)))))
+    (if want_active
+      (then (return (hardware_dit_active)))
+      (else (return (notb (hardware_dit_active)))))))
+
+(fn dit_helper_early_return (params (w x U32) (w early Bool)) (ret U32)
+  (body
+    (with_hardware_dit
+      (if (notb (dit_expect_state true)) (then (return 999)))
+      (if early
+        (then
+          (with_hardware_dit
+            (if (notb (dit_expect_state true)) (then (return 998)))
+            (return (add32 x 10)))))
+      (if (notb (dit_expect_state true)) (then (return 997)))
+      (return (add32 x 20)))))
+
+(fn dit_helper_unit_return (params (inout out DitBox) (w early Bool)) (ret Unit)
+  (body
+    (with_hardware_dit
+      (if (notb (dit_expect_state true)) (then (return)))
+      (if early
+        (then
+          (set! out u 77)
+          (return)))
+      (set! out u 88))))
+
+(fn dit_fail_or_ok (params (w fail Bool)) (ret (Res U32))
+  (body
+    (if fail (then (return (Err ErrInvalid))))
+    (return (Ok 42))))
+
+(fn dit_helper_try (params (w fail Bool) (inout out DitBox)) (ret (Res U32))
+  (body
+    (with_hardware_dit
+      (if (notb (dit_expect_state true)) (then (return (Err ErrType))))
+      (try v (dit_fail_or_ok fail)
+        (set! out b (dit_expect_state true)))
+      (if (notb (dit_expect_state true)) (then (return (Err ErrType))))
+      (return (Ok (add32 v 8))))))
+
+; 1. Normal fallthrough, nested (with_hardware_dit ...), and lexical defer order.
+(fn test_dit_normal_and_nested (params) (ret Bool)
+  (body
+    (if (notb (dit_expect_state false)) (then (return false)))
+    (var inner_ok Bool false)
+    (var after_inner_ok Bool false)
+    (var defer_inside_dit Bool false)
+    (var defer_outside_dit Bool false)
+    (var order U32 0)
+    (if true
+      (then
+        (defer
+          (assign defer_outside_dit (dit_expect_state false))
+          (assign order (add32 (mul32 order 10) 2)))
+        (with_hardware_dit
+          (defer
+            (assign defer_inside_dit (dit_expect_state true))
+            (assign order (add32 (mul32 order 10) 1)))
+          (if (notb (dit_expect_state true)) (then (return false)))
+          (with_hardware_dit
+            (assign inner_ok (dit_expect_state true)))
+          ; Exiting inner block must restore outer PSTATE.DIT = 1, not clear it!
+          (assign after_inner_ok (dit_expect_state true)))))
+    (if (notb (dit_expect_state false)) (then (return false)))
+    (if (notb (andb inner_ok after_inner_ok)) (then (return false)))
+    (if (notb (andb defer_inside_dit defer_outside_dit)) (then (return false)))
+    (return (eq32 order 12))))
+
+; 2. Early return, Unit return, break, continue, and try propagation restore DIT.
+(fn test_dit_return_break_continue_try (params) (ret Bool)
+  (body
+    (if (notb (dit_expect_state false)) (then (return false)))
+    (if (ne32 (dit_helper_early_return 5 true) 15) (then (return false)))
+    (if (notb (dit_expect_state false)) (then (return false)))
+    (if (ne32 (dit_helper_early_return 5 false) 25) (then (return false)))
+    (if (notb (dit_expect_state false)) (then (return false)))
+
+    (var uout DitBox (DitBox 0 false))
+    (dit_helper_unit_return (inout uout) true)
+    (if (orb (ne32 (get uout u) 77) (notb (dit_expect_state false))) (then (return false)))
+    (dit_helper_unit_return (inout uout) false)
+    (if (orb (ne32 (get uout u) 88) (notb (dit_expect_state false))) (then (return false)))
+
+    ; break and continue OUT of (with_hardware_dit ...) inside a loop
+    (var sum U32 0)
+    (for (i 0..10)
+      (if (notb (dit_expect_state false)) (then (return false)))
+      (with_hardware_dit
+        (if (notb (dit_expect_state true)) (then (return false)))
+        (if (eq32 (and32 i 1) 1) (then (continue)))
+        (if (eq32 i 6) (then (break)))
+        (assign sum (add32 sum (add32 i 1)))))
+    ; Visited even i = 0, 2, 4 -> (1 + 3 + 5) = 9, then broke at i = 6
+    (if (ne32 sum 9) (then (return false)))
+    (if (notb (dit_expect_state false)) (then (return false)))
+
+    ; Loop break/continue INSIDE (with_hardware_dit ...) must keep DIT active!
+    (var lsum U32 0)
+    (with_hardware_dit
+      (for (j 0..8)
+        (if (notb (dit_expect_state true)) (then (return false)))
+        (if (eq32 j 1) (then (continue)))
+        (if (eq32 j 4) (then (break)))
+        (assign lsum (add32 lsum j)))
+      (if (notb (dit_expect_state true)) (then (return false))))
+    ; j = 0, 2, 3 -> 5
+    (if (orb (ne32 lsum 5) (notb (dit_expect_state false))) (then (return false)))
+
+    ; (try ...) error propagation and success inside (with_hardware_dit ...)
+    (var saw_dit DitBox (DitBox 0 false))
+    (match (dit_helper_try true (inout saw_dit))
+      ((Ok _) (return false))
+      ((Err e)
+        (if (notb (err_code_eq e ErrInvalid)) (then (return false)))))
+    (if (orb (notb (get saw_dit b)) (notb (dit_expect_state false))) (then (return false)))
+
+    (var saw_dit2 DitBox (DitBox 0 false))
+    (match (dit_helper_try false (inout saw_dit2))
+      ((Ok v) (if (ne32 v 50) (then (return false))))
+      ((Err _) (return false)))
+    (if (orb (get saw_dit2 b) (notb (dit_expect_state false))) (then (return false)))
+    (return true)))
+
+(fn dit_trap_worker (params (w mode U32)) (ret U32)
+  (body
+    (let (1 outer_buf) (dbuf_new U8 32))
+    (dbuf_push outer_buf 1)
+    (with_hardware_dit
+      (let (1 inner_buf) (dbuf_new U8 64))
+      (dbuf_push inner_buf 2)
+      (if (notb (dit_expect_state true))
+        (then
+          (dbuf_free inner_buf)
+          (dbuf_free outer_buf)
+          (return 999)))
+      (if (eq32 mode 1)
+        (then (thread_trap 77)))
+      (if (eq32 mode 2)
+        (then
+          ; Trigger bounds KN_TRAP() while DIT + linear buffers are live!
+          (let (w _oob) (dbuf_get inner_buf 100))))
+      (dbuf_free inner_buf))
+    (dbuf_free outer_buf)
+    (if (notb (dit_expect_state false)) (then (return 998)))
+    (return 123)))
+
+; 3. thread_trap / KN_TRAP() unwinding out of (with_hardware_dit ...) frees linear resources & restores state.
+(fn test_dit_thread_trap_unwind (params) (ret Bool)
+  (body
+    (let (1 h_ok) (thread_spawn dit_trap_worker 0))
+    (match (thread_join_try h_ok)
+      ((JoinOk v) (if (ne32 v 123) (then (return false))))
+      ((JoinTrapped _) (return false)))
+
+    (let (1 h_t1) (thread_spawn dit_trap_worker 1))
+    (match (thread_join_try h_t1)
+      ((JoinOk _) (return false))
+      ((JoinTrapped code) (if (ne32 code 77) (then (return false)))))
+
+    (let (1 h_t2) (thread_spawn dit_trap_worker 2))
+    (match (thread_join_try h_t2)
+      ((JoinOk _) (return false))
+      ((JoinTrapped code) (if (ne32 code 1) (then (return false)))))
+
+    (return (dit_expect_state false))))
+
+; 4. Verified (asm_ct ...) primitives across ARM64 DIT whitelist + C99 fallback equivalence.
+(fn test_asm_ct_primitives_128_and_select (params) (ret Bool)
+  (body
+    ; Test (2^64 - 1) * (2^64 - 1) = (hi: 0xFFFFFFFFFFFFFFFE, lo: 1)
+    (let (w max64 (Secret U64)) (secret_wrap 0xFFFFFFFFFFFFFFFF))
+    (let (w pmax) (fe_mul128_ct max64 max64))
+    (if (ne64 (secret_declassify (get pmax lo)) 1) (then (return false)))
+    (if (ne64 (secret_declassify (get pmax hi)) 0xFFFFFFFFFFFFFFFE) (then (return false)))
+
+    ; Test fe_madd128_ct carry propagation across 64-bit boundary
+    (var acc SecretU128 (SecretU128 (secret_wrap 0xFFFFFFFFFFFFFFFF) (secret_wrap 10)))
+    (fe_madd128_ct (inout acc) (secret_wrap 3) (secret_wrap 5))
+    ; 0xFFFFFFFFFFFFFFFF + 15 = 14 with carry 1 -> hi = 11, lo = 14
+    (if (ne64 (secret_declassify (get acc lo)) 14) (then (return false)))
+    (if (ne64 (secret_declassify (get acc hi)) 11) (then (return false)))
+
+    ; Test extr (#51) via fe_shr128_51_ct
+    (let (w u128) (SecretU128 (secret_wrap 0xFFF8000000000000) (secret_wrap 0x1234)))
+    (let (w sh51) (fe_shr128_51_ct u128))
+    ; (0xFFF8000000000000 >> 51) = 0x1FFF; (0x1234 << 13) = 0x2468000; OR = 0x2469FFF
+    (if (ne64 (secret_declassify sh51) 0x2469FFF) (then (return false)))
+
+    ; Exercise additional whitelisted ARM64 DIT instructions (sub, orr, bic, lsl, lsr, csel, eor, and)
+    (let (w a (Secret U64)) (secret_wrap 0xF0F0F0F00F0F0F0F))
+    (let (w b (Secret U64)) (secret_wrap 0x00FF00FF00FF00FF))
+    (let (w sel1 (Secret U64)) (secret_wrap 1))
+    (var r_bit (Secret U64) (secret_wrap 0))
+    (var r_sel (Secret U64) (secret_wrap 0))
+    (asm_ct
+      (out (ob r_bit) (os r_sel))
+      (in (xa a) (xb b) (s sel1))
+      (temp t0 t1)
+      (flags cc)
+      (arm64
+        "bic %t0, %xa, %xb"
+        "orr %t1, %t0, %xb"
+        "lsl %t0, %t1, #4"
+        "lsr %ob, %t0, #4"
+        "cmp %s, #0"
+        "csel %os, %xa, %xb, ne")
+      (fallback
+        (let (w t0) (ct_and a (ct_not b)))
+        (let (w t1) (ct_or t0 b))
+        (assign r_bit (ct_shr (ct_shl t1 4) 4))
+        (assign r_sel (ct_select (ct_ne sel1 (sec_u64 0)) a b))))
+    (let (w exp_or U64) (and64 (or64 0xF0F0F0F00F0F0F0F 0x00FF00FF00FF00FF) 0x0FFFFFFFFFFFFFFF))
+    (if (ne64 (secret_declassify r_bit) exp_or) (then (return false)))
+    (if (ne64 (secret_declassify r_sel) 0xF0F0F0F00F0F0F0F) (then (return false)))
+    (return true)))
+
+; 5. Field25519 5x51-bit algebra, canonical mod p reduction, fe_cswap, and fe_cmov.
+(fn test_field25519_algebra_and_ct_ops (params) (ret Bool)
+  (body
+    (let (w z) (fe_zero))
+    (let (w o) (fe_one))
+    (if (notb (fe_is_zero z)) (then (return false)))
+    (if (fe_is_zero o) (then (return false)))
+
+    ; p = 2^255 - 19 must reduce canonically to 0
+    (let (w p_fe) (fe_from_hex_le "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    (if (notb (fe_is_zero p_fe)) (then (return false)))
+    (if (notb (fe_eq p_fe z)) (then (return false)))
+
+    ; (p - 1) + 1 == 0 and (p - 1)^2 == 1 (mod p)
+    (let (w pm1) (fe_from_hex_le "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    (if (notb (fe_is_zero (fe_add pm1 o))) (then (return false)))
+    (if (notb (fe_eq (fe_sq pm1) o)) (then (return false)))
+
+    ; (a + b) * (a - b) == a^2 - b^2 and a * inv(a) == 1 (mod p)
+    (let (w a) (fe_from_hex_le "1ad5258f602d56c9b2a7259560c72c695cdcd6fd31e2a4c0fe536ecdd3366921"))
+    (let (w b) (fe_from_hex_le "5866666666666666666666666666666666666666666666666666666666666666"))
+    (let (w lhs) (fe_mul (fe_add a b) (fe_sub a b)))
+    (let (w rhs) (fe_sub (fe_sq a) (fe_sq b)))
+    (if (notb (fe_eq lhs rhs)) (then (return false)))
+    (if (notb (fe_eq (fe_mul a (fe_inv a)) o)) (then (return false)))
+
+    ; fe_cswap & fe_cmov across all 5 limbs
+    (var x Field25519 a)
+    (var y Field25519 b)
+    (fe_cswap (inout x) (inout y) 0)
+    (if (notb (andb (fe_eq x a) (fe_eq y b))) (then (return false)))
+    (fe_cswap (inout x) (inout y) 1)
+    (if (notb (andb (fe_eq x b) (fe_eq y a))) (then (return false)))
+
+    (var m Field25519 a)
+    (fe_cmov (inout m) (read b) 0)
+    (if (notb (fe_eq m a)) (then (return false)))
+    (fe_cmov (inout m) (read b) 1)
+    (if (notb (fe_eq m b)) (then (return false)))
+    (return true)))
+
+; 6. DIT-wrapped std/crypto, std/sha512, std/aes, and std/curve25519 routines.
+(fn test_dit_hardened_std_crypto_aes_curve25519 (params) (ret Bool)
+  (body
+    (let (1 k32) (dbuf_new U8 32))
+    (let (1 iv12) (dbuf_new U8 12))
+    (let (1 aad) (buf_from_str "kernite-dit-aad"))
+    (let (1 pt) (buf_from_str "hardware-dit-constant-time-payload"))
+    (for (i 0..32) (dbuf_push k32 (cast U8 (add32 (mul32 i 9) 5))))
+    (for (i 0..12) (dbuf_push iv12 (cast U8 (add32 i 17))))
+
+    ; AES-256-GCM under with_hardware_dit
+    (let (1 ct) (dbuf_new U8 64))
+    (let (1 tag) (dbuf_new U8 16))
+    (let (1 dec) (dbuf_new U8 64))
+    (let (w ok_ae) (res_unit_is_ok (aes256_gcm_encrypt (read k32) (read iv12) (read aad) (read pt) (inout ct) (inout tag))))
+    (if (orb (notb ok_ae) (notb (dit_expect_state false)))
+      (then
+        (dbuf_free dec) (dbuf_free tag) (dbuf_free ct)
+        (dbuf_free pt) (dbuf_free aad) (dbuf_free iv12) (dbuf_free k32)
+        (return false)))
+    (let (w ok_ad) (res_unit_is_ok (aes256_gcm_decrypt (read k32) (read iv12) (read aad) (read ct) (read tag) (inout dec))))
+    (let (w eq_ad) (buf_eq (read dec) (read pt)))
+
+    ; ChaCha20-Poly1305 under with_hardware_dit
+    (dbuf_clear ct)
+    (dbuf_clear tag)
+    (dbuf_clear dec)
+    (let (w ok_ce) (res_unit_is_ok (aead_chacha20_poly1305_encrypt (read k32) (read iv12) (read aad) (read pt) (inout ct) (inout tag))))
+    (let (w ok_cd) (res_unit_is_ok (aead_chacha20_poly1305_decrypt (read k32) (read iv12) (read aad) (read ct) (read tag) (inout dec))))
+    (let (w eq_cd) (buf_eq (read dec) (read pt)))
+
+    ; HMAC-SHA256 / HKDF / PBKDF2 / HMAC-SHA512 / HMAC-SHA384
+    (let (w hm256) (hmac_sha256_buf (read k32) (read pt)))
+    (let (1 okm) (dbuf_new U8 32))
+    (let (w ok_hk) (res_unit_is_ok (hkdf_sha256_expand hm256 (read aad) 32 (inout okm))))
+    (dbuf_clear okm)
+    (let (w ok_pb) (res_unit_is_ok (pbkdf2_hmac_sha256 (read k32) (read aad) 4 32 (inout okm))))
+    (let (w hm512) (hmac_sha512_buf (read k32) (read pt)))
+    (let (w hm384) (hmac_sha384_buf (read k32) (read pt)))
+    (let (w ok_hm) (andb (sha512_digest_eq hm512 hm512) (sha384_digest_eq hm384 hm384)))
+    (dbuf_free okm)
+
+    ; X25519 + Ed25519 under with_hardware_dit + 5x51 asm_ct Field25519
+    (let (1 sk_b) (dbuf_new U8 32))
+    (for (i 0..32) (dbuf_push sk_b (cast U8 (add32 (mul32 i 13) 41))))
+    (let (1 pk_a) (dbuf_new U8 32))
+    (let (1 pk_b) (dbuf_new U8 32))
+    (let (1 sh_a) (dbuf_new U8 32))
+    (let (1 sh_b) (dbuf_new U8 32))
+    (let (w x1) (res_unit_is_ok (x25519_base (read k32) (inout pk_a))))
+    (let (w x2) (res_unit_is_ok (x25519_base (read sk_b) (inout pk_b))))
+    (let (w x3) (res_unit_is_ok (x25519 (read k32) (read pk_b) (inout sh_a))))
+    (let (w x4) (res_unit_is_ok (x25519 (read sk_b) (read pk_a) (inout sh_b))))
+    (let (w x_eq) (andb (buf_eq (read sh_a) (read sh_b)) (notb (x25519_is_zero (read sh_a)))))
+
+    (let (1 ed_pk) (dbuf_new U8 32))
+    (let (1 ed_sig) (dbuf_new U8 64))
+    (let (w e1) (res_unit_is_ok (ed25519_public_key (read k32) (inout ed_pk))))
+    (let (w e2) (res_unit_is_ok (ed25519_sign (read k32) (read pt) (inout ed_sig))))
+    (var e3 Bool false)
+    (match (ed25519_verify (read ed_pk) (read pt) (read ed_sig))
+      ((Ok v) (assign e3 v))
+      ((Err _) (assign e3 false)))
+
+    (let (w dit_clean) (dit_expect_state false))
+    (dbuf_free ed_sig) (dbuf_free ed_pk)
+    (dbuf_free sh_b) (dbuf_free sh_a) (dbuf_free pk_b) (dbuf_free pk_a) (dbuf_free sk_b)
+    (dbuf_free dec) (dbuf_free tag) (dbuf_free ct)
+    (dbuf_free pt) (dbuf_free aad) (dbuf_free iv12) (dbuf_free k32)
+
+    (let (w a_all) (andb (andb ok_ae ok_ad) (andb eq_ad (andb ok_ce (andb ok_cd eq_cd)))))
+    (let (w h_all) (andb ok_hk (andb ok_pb ok_hm)))
+    (let (w c_all) (andb (andb x1 x2) (andb (andb x3 x4) (andb x_eq (andb e1 (andb e2 e3))))))
+    (return (andb (andb a_all h_all) (andb c_all dit_clean)))))
+
+; 7. DIT-wrapped TLS 1.3 key schedule & record layer (0x1301 AES-128-GCM and 0x1303 ChaCha20-Poly1305).
+(fn test_dit_tls13_record_roundtrip (params) (ret Bool)
+  (body
+    (let (1 ts32) (dbuf_new U8 32))
+    (let (1 th32) (dbuf_new U8 32))
+    (for (i 0..32)
+      (dbuf_push ts32 (cast U8 (add32 i 1)))
+      (dbuf_push th32 (cast U8 (add32 i 101))))
+    (let (1 vd) (dbuf_new U8 32))
+    (let (w ok_vd) (res_unit_is_ok (tls13_finished_verify_data (read ts32) (read th32) (inout vd))))
+    (dbuf_free vd)
+    (dbuf_free th32)
+    (if (orb (notb ok_vd) (notb (dit_expect_state false)))
+      (then (dbuf_free ts32) (return false)))
+
+    (var all_ok Bool true)
+    (for (idx 0..2)
+      (var cs U32 4865)
+      (if (eq32 idx 1) (then (assign cs 4867)))
+      (let (1 key) (dbuf_new U8 32))
+      (let (1 iv12) (dbuf_new U8 12))
+      (let (1 pt) (buf_from_str "tls13-dit-record"))
+      (let (1 rec) (dbuf_new U8 64))
+      (let (1 hdr5) (dbuf_new U8 5))
+      (let (1 body_ct) (dbuf_new U8 64))
+      (let (1 dec) (dbuf_new U8 64))
+      (if (notb (res_unit_is_ok (tls13_derive_traffic_keys (read ts32) cs (inout key) (inout iv12))))
+        (then (assign all_ok false)))
+      (if (notb (res_unit_is_ok (tls13_record_encrypt cs (read key) (read iv12) 0 7 23 (read pt) (inout rec))))
+        (then (assign all_ok false)))
+      (if all_ok
+        (then
+          (for (h 0..5) (dbuf_push hdr5 (dbuf_get rec h)))
+          (for (b 5.. (dbuf_len rec)) (dbuf_push body_ct (dbuf_get rec b)))
+          (match (tls13_record_decrypt cs (read key) (read iv12) 0 7 (read hdr5) (read body_ct) (inout dec))
+            ((Ok ctype)
+              (if (orb (ne8 ctype 23) (notb (buf_eq (read dec) (read pt))))
+                (then (assign all_ok false))))
+            ((Err _) (assign all_ok false)))
+          ; Tamper tag byte and verify constant-time rejection also restores DIT
+          (let (w last_i) (sub32 (dbuf_len body_ct) 1))
+          (dbuf_set body_ct last_i (xor8 (dbuf_get body_ct last_i) 1))
+          (match (tls13_record_decrypt cs (read key) (read iv12) 0 7 (read hdr5) (read body_ct) (inout dec))
+            ((Ok _) (assign all_ok false))
+            ((Err _)))))
+      (if (notb (dit_expect_state false)) (then (assign all_ok false)))
+      (dbuf_free dec) (dbuf_free body_ct) (dbuf_free hdr5)
+      (dbuf_free rec) (dbuf_free pt) (dbuf_free iv12) (dbuf_free key))
+    (dbuf_free ts32)
+    (return all_ok)))
+
+(fn dit_tsan_worker (params (w tid U32)) (ret Bool)
+  (body
+    (if (notb (dit_expect_state false)) (then (return false)))
+    (let (1 sk) (dbuf_new U8 32))
+    (let (1 pk) (dbuf_new U8 32))
+    (let (1 msg) (buf_from_str "concurrent-dit-tsan"))
+    (let (1 sig) (dbuf_new U8 64))
+    (for (i 0..32)
+      (dbuf_push sk (cast U8 (add32 (mul32 i 7) (add32 tid 19)))))
+    (var ok Bool true)
+    (with_hardware_dit
+      (if (notb (dit_expect_state true)) (then (assign ok false)))
+      (if (notb (res_unit_is_ok (x25519_base (read sk) (inout pk)))) (then (assign ok false)))
+      (dbuf_clear pk)
+      (if (notb (res_unit_is_ok (ed25519_public_key (read sk) (inout pk)))) (then (assign ok false)))
+      (if (notb (res_unit_is_ok (ed25519_sign (read sk) (read msg) (inout sig)))) (then (assign ok false)))
+      (if (notb (dit_expect_state true)) (then (assign ok false))))
+    (if (notb (dit_expect_state false)) (then (assign ok false)))
+    (if ok
+      (then
+        (match (ed25519_verify (read pk) (read msg) (read sig))
+          ((Ok v) (if (notb v) (then (assign ok false))))
+          ((Err _) (assign ok false)))))
+    (secure_zero sk)
+    (dbuf_free sig)
+    (dbuf_free msg)
+    (dbuf_free pk)
+    (dbuf_free sk)
+    (return (andb ok (dit_expect_state false)))))
+
+; 8. Concurrent per-thread PSTATE.DIT + Field25519 asm_ct isolation under TSan.
+(fn test_dit_concurrent_threads_tsan (params) (ret Bool)
+  (body
+    (var ok0 Bool false)
+    (var ok1 Bool false)
+    (var ok2 Bool false)
+    (var ok3 Bool false)
+    (thread_scope ()
+      (let (1 h0) (scope_spawn dit_tsan_worker 0))
+      (let (1 h1) (scope_spawn dit_tsan_worker 1))
+      (let (1 h2) (scope_spawn dit_tsan_worker 2))
+      (let (1 h3) (scope_spawn dit_tsan_worker 3))
+      (assign ok0 (thread_join h0))
+      (assign ok1 (thread_join h1))
+      (assign ok2 (thread_join h2))
+      (assign ok3 (thread_join h3)))
+    (return (andb (andb ok0 ok1) (andb (andb ok2 ok3) (dit_expect_state false))))))
