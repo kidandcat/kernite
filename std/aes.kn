@@ -8,16 +8,17 @@
 
 (fn aes_ct_eq (params (read a (DynBuf U8)) (read b (DynBuf U8))) (ret Bool)
   (body
-    (let (w la) (dbuf_len a))
-    (let (w lb) (dbuf_len b))
-    (if (ne32 la lb) (then (return false)))
-    (var diff (Secret U64) (secret_wrap 0))
-    (for (i 0..la)
-      (let (w sa) (secret_wrap (cast U64 (dbuf_get a i))))
-      (let (w sb) (secret_wrap (cast U64 (dbuf_get b i))))
-      (assign diff (ct_or diff (ct_xor sa sb))))
-    (let (w mask) (ct_is_zero diff))
-    (return (ne64 (secret_declassify mask) 0))))
+    (with_hardware_dit
+      (let (w la) (dbuf_len a))
+      (let (w lb) (dbuf_len b))
+      (if (ne32 la lb) (then (return false)))
+      (var diff (Secret U64) (secret_wrap 0))
+      (for (i 0..la)
+        (let (w sa) (secret_wrap (cast U64 (dbuf_get a i))))
+        (let (w sb) (secret_wrap (cast U64 (dbuf_get b i))))
+        (assign diff (ct_or diff (ct_xor sa sb))))
+      (let (w mask) (ct_is_zero diff))
+      (return (ne64 (secret_declassify mask) 0)))))
 
 (fn aes_hex_nib (params (w ch U8)) (ret U32)
   (body
@@ -380,71 +381,75 @@
 
 (fn aes128_encrypt_block (params (read key16 (DynBuf U8)) (read in16 (DynBuf U8)) (inout out16 (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len in16))
-    (let (w bad) (ne32 il 16))
-    (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 176))
-    (let (w er) (aes128_expand_key (read key16) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (aes_encrypt_block_expanded (read rk) 10 (read in16) 0 (inout out16))
-        (dbuf_free rk)
-        (return OkUnit))
-      (else
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len in16))
+      (let (w bad) (ne32 il 16))
+      (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 176))
+      (let (w er) (aes128_expand_key (read key16) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (aes_encrypt_block_expanded (read rk) 10 (read in16) 0 (inout out16))
+          (dbuf_free rk)
+          (return OkUnit))
+        (else
+          (dbuf_free rk)
+          (return er))))))
 
 (fn aes128_decrypt_block (params (read key16 (DynBuf U8)) (read in16 (DynBuf U8)) (inout out16 (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len in16))
-    (let (w bad) (ne32 il 16))
-    (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 176))
-    (let (w er) (aes128_expand_key (read key16) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (aes_decrypt_block_expanded (read rk) 10 (read in16) 0 (inout out16))
-        (dbuf_free rk)
-        (return OkUnit))
-      (else
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len in16))
+      (let (w bad) (ne32 il 16))
+      (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 176))
+      (let (w er) (aes128_expand_key (read key16) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (aes_decrypt_block_expanded (read rk) 10 (read in16) 0 (inout out16))
+          (dbuf_free rk)
+          (return OkUnit))
+        (else
+          (dbuf_free rk)
+          (return er))))))
 
 (fn aes256_encrypt_block (params (read key32 (DynBuf U8)) (read in16 (DynBuf U8)) (inout out16 (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len in16))
-    (let (w bad) (ne32 il 16))
-    (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 240))
-    (let (w er) (aes256_expand_key (read key32) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (aes_encrypt_block_expanded (read rk) 14 (read in16) 0 (inout out16))
-        (dbuf_free rk)
-        (return OkUnit))
-      (else
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len in16))
+      (let (w bad) (ne32 il 16))
+      (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 240))
+      (let (w er) (aes256_expand_key (read key32) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (aes_encrypt_block_expanded (read rk) 14 (read in16) 0 (inout out16))
+          (dbuf_free rk)
+          (return OkUnit))
+        (else
+          (dbuf_free rk)
+          (return er))))))
 
 (fn aes256_decrypt_block (params (read key32 (DynBuf U8)) (read in16 (DynBuf U8)) (inout out16 (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len in16))
-    (let (w bad) (ne32 il 16))
-    (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 240))
-    (let (w er) (aes256_expand_key (read key32) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (aes_decrypt_block_expanded (read rk) 14 (read in16) 0 (inout out16))
-        (dbuf_free rk)
-        (return OkUnit))
-      (else
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len in16))
+      (let (w bad) (ne32 il 16))
+      (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 240))
+      (let (w er) (aes256_expand_key (read key32) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (aes_decrypt_block_expanded (read rk) 14 (read in16) 0 (inout out16))
+          (dbuf_free rk)
+          (return OkUnit))
+        (else
+          (dbuf_free rk)
+          (return er))))))
 
 ; ---- NIST SP 800-38D GHASH & AES-128/256-GCM -------------------------------
 
@@ -472,45 +477,46 @@
 
 (fn aes_gcm_gf128_mul (params (read x16 (DynBuf U8)) (read y16 (DynBuf U8)) (inout out16 (DynBuf U8))) (ret Unit)
   (body
-    (var v0 U32 0) (var v1 U32 0) (var v2 U32 0) (var v3 U32 0)
-    (let (w y0) (aes_load_be32 (read y16) 0)) (assign v0 y0)
-    (let (w y1) (aes_load_be32 (read y16) 4)) (assign v1 y1)
-    (let (w y2) (aes_load_be32 (read y16) 8)) (assign v2 y2)
-    (let (w y3) (aes_load_be32 (read y16) 12)) (assign v3 y3)
-    (var z0 U32 0) (var z1 U32 0) (var z2 U32 0) (var z3 U32 0)
-    (var wi U32 0)
-    (while true
-      (let (w wdone) (ge32 wi 4))
-      (if wdone (then (break)) (else))
-      (let (w woff) (mul32 wi 4))
-      (let (w xw) (aes_load_be32 (read x16) woff))
-      (var bi U32 0)
+    (with_hardware_dit
+      (var v0 U32 0) (var v1 U32 0) (var v2 U32 0) (var v3 U32 0)
+      (let (w y0) (aes_load_be32 (read y16) 0)) (assign v0 y0)
+      (let (w y1) (aes_load_be32 (read y16) 4)) (assign v1 y1)
+      (let (w y2) (aes_load_be32 (read y16) 8)) (assign v2 y2)
+      (let (w y3) (aes_load_be32 (read y16) 12)) (assign v3 y3)
+      (var z0 U32 0) (var z1 U32 0) (var z2 U32 0) (var z3 U32 0)
+      (var wi U32 0)
       (while true
-        (let (w bdone) (ge32 bi 32))
-        (if bdone (then (break)) (else))
-        (let (w sh) (sub32 31 bi))
-        (let (w xs) (shr32 xw sh))
-        (let (w xbit) (and32 xs 1))
-        (let (w mask) (ct_barrier (sub32 0 xbit)))
-        (let (w av0) (and32 v0 mask)) (let (w nz0) (xor32 z0 av0)) (assign z0 nz0)
-        (let (w av1) (and32 v1 mask)) (let (w nz1) (xor32 z1 av1)) (assign z1 nz1)
-        (let (w av2) (and32 v2 mask)) (let (w nz2) (xor32 z2 av2)) (assign z2 nz2)
-        (let (w av3) (and32 v3 mask)) (let (w nz3) (xor32 z3 av3)) (assign z3 nz3)
-        (let (w lsb) (and32 v3 1))
-        (let (w rmask) (ct_barrier (sub32 0 lsb)))
-        (let (w v3r) (shr32 v3 1)) (let (w c23) (shl32 v2 31)) (let (w nv3) (or32 v3r c23))
-        (let (w v2r) (shr32 v2 1)) (let (w c12) (shl32 v1 31)) (let (w nv2) (or32 v2r c12))
-        (let (w v1r) (shr32 v1 1)) (let (w c01) (shl32 v0 31)) (let (w nv1) (or32 v1r c01))
-        (let (w v0r) (shr32 v0 1)) (let (w red) (and32 3774873600 rmask)) (let (w nv0) (xor32 v0r red))
-        (assign v3 nv3) (assign v2 nv2) (assign v1 nv1) (assign v0 nv0)
-        (let (w bi2) (add32 bi 1))
-        (assign bi bi2))
-      (let (w wi2) (add32 wi 1))
-      (assign wi wi2))
-    (aes_store_be32 (inout out16) 0 z0)
-    (aes_store_be32 (inout out16) 4 z1)
-    (aes_store_be32 (inout out16) 8 z2)
-    (aes_store_be32 (inout out16) 12 z3)))
+        (let (w wdone) (ge32 wi 4))
+        (if wdone (then (break)) (else))
+        (let (w woff) (mul32 wi 4))
+        (let (w xw) (aes_load_be32 (read x16) woff))
+        (var bi U32 0)
+        (while true
+          (let (w bdone) (ge32 bi 32))
+          (if bdone (then (break)) (else))
+          (let (w sh) (sub32 31 bi))
+          (let (w xs) (shr32 xw sh))
+          (let (w xbit) (and32 xs 1))
+          (let (w mask) (ct_barrier (sub32 0 xbit)))
+          (let (w av0) (and32 v0 mask)) (let (w nz0) (xor32 z0 av0)) (assign z0 nz0)
+          (let (w av1) (and32 v1 mask)) (let (w nz1) (xor32 z1 av1)) (assign z1 nz1)
+          (let (w av2) (and32 v2 mask)) (let (w nz2) (xor32 z2 av2)) (assign z2 nz2)
+          (let (w av3) (and32 v3 mask)) (let (w nz3) (xor32 z3 av3)) (assign z3 nz3)
+          (let (w lsb) (and32 v3 1))
+          (let (w rmask) (ct_barrier (sub32 0 lsb)))
+          (let (w v3r) (shr32 v3 1)) (let (w c23) (shl32 v2 31)) (let (w nv3) (or32 v3r c23))
+          (let (w v2r) (shr32 v2 1)) (let (w c12) (shl32 v1 31)) (let (w nv2) (or32 v2r c12))
+          (let (w v1r) (shr32 v1 1)) (let (w c01) (shl32 v0 31)) (let (w nv1) (or32 v1r c01))
+          (let (w v0r) (shr32 v0 1)) (let (w red) (and32 3774873600 rmask)) (let (w nv0) (xor32 v0r red))
+          (assign v3 nv3) (assign v2 nv2) (assign v1 nv1) (assign v0 nv0)
+          (let (w bi2) (add32 bi 1))
+          (assign bi bi2))
+        (let (w wi2) (add32 wi 1))
+        (assign wi wi2))
+      (aes_store_be32 (inout out16) 0 z0)
+      (aes_store_be32 (inout out16) 4 z1)
+      (aes_store_be32 (inout out16) 8 z2)
+      (aes_store_be32 (inout out16) 12 z3))))
 
 (fn aes_gcm_ghash_feed (params (read h16 (DynBuf U8)) (read data (DynBuf U8)) (inout acc (DynBuf U8)) (inout tmp (DynBuf U8))) (ret Unit)
   (body
@@ -660,132 +666,136 @@
 
 (fn aes128_gcm_encrypt (params (read key16 (DynBuf U8)) (read iv12 (DynBuf U8)) (read aad (DynBuf U8)) (read pt (DynBuf U8)) (inout ct_out (DynBuf U8)) (inout tag16_out (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len iv12))
-    (let (w bad_iv) (ne32 il 12))
-    (if bad_iv (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (w pl) (dbuf_len pt))
-    (let (w pl_ok) (aes_gcm_check_len pl))
-    (let (w bad_pl) (notb pl_ok))
-    (if bad_pl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 176))
-    (let (w er) (aes128_expand_key (read key16) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (aes_gcm_crypt_core (read rk) 10 (read iv12) (read aad) (read pt) true (inout ct_out) (inout tag16_out))
-        (secure_zero rk)
-        (dbuf_free rk)
-        (return OkUnit))
-      (else
-        (secure_zero rk)
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len iv12))
+      (let (w bad_iv) (ne32 il 12))
+      (if bad_iv (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (w pl) (dbuf_len pt))
+      (let (w pl_ok) (aes_gcm_check_len pl))
+      (let (w bad_pl) (notb pl_ok))
+      (if bad_pl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 176))
+      (let (w er) (aes128_expand_key (read key16) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (aes_gcm_crypt_core (read rk) 10 (read iv12) (read aad) (read pt) true (inout ct_out) (inout tag16_out))
+          (secure_zero rk)
+          (dbuf_free rk)
+          (return OkUnit))
+        (else
+          (secure_zero rk)
+          (dbuf_free rk)
+          (return er))))))
 
 (fn aes128_gcm_decrypt (params (read key16 (DynBuf U8)) (read iv12 (DynBuf U8)) (read aad (DynBuf U8)) (read ct (DynBuf U8)) (read tag16 (DynBuf U8)) (inout pt_out (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len iv12))
-    (let (w tl) (dbuf_len tag16))
-    (let (w bad_iv) (ne32 il 12))
-    (let (w bad_tl) (ne32 tl 16))
-    (let (w bad) (orb bad_iv bad_tl))
-    (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (w cl) (dbuf_len ct))
-    (let (w cl_ok) (aes_gcm_check_len cl))
-    (let (w bad_cl) (notb cl_ok))
-    (if bad_cl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 176))
-    (let (w er) (aes128_expand_key (read key16) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (let (1 ctag) (dbuf_new U8 16))
-        (let (1 tmp_pt) (dbuf_new U8 cl))
-        (aes_gcm_crypt_core (read rk) 10 (read iv12) (read aad) (read ct) false (inout tmp_pt) (inout ctag))
-        (secure_zero rk)
-        (dbuf_free rk)
-        (let (w match_t) (aes_ct_eq (read ctag) (read tag16)))
-        (secure_zero ctag)
-        (dbuf_free ctag)
-        (if match_t
-          (then
-            (dbuf_clear pt_out)
-            (buf_push_buf (inout pt_out) (read tmp_pt))
-            (secure_zero tmp_pt)
-            (dbuf_free tmp_pt)
-            (return OkUnit))
-          (else
-            (secure_zero tmp_pt)
-            (dbuf_free tmp_pt)
-            (dbuf_clear pt_out)
-            (let (w e) (ErrUnit ErrInvalid))
-            (return e))))
-      (else
-        (secure_zero rk)
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len iv12))
+      (let (w tl) (dbuf_len tag16))
+      (let (w bad_iv) (ne32 il 12))
+      (let (w bad_tl) (ne32 tl 16))
+      (let (w bad) (orb bad_iv bad_tl))
+      (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (w cl) (dbuf_len ct))
+      (let (w cl_ok) (aes_gcm_check_len cl))
+      (let (w bad_cl) (notb cl_ok))
+      (if bad_cl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 176))
+      (let (w er) (aes128_expand_key (read key16) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (let (1 ctag) (dbuf_new U8 16))
+          (let (1 tmp_pt) (dbuf_new U8 cl))
+          (aes_gcm_crypt_core (read rk) 10 (read iv12) (read aad) (read ct) false (inout tmp_pt) (inout ctag))
+          (secure_zero rk)
+          (dbuf_free rk)
+          (let (w match_t) (aes_ct_eq (read ctag) (read tag16)))
+          (secure_zero ctag)
+          (dbuf_free ctag)
+          (if match_t
+            (then
+              (dbuf_clear pt_out)
+              (buf_push_buf (inout pt_out) (read tmp_pt))
+              (secure_zero tmp_pt)
+              (dbuf_free tmp_pt)
+              (return OkUnit))
+            (else
+              (secure_zero tmp_pt)
+              (dbuf_free tmp_pt)
+              (dbuf_clear pt_out)
+              (let (w e) (ErrUnit ErrInvalid))
+              (return e))))
+        (else
+          (secure_zero rk)
+          (dbuf_free rk)
+          (return er))))))
 
 (fn aes256_gcm_encrypt (params (read key32 (DynBuf U8)) (read iv12 (DynBuf U8)) (read aad (DynBuf U8)) (read pt (DynBuf U8)) (inout ct_out (DynBuf U8)) (inout tag16_out (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len iv12))
-    (let (w bad_iv) (ne32 il 12))
-    (if bad_iv (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (w pl) (dbuf_len pt))
-    (let (w pl_ok) (aes_gcm_check_len pl))
-    (let (w bad_pl) (notb pl_ok))
-    (if bad_pl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 240))
-    (let (w er) (aes256_expand_key (read key32) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (aes_gcm_crypt_core (read rk) 14 (read iv12) (read aad) (read pt) true (inout ct_out) (inout tag16_out))
-        (secure_zero rk)
-        (dbuf_free rk)
-        (return OkUnit))
-      (else
-        (secure_zero rk)
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len iv12))
+      (let (w bad_iv) (ne32 il 12))
+      (if bad_iv (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (w pl) (dbuf_len pt))
+      (let (w pl_ok) (aes_gcm_check_len pl))
+      (let (w bad_pl) (notb pl_ok))
+      (if bad_pl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 240))
+      (let (w er) (aes256_expand_key (read key32) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (aes_gcm_crypt_core (read rk) 14 (read iv12) (read aad) (read pt) true (inout ct_out) (inout tag16_out))
+          (secure_zero rk)
+          (dbuf_free rk)
+          (return OkUnit))
+        (else
+          (secure_zero rk)
+          (dbuf_free rk)
+          (return er))))))
 
 (fn aes256_gcm_decrypt (params (read key32 (DynBuf U8)) (read iv12 (DynBuf U8)) (read aad (DynBuf U8)) (read ct (DynBuf U8)) (read tag16 (DynBuf U8)) (inout pt_out (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w il) (dbuf_len iv12))
-    (let (w tl) (dbuf_len tag16))
-    (let (w bad_iv) (ne32 il 12))
-    (let (w bad_tl) (ne32 tl 16))
-    (let (w bad) (orb bad_iv bad_tl))
-    (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
-    (let (w cl) (dbuf_len ct))
-    (let (w cl_ok) (aes_gcm_check_len cl))
-    (let (w bad_cl) (notb cl_ok))
-    (if bad_cl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
-    (let (1 rk) (dbuf_new U8 240))
-    (let (w er) (aes256_expand_key (read key32) (inout rk)))
-    (let (w ok) (res_unit_is_ok er))
-    (if ok
-      (then
-        (let (1 ctag) (dbuf_new U8 16))
-        (let (1 tmp_pt) (dbuf_new U8 cl))
-        (aes_gcm_crypt_core (read rk) 14 (read iv12) (read aad) (read ct) false (inout tmp_pt) (inout ctag))
-        (secure_zero rk)
-        (dbuf_free rk)
-        (let (w match_t) (aes_ct_eq (read ctag) (read tag16)))
-        (secure_zero ctag)
-        (dbuf_free ctag)
-        (if match_t
-          (then
-            (dbuf_clear pt_out)
-            (buf_push_buf (inout pt_out) (read tmp_pt))
-            (secure_zero tmp_pt)
-            (dbuf_free tmp_pt)
-            (return OkUnit))
-          (else
-            (secure_zero tmp_pt)
-            (dbuf_free tmp_pt)
-            (dbuf_clear pt_out)
-            (let (w e) (ErrUnit ErrInvalid))
-            (return e))))
-      (else
-        (secure_zero rk)
-        (dbuf_free rk)
-        (return er)))))
+    (with_hardware_dit
+      (let (w il) (dbuf_len iv12))
+      (let (w tl) (dbuf_len tag16))
+      (let (w bad_iv) (ne32 il 12))
+      (let (w bad_tl) (ne32 tl 16))
+      (let (w bad) (orb bad_iv bad_tl))
+      (if bad (then (let (w e) (ErrUnit ErrInvalid)) (return e)) (else))
+      (let (w cl) (dbuf_len ct))
+      (let (w cl_ok) (aes_gcm_check_len cl))
+      (let (w bad_cl) (notb cl_ok))
+      (if bad_cl (then (let (w e) (ErrUnit ErrOverflow)) (return e)) (else))
+      (let (1 rk) (dbuf_new U8 240))
+      (let (w er) (aes256_expand_key (read key32) (inout rk)))
+      (let (w ok) (res_unit_is_ok er))
+      (if ok
+        (then
+          (let (1 ctag) (dbuf_new U8 16))
+          (let (1 tmp_pt) (dbuf_new U8 cl))
+          (aes_gcm_crypt_core (read rk) 14 (read iv12) (read aad) (read ct) false (inout tmp_pt) (inout ctag))
+          (secure_zero rk)
+          (dbuf_free rk)
+          (let (w match_t) (aes_ct_eq (read ctag) (read tag16)))
+          (secure_zero ctag)
+          (dbuf_free ctag)
+          (if match_t
+            (then
+              (dbuf_clear pt_out)
+              (buf_push_buf (inout pt_out) (read tmp_pt))
+              (secure_zero tmp_pt)
+              (dbuf_free tmp_pt)
+              (return OkUnit))
+            (else
+              (secure_zero tmp_pt)
+              (dbuf_free tmp_pt)
+              (dbuf_clear pt_out)
+              (let (w e) (ErrUnit ErrInvalid))
+              (return e))))
+        (else
+          (secure_zero rk)
+          (dbuf_free rk)
+          (return er))))))
