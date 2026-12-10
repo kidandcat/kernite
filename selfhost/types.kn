@@ -528,7 +528,8 @@
   ; program uses thread_join_try or thread_trap).
   (has_thread_trap Bool)
   (trap_ctr U32)
-  (loop_trap_marks (DynBuf U32)))
+  (loop_trap_marks (DynBuf U32))
+  (dit_ctr U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -628,7 +629,7 @@
         src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
         inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows borrow_frozen
         defers loop_defers false 4294967295 0 4294967295
-        false 0 loop_trap_marks))
+        false 0 loop_trap_marks 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -653,7 +654,7 @@
         src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
         inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows borrow_frozen
         defers loop_defers _ _ _ _
-        _ _ loop_trap_marks))
+        _ _ loop_trap_marks _))
     (dbuf_free loop_trap_marks)
     (dbuf_free scope_stack)
     (dbuf_free scope_borrows)
