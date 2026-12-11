@@ -5789,9 +5789,9 @@ if grep -Eq "_POSIX_C_SOURCE|<stdio\.h>|<stdlib\.h>" "$OUT_DIR/secret_asm_probe.
 fi
 for asm_mode in "O2" "strict"; do
     if [ "$asm_mode" = "O2" ]; then
-        $CC $CC_ARCH_FLAGS -O2 -S "$OUT_DIR/secret_asm_probe.c" -o "$OUT_DIR/secret_asm_probe_${asm_mode}.s"
+        $CC $CC_ARCH_FLAGS -O2 -fno-stack-protector -S "$OUT_DIR/secret_asm_probe.c" -o "$OUT_DIR/secret_asm_probe_${asm_mode}.s"
     else
-        $CC $CC_ARCH_FLAGS -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -S "$OUT_DIR/secret_asm_probe.c" -o "$OUT_DIR/secret_asm_probe_${asm_mode}.s"
+        $CC $CC_ARCH_FLAGS -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -fno-stack-protector -S "$OUT_DIR/secret_asm_probe.c" -o "$OUT_DIR/secret_asm_probe_${asm_mode}.s"
     fi
     python3 - "$OUT_DIR/secret_asm_probe_${asm_mode}.s" "$asm_mode" <<'PYEOF'
 import re, sys
@@ -5876,10 +5876,10 @@ target_triple="$($CC $CC_ARCH_FLAGS -dumpmachine 2>/dev/null || uname -m)"
 for asm_mode in "O2" "strict"; do
     if [ "$asm_mode" = "O2" ]; then
         # shellcheck disable=SC2086
-        $CC $CC_ARCH_FLAGS -O2 -S "$OUT_DIR/dit_asm_probe.c" -o "$OUT_DIR/dit_asm_probe_${asm_mode}.s"
+        $CC $CC_ARCH_FLAGS -O2 -fno-stack-protector -S "$OUT_DIR/dit_asm_probe.c" -o "$OUT_DIR/dit_asm_probe_${asm_mode}.s"
     else
         # shellcheck disable=SC2086
-        $CC $CC_ARCH_FLAGS -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -S "$OUT_DIR/dit_asm_probe.c" -o "$OUT_DIR/dit_asm_probe_${asm_mode}.s"
+        $CC $CC_ARCH_FLAGS -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -fno-stack-protector -S "$OUT_DIR/dit_asm_probe.c" -o "$OUT_DIR/dit_asm_probe_${asm_mode}.s"
     fi
     python3 - "$OUT_DIR/dit_asm_probe_${asm_mode}.s" "$asm_mode" "$target_triple" <<'PYEOF'
 import re, sys
@@ -5926,8 +5926,10 @@ if mode == "O2":
         assert re.search(r'\beor\b', cswap_txt) and re.search(r'\band\b', cswap_txt), f"[O2 arm64] fe_cswap missing 'eor'/'and':\n{cswap_txt}"
         for fn in ("fe_mul", "fe_sq"):
             mtxt = "\n".join(extract_fn(fn))
-            for ins in ("mul", "umulh", "adds", "adc", "extr"):
+            for ins in ("mul", "umulh", "adds", "adc"):
                 assert re.search(rf'\b{ins}\b', mtxt), f"[O2 arm64] {fn} missing '{ins}':\n{mtxt}"
+        rtxt = "\n".join(extract_fn("fe_reduce_128_chain"))
+        assert re.search(r'\bextr\b', rtxt), f"[O2 arm64] fe_reduce_128_chain missing 'extr':\n{rtxt}"
     elif "x86_64" in triple or "amd64" in triple:
         for fn in ("probe_dit_scope", "probe_dit_early_return"):
             txt = "\n".join(extract_fn(fn))
