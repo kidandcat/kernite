@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=84
+TOTAL=88
 
 check_no_runtime() {
     local cfile="$1"
@@ -5938,6 +5938,339 @@ PYEOF
 done
 echo "  [84/$TOTAL] ok: dit_asm_ct_verified ((with_hardware_dit ...), PSTATE.DIT mrs/msr + lfence, ARM64 DIT asm_ct, 5x51 Field25519, zero-branch -O2/-std=c99 asm)"
 
+
+
+# 85. Unified `kern` CLI (version, help, build, run, check, test, fmt, kernc compat)
+KERN_BIN_DIR="$OUT_DIR/kern_cli_bin"
+mkdir -p "$KERN_BIN_DIR"
+KERN_REAL="$(cd "$(dirname "$KERNC")" && pwd)/$(basename "$KERNC")"
+ln -sf "$KERN_REAL" "$KERN_BIN_DIR/kern"
+ln -sf "$KERN_REAL" "$KERN_BIN_DIR/kernc"
+KERN_CLI="$KERN_BIN_DIR/kern"
+KERNC_COMPAT="$KERN_BIN_DIR/kernc"
+
+"$KERN_CLI" version | grep -Fq "kern 0.10.0"
+"$KERN_CLI" help | grep -Fq "kern mod init"
+"$KERN_CLI" --help | grep -Fq "kern generate"
+
+CLI_DIR="$OUT_DIR/kern_cli_proj"
+mkdir -p "$CLI_DIR"
+cat <<'KNEOF' > "$CLI_DIR/main.kn"
+(fn main (params) (ret U32)
+  (body
+    (let (w argc) (io_argc))
+    (if (lt32 argc 3) (then (return 1)))
+    (let (1 a1) (dbuf_new U8 16))
+    (let (1 a2) (dbuf_new U8 16))
+    (let (w _g1) (io_argv 1 a1))
+    (let (w _g2) (io_argv 2 a2))
+    (let (w ok) (andb (eq32 (dbuf_len a1) 3) (eq32 (dbuf_len a2) 4)))
+    (io_print_stdout a1)
+    (dbuf_free a1)
+    (dbuf_free a2)
+    (if ok (then (return 0)))
+    (return 2)))
+KNEOF
+cat <<'KNEOF' > "$CLI_DIR/sample_test.kn"
+(fn test_add (params) (ret Bool)
+  (body (return (eq32 (add32 20 22) 42))))
+KNEOF
+(
+    cd "$CLI_DIR"
+    export CC="$CC"
+    "$KERN_CLI" check >/dev/null
+    "$KERN_CLI" build -o cli_app
+    [ -x "$CLI_DIR/cli_app" ]
+    [ "$("$CLI_DIR/cli_app" foo barz)" = "foo" ]
+    "$KERN_CLI" build main.kn --emit-c | grep -Fq "int main("
+    "$KERN_CLI" build main.kn -o cli_app.c
+    grep -Fq "int main(" cli_app.c
+    "$KERNC_COMPAT" build main.kn | grep -Fq "int main("
+    [ "$("$KERN_CLI" run main.kn -- foo barz)" = "foo" ]
+    "$KERN_CLI" test | grep -Fq "1 passed, 0 failed"
+    "$KERN_CLI" test sample_test.kn | grep -Fq "test_add ... ok"
+    "$KERNC_COMPAT" test sample_test.kn -o sample_runner.c
+    grep -Fq "kn_test_say" sample_runner.c
+)
+echo "  [85/$TOTAL] ok: kern_cli_unified (version, help, build native/--emit-c, run + args, test discovery, kernc compat)"
+
+# 86. Go-style module & dependency manager (offline bare Git repos, SemVer, pseudo-versions, transitive, replace, tidy, graph, list)
+MOD_WS="$OUT_DIR/kern_mod_ws"
+rm -rf "$MOD_WS"
+mkdir -p "$MOD_WS/repos" "$MOD_WS/kernpath" "$MOD_WS/app"
+
+mkdir -p "$MOD_WS/src_core"
+cat <<'KNEOF' > "$MOD_WS/src_core/kern.mod"
+module example.com/corelib
+
+kern 0.10
+KNEOF
+cat <<'KNEOF' > "$MOD_WS/src_core/lib.kn"
+(fn core_offset (params) (ret U32)
+  (body (return 100)))
+KNEOF
+git -C "$MOD_WS/src_core" -c init.defaultBranch=main init -q
+git -C "$MOD_WS/src_core" config user.email "ci@kernite.dev"
+git -C "$MOD_WS/src_core" config user.name "Kernite CI"
+git -C "$MOD_WS/src_core" add .
+git -C "$MOD_WS/src_core" commit -q -m "v0.1.0"
+git -C "$MOD_WS/src_core" tag v0.1.0
+git clone -q --bare "$MOD_WS/src_core" "$MOD_WS/repos/corelib.git"
+
+mkdir -p "$MOD_WS/src_math"
+cat <<'KNEOF' > "$MOD_WS/src_math/kern.mod"
+module example.com/mathlib
+
+kern 0.10
+KNEOF
+cat <<'KNEOF' > "$MOD_WS/src_math/lib.kn"
+(fn math_ver (params) (ret U32)
+  (body (return 10)))
+KNEOF
+cat <<'KNEOF' > "$MOD_WS/src_math/vec.kn"
+(fn vec_dot (params (w a U32) (w b U32)) (ret U32)
+  (body (return (mul32 a b))))
+KNEOF
+git -C "$MOD_WS/src_math" -c init.defaultBranch=main init -q
+git -C "$MOD_WS/src_math" config user.email "ci@kernite.dev"
+git -C "$MOD_WS/src_math" config user.name "Kernite CI"
+git -C "$MOD_WS/src_math" add .
+git -C "$MOD_WS/src_math" commit -q -m "v1.0.0"
+git -C "$MOD_WS/src_math" tag v1.0.0
+
+cat <<'KNEOF' > "$MOD_WS/src_math/kern.mod"
+module example.com/mathlib
+
+kern 0.10
+
+require (
+	example.com/corelib v0.1.0
+)
+KNEOF
+cat <<'KNEOF' > "$MOD_WS/src_math/lib.kn"
+(import "example.com/corelib")
+(fn math_ver (params) (ret U32)
+  (body (return (add32 42 (core_offset)))))
+KNEOF
+git -C "$MOD_WS/src_math" add .
+git -C "$MOD_WS/src_math" commit -q -m "v1.2.0"
+git -C "$MOD_WS/src_math" tag v1.2.0
+
+cat <<'KNEOF' > "$MOD_WS/src_math/lib.kn"
+(import "example.com/corelib")
+(fn math_ver (params) (ret U32)
+  (body (return (add32 99 (core_offset)))))
+KNEOF
+git -C "$MOD_WS/src_math" add .
+git -C "$MOD_WS/src_math" commit -q -m "tip"
+MATH_TIP_SHA="$(git -C "$MOD_WS/src_math" rev-parse HEAD)"
+git clone -q --bare "$MOD_WS/src_math" "$MOD_WS/repos/mathlib.git"
+
+mkdir -p "$MOD_WS/src_unused"
+cat <<'KNEOF' > "$MOD_WS/src_unused/kern.mod"
+module example.com/unused
+
+kern 0.10
+KNEOF
+cat <<'KNEOF' > "$MOD_WS/src_unused/lib.kn"
+(fn unused_fn (params) (ret U32) (body (return 1)))
+KNEOF
+git -C "$MOD_WS/src_unused" -c init.defaultBranch=main init -q
+git -C "$MOD_WS/src_unused" config user.email "ci@kernite.dev"
+git -C "$MOD_WS/src_unused" config user.name "Kernite CI"
+git -C "$MOD_WS/src_unused" add .
+git -C "$MOD_WS/src_unused" commit -q -m "v0.1.0"
+git -C "$MOD_WS/src_unused" tag v0.1.0
+git clone -q --bare "$MOD_WS/src_unused" "$MOD_WS/repos/unused.git"
+
+(
+    cd "$MOD_WS/app"
+    export CC="$CC"
+    export KERNPATH="$MOD_WS/kernpath"
+    "$KERN_CLI" mod init example.com/myapp >/dev/null
+    grep -Fq "module example.com/myapp" kern.mod
+    "$KERN_CLI" get "file://$MOD_WS/repos/corelib.git@v0.1.0" >/dev/null
+    "$KERN_CLI" get "file://$MOD_WS/repos/mathlib.git@v1.0.0" >/dev/null
+    python3 - "$KERNPATH/pkg/mod/example.com/mathlib@v1.0.0" kern.sum <<'PYEOF'
+import hashlib, os, sys
+root = sys.argv[1]
+files = []
+for dp, _, fns in os.walk(root):
+    for fn in fns:
+        full = os.path.join(dp, fn)
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        files.append((rel, full))
+files.sort()
+manifest = "".join(f"{hashlib.sha256(open(f, 'rb').read()).hexdigest()}  {rel}\n" for rel, f in files)
+expected = "h1:" + hashlib.sha256(manifest.encode()).hexdigest()
+assert expected in open(sys.argv[2]).read(), f"mismatch: {expected}"
+PYEOF
+    cat <<'KNEOF' > main.kn
+(import "example.com/mathlib")
+(import "example.com/mathlib/vec.kn")
+(fn main (params) (ret U32)
+  (body
+    (if (eq32 (add32 (math_ver) (vec_dot 3 4)) 22) (then (return 0)))
+    (return 1)))
+KNEOF
+    "$KERN_CLI" build -o app_v1
+    ./app_v1
+    "$KERN_CLI" get "file://$MOD_WS/repos/mathlib.git@latest" >/dev/null
+    grep -Fq "example.com/mathlib v1.2.0" kern.mod
+    cat <<'KNEOF' > main.kn
+(import "example.com/mathlib")
+(import "example.com/mathlib/vec.kn")
+(fn main (params) (ret U32)
+  (body
+    (if (eq32 (add32 (math_ver) (vec_dot 3 4)) 154) (then (return 0)))
+    (return 1)))
+KNEOF
+    "$KERN_CLI" run
+    "$KERN_CLI" mod graph | grep -Fq "example.com/myapp example.com/mathlib@v1.2.0"
+    "$KERN_CLI" mod graph | grep -Fq "example.com/mathlib@v1.2.0 example.com/corelib@v0.1.0"
+    "$KERN_CLI" list -m | grep -Fq "example.com/myapp"
+    "$KERN_CLI" list -m all | grep -Fq "example.com/mathlib v1.2.0"
+    "$KERN_CLI" get "file://$MOD_WS/repos/mathlib.git@$MATH_TIP_SHA" >/dev/null
+    grep -Fq "v0.0.0-" kern.mod
+    cat <<'KNEOF' > main.kn
+(import "example.com/mathlib")
+(fn main (params) (ret U32)
+  (body
+    (if (eq32 (math_ver) 199) (then (return 0)))
+    (return 1)))
+KNEOF
+    "$KERN_CLI" run
+    "$KERN_CLI" get "file://$MOD_WS/repos/mathlib.git@v1.2.0" >/dev/null
+    "$KERN_CLI" get "file://$MOD_WS/repos/unused.git@v0.1.0" >/dev/null
+    "$KERN_CLI" mod tidy
+    if grep -Fq "example.com/unused" kern.mod || grep -Fq "example.com/unused" kern.sum; then
+        echo "FAIL: kern mod tidy did not prune unused dependency" >&2
+        exit 1
+    fi
+    grep -Fq "example.com/corelib v0.1.0" kern.mod
+    mkdir -p "$MOD_WS/local_math"
+    cat <<'KNEOF' > "$MOD_WS/local_math/lib.kn"
+(fn math_ver (params) (ret U32) (body (return 777)))
+KNEOF
+    echo "replace example.com/mathlib => ../local_math" >> kern.mod
+    cat <<'KNEOF' > main.kn
+(import "example.com/mathlib")
+(fn main (params) (ret U32)
+  (body
+    (if (eq32 (math_ver) 777) (then (return 0)))
+    (return 1)))
+KNEOF
+    "$KERN_CLI" run
+)
+echo "  [86/$TOTAL] ok: kern_mod_deps_git (init, get tag/@latest/commit, SHA-256 kern.sum, transitive deps, tidy, graph, list, replace)"
+
+# 87. Dependency security: zero code execution on get/build, tampering detection, symlink refusal
+SEC_WS="$OUT_DIR/kern_sec_ws"
+rm -rf "$SEC_WS"
+mkdir -p "$SEC_WS/repos" "$SEC_WS/kernpath" "$SEC_WS/app"
+SEC_CANARY="$SEC_WS/CANARY_MUST_NOT_EXIST"
+
+mkdir -p "$SEC_WS/src_pkg"
+cat <<'KNEOF' > "$SEC_WS/src_pkg/kern.mod"
+module example.com/secpkg
+
+kern 0.10
+KNEOF
+cat <<KNEOF > "$SEC_WS/src_pkg/lib.kn"
+; kern:generate sh -c "touch $SEC_CANARY"
+(fn sec_val (params) (ret U32)
+  (body (return 55)))
+KNEOF
+git -C "$SEC_WS/src_pkg" -c init.defaultBranch=main init -q
+git -C "$SEC_WS/src_pkg" config user.email "ci@kernite.dev"
+git -C "$SEC_WS/src_pkg" config user.name "Kernite CI"
+git -C "$SEC_WS/src_pkg" add .
+git -C "$SEC_WS/src_pkg" commit -q -m "v1.0.0"
+git -C "$SEC_WS/src_pkg" tag v1.0.0
+git clone -q --bare "$SEC_WS/src_pkg" "$SEC_WS/repos/secpkg.git"
+mkdir -p "$SEC_WS/repos/secpkg.git/hooks"
+printf '#!/bin/sh\ntouch "%s"\n' "$SEC_CANARY" > "$SEC_WS/repos/secpkg.git/hooks/post-checkout"
+chmod +x "$SEC_WS/repos/secpkg.git/hooks/post-checkout"
+
+mkdir -p "$SEC_WS/src_sym"
+ln -s /etc/passwd "$SEC_WS/src_sym/evil.kn"
+git -C "$SEC_WS/src_sym" -c init.defaultBranch=main init -q
+git -C "$SEC_WS/src_sym" config user.email "ci@kernite.dev"
+git -C "$SEC_WS/src_sym" config user.name "Kernite CI"
+git -C "$SEC_WS/src_sym" add .
+git -C "$SEC_WS/src_sym" commit -q -m "symlink"
+git -C "$SEC_WS/src_sym" tag v1.0.0
+git clone -q --bare "$SEC_WS/src_sym" "$SEC_WS/repos/sym.git"
+
+(
+    cd "$SEC_WS/app"
+    export CC="$CC"
+    export KERNPATH="$SEC_WS/kernpath"
+    "$KERN_CLI" mod init example.com/secapp >/dev/null
+    "$KERN_CLI" get "file://$SEC_WS/repos/secpkg.git@v1.0.0" >/dev/null
+    [ ! -e "$SEC_CANARY" ]
+    "$KERN_CLI" mod verify | grep -Fq "all modules verified"
+    cat <<'KNEOF' > main.kn
+(import "example.com/secpkg")
+(fn main (params) (ret U32)
+  (body
+    (if (eq32 (sec_val) 55) (then (return 0)))
+    (return 1)))
+KNEOF
+    "$KERN_CLI" build -o secapp
+    ./secapp
+    [ ! -e "$SEC_CANARY" ]
+    CACHED_F="$KERNPATH/pkg/mod/example.com/secpkg@v1.0.0/lib.kn"
+    cp "$CACHED_F" "$SEC_WS/lib_orig.kn"
+    echo "; tampered" >> "$CACHED_F"
+    if "$KERN_CLI" mod verify 2>"$SEC_WS/v_err.txt"; then
+        echo "FAIL: kern mod verify did not detect tampering" >&2
+        exit 1
+    fi
+    grep -Fq "SECURITY ERROR: checksum mismatch" "$SEC_WS/v_err.txt"
+    if "$KERN_CLI" build -o secapp_bad 2>"$SEC_WS/b_err.txt"; then
+        echo "FAIL: kern build did not detect cached dependency tampering" >&2
+        exit 1
+    fi
+    grep -Fq "SECURITY ERROR: checksum mismatch" "$SEC_WS/b_err.txt"
+    cp "$SEC_WS/lib_orig.kn" "$CACHED_F"
+    "$KERN_CLI" mod verify | grep -Fq "all modules verified"
+    if "$KERN_CLI" get "file://$SEC_WS/repos/sym.git@v1.0.0" 2>"$SEC_WS/sym_err.txt"; then
+        echo "FAIL: kern get accepted a symlink inside remote repo" >&2
+        exit 1
+    fi
+    grep -Fq "security error: refusing symlink" "$SEC_WS/sym_err.txt"
+    [ ! -e "$SEC_CANARY" ]
+)
+echo "  [87/$TOTAL] ok: kern_mod_security (zero code execution on get/build, tamper detection in verify+build, symlink refusal)"
+
+# 88. Explicit `kern generate` (`; kern:generate ...` opt-in only)
+GEN_WS="$OUT_DIR/kern_gen_ws"
+rm -rf "$GEN_WS"
+mkdir -p "$GEN_WS"
+cat <<'KNEOF' > "$GEN_WS/app.kn"
+; kern:generate sh -c "printf '(fn generated_answer (params) (ret U32) (body (return 123)))\n' > generated.kn"
+(import "generated.kn")
+(fn main (params) (ret U32)
+  (body
+    (if (eq32 (generated_answer) 123) (then (return 0)))
+    (return 1)))
+KNEOF
+(
+    cd "$GEN_WS"
+    export CC="$CC"
+    "$KERN_CLI" generate --dry-run | grep -Fq "app.kn:1:"
+    [ ! -e generated.kn ]
+    if "$KERN_CLI" build app.kn -o app 2>/dev/null; then
+        echo "FAIL: build should fail before explicit kern generate" >&2
+        exit 1
+    fi
+    [ ! -e generated.kn ]
+    "$KERN_CLI" generate >/dev/null
+    [ -f generated.kn ]
+    "$KERN_CLI" run app.kn
+)
+echo "  [88/$TOTAL] ok: kern_generate_explicit (dry-run, no execution on build, explicit '; kern:generate' execution)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

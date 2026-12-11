@@ -3,17 +3,17 @@
 [![CI](https://github.com/kidandcat/kernite/actions/workflows/ci.yml/badge.svg)](https://github.com/kidandcat/kernite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Kernite (`v0.10.0`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its compiler (`kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
+**Kernite (`v0.10.0`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its unified self-hosted toolchain (`kern`, backward-compatible with `kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
 
 > **Case study & benchmarks:** [Rewriting a Production Rust Server in My Own Language](https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html) — head-to-head benchmarks of a real production game backend and deterministic simulator rewritten from Rust (Axum + Tokio + SQLx + SQLite) to pure Kernite.
 
 ## Overview
 
 * **Self-hosted C99 seed (`bootstrap/kernc.c`)**: builds `stage0` directly with any ISO C99 compiler (`cc`, `gcc`, `clang`, or `zig cc`) with zero external toolchain dependencies;
-* **Self-hosted compiler (`selfhost/`, 11 modules, 23,092 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, and C99 backend;
+* **Self-hosted compiler & unified toolchain (`selfhost/`, 13 modules, 26,627 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
 * **Built-in standard library (`std/`, 29 modules, 28,400 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
 * **Type- & hardware-hardened constant-time cryptography (`(Secret T)`, `with_hardware_dit`, `asm_ct`, `E0901`)**: compile-time taint tracking rejects branching (`if`/`while`/`match`/`for`), memory indexing (`at`/`dbuf_get`/`arr_get`), division/modulo, secret shift counts, and implicit public leaks on `(Secret U8|U16|U32|U64)` and `(DynBuf (Secret U8))`, complemented by `(with_hardware_dit body...)` (ARMv8.4-A `PSTATE.DIT` `mrs`/`msr dit, #1` with LIFO restore on every exit including `return`/`break`/`continue`/`try`/`thread_trap`, `lfence` on `x86_64`, and pure C99 fallback), compile-time whitelisted ARM64 DIT `(asm_ct ...)` blocks (powering 5×51-bit `Field25519` `fe_mul`/`fe_sq`/`fe_cswap`/`fe_cmov` with zero heap and ~40–50× X25519 speedup), branchless `ct_barrier`/`ct_eq`/`ct_ne`/`ct_lt`/`ct_is_zero`/`ct_select`/`ct_cmov`, and DSE-immune `secure_zero`;
-* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,618,432 bytes**, SHA-256 `0a9a96420ad6c56f316e58888a61c2c2fc80cb5505b65365f6ef7341bc3437c5`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,913,907 bytes**, SHA-256 `b5892840b6f640a8e0e657e58b7e82e598661a305879a15131571af1c9eda9c5`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Core capabilities:
 
@@ -31,7 +31,7 @@ Only an ISO C99 compiler is required (`cc`, `gcc`, `clang`, or `zig cc`):
 git clone https://github.com/kidandcat/kernite.git
 cd kernite
 
-# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 84 test groups
+# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 88 test groups
 ./bootstrap.sh
 
 # Compile and run a zero-runtime example (erased bounds proof -> minimal C99)
@@ -47,20 +47,36 @@ cc -std=c99 -O2 bootstrap/kernc.c -o kernc
 ./kernc check examples/proofs.kn
 ```
 
-### Compiler CLI (`kernc`)
+### Unified CLI (`kern`) & Go-Style Dependency Manager
+
+`./bootstrap.sh` builds `build/stage2` and creates both `build/kern` (unified developer CLI) and `build/kernc` (backward-compatible C99-emitting compiler). See [`docs/cli-and-modules.md`](docs/cli-and-modules.md) for the full specification of `kern`, `kern.mod`, `kern.sum`, and the zero-code-execution security model.
 
 ```sh
-./build/kernc check examples/proofs.kn              # type, linearity, borrow, and proof check
-./build/kernc check --json examples/proofs.kn       # machine-readable JSON diagnostics
-./build/kernc explain E0601                         # explanation and fix for an error code
-./build/kernc sig std/str.kn                        # declarations with parameter modes (bodies omitted)
-./build/kernc doc std/map.kn strmap_                # signatures + doc comments filtered by prefix
-./build/kernc fmt --check selfhost/*.kn std/*.kn    # check canonical layout (-w rewrites in place)
-./build/kernc test tests/unit/std_str_test.kn -o t.c && cc -std=c99 -O2 t.c -o t && ./t
-./build/kernc build examples/set_pixel.kn -o set_pixel.c
-./build/kernc lsp                                   # Language Server (JSON-RPC over stdin/stdout)
+# Build, run, check, test, format, and inspect
+./build/kern version                                # toolchain version
+./build/kern build examples/set_pixel.kn -o app     # native binary (use --emit-c or -o out.c for C99)
+./build/kern run examples/set_pixel.kn -- arg1      # compile, run with args, and clean up
+./build/kern check [--json] examples/proofs.kn      # type, linearity, borrow, and proof check
+./build/kern test [tests/unit/std_str_test.kn]      # run test_* (or discover *_test.kn)
+./build/kern fmt --check selfhost/*.kn std/*.kn     # canonical layout (-w rewrites in place)
+./build/kern sig std/str.kn                         # declarations with parameter modes
+./build/kern doc std/map.kn strmap_                 # signatures + doc comments filtered by prefix
+./build/kern explain E0601                          # explanation and fix for an error code
+./build/kern lsp                                    # Language Server (JSON-RPC over stdin/stdout)
 
-# Run the full shell test suite against an existing compiler binary
+# Go-style modules & dependencies (zero code execution on get/build; SHA-256 verified)
+./build/kern mod init example.com/myapp             # initialize kern.mod
+./build/kern get github.com/user/lib@v1.2.0         # fetch Git dep (tag, @latest, or commit SHA)
+./build/kern mod tidy                               # sync kern.mod & kern.sum with source imports
+./build/kern mod verify                             # verify cached deps against kern.sum SHA-256
+./build/kern mod graph                              # print module dependency graph
+./build/kern list [-m [all]]                        # list current module and dependencies
+
+# Explicit opt-in code generation (never runs during get or build)
+./build/kern generate [-n|--dry-run] [path...]      # execute '; kern:generate <cmd>' directives
+
+# Backward-compatible C99 compiler interface & full test suite
+./build/kernc build examples/set_pixel.kn -o set_pixel.c
 ./tests/run_tests.sh ./build/kernc
 ```
 
@@ -153,7 +169,7 @@ Live HTTPS verification against real production servers (`api.steampowered.com`,
 | [`examples/parallel_bench.kn`](examples/parallel_bench.kn) | Multi-core benchmark using `thread_scope` zero-copy `read` borrows and `par_reduce_u64` scaling across CPU cores. | builds & runs |
 | `tests/fail/*.kn` | 71 negative programs testing compile-time rejection of linearity violations, **20 constant-time `(Secret T)` & `asm_ct` `E0901` violations** (branching `if`/`while`/`match`, indexing `at`/`dbuf_get`/`arr_get`, `div`/`mod`, secret shift counts, implicit secret/public mixing/casts, and `asm_ct` branches `cbz`/`cbnz`/`b.eq`, divisions `udiv`/`sdiv`, memory loads `ldr [...]`, variable register shifts, and secret-to-public output leaks), `defer` double-free/use-after-free/wrong LIFO order, `DynBuf` indexed borrow aliasing, generic `fn` inference/linearity/recursion limits, `const` mutation, named struct/unpack errors, `DynBuf`/`File`/`Handle`/`Sender`/`Receiver` leaks, use-after-spawn, scope borrow mutation, non-exhaustive `match`, unproven array indexing, and non-termination. | 71/71 rejected |
 | `tests/unit/*.kn` | 28 native unit test suites run with `kernc test`: `std_str_test.kn`, `ints_test.kn`, `generics_test.kn`, `fn_test.kn`, `f64_test.kn`, `deflate_test.kn`, `regex_test.kn`, `pki_test.kn`, `https_test.kn`, `poll_test.kn`, `env_test.kn`, `ws_test.kn`, `db_opt_test.kn`, `thread_test.kn`, `drop_test.kn`, `http_smuggling_test.kn`, `defer_test.kn`, `gen_fn_test.kn`, `dbuf_borrow_test.kn`, `for_range_test.kn`, `const_named_test.kn`, `db_overflow_vacuum_test.kn`, `net_http_client_test.kn`, `thread_trap_test.kn`, `wss_test.kn`, `compress_http_test.kn`, `secret_ct_test.kn`, and `dit_asm_ct_test.kn`. | all ok |
-| [`tests/run_tests.sh`](tests/run_tests.sh) | Full shell suite (**84/84 test groups**) covering the compiler kernel, logic/universes/inductives, QTT+MVS safety, **type- & hardware-hardened constant-time `(Secret T)` + `(with_hardware_dit ...)` + verified ARM64 `PSTATE.DIT` `(asm_ct ...)` + 5×51-bit `Field25519` + `E0901` + `-O2`/`-std=c99` branchless assembly & DSE-immune `secure_zero` verification**, QTT-verified `defer`, monomorphized generic `fn`s, indexed `DynBuf` borrows (`(at buf i)` & `dbuf_borrow_read`/`dbuf_borrow_mut`), range `for` loops, module `const` & named struct/unpack, runtime safety & per-thread `KN_TRAP` isolation (`thread_join_try`), multi-error JSON diagnostics, automatic ANF, `try`, canonical `fmt`, `kernc test`, `kernc lsp`, MCP server, integers, `F64`, `Nat` soundness, first-class `Fn`/closures, all 29 `std/` modules (including diamond-import `std_all`, 36 linearity negatives, overflow rows/KV & `VACUUM` stress/crash tests, production HTTP/HTTPS clients & `ConnTracker`, `std/compress.kn` DEFLATE/gzip/Zstandard + Python `gzip`/`zstd` interop, `ws://` & `wss://` over TLS 1.3, PKI/poll/DB), and 26 compile-time concurrency negatives + multithreading tests. Verified under `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan** (`84/84`), **TSan** (`0 data races`), and `leaks --atExit` (`0 leaks`). | 84/84 OK |
+| [`tests/run_tests.sh`](tests/run_tests.sh) | Full shell suite (**88/88 test groups**) covering the compiler kernel, logic/universes/inductives, QTT+MVS safety, **type- & hardware-hardened constant-time `(Secret T)` + `(with_hardware_dit ...)` + verified ARM64 `PSTATE.DIT` `(asm_ct ...)` + 5×51-bit `Field25519` + `E0901` + `-O2`/`-std=c99` branchless assembly & DSE-immune `secure_zero` verification**, QTT-verified `defer`, monomorphized generic `fn`s, indexed `DynBuf` borrows (`(at buf i)` & `dbuf_borrow_read`/`dbuf_borrow_mut`), range `for` loops, module `const` & named struct/unpack, runtime safety & per-thread `KN_TRAP` isolation (`thread_join_try`), multi-error JSON diagnostics, automatic ANF, `try`, canonical `fmt`, `kernc test`, `kernc lsp`, MCP server, integers, `F64`, `Nat` soundness, first-class `Fn`/closures, all 29 `std/` modules (including diamond-import `std_all`, 36 linearity negatives, overflow rows/KV & `VACUUM` stress/crash tests, production HTTP/HTTPS clients & `ConnTracker`, `std/compress.kn` DEFLATE/gzip/Zstandard + Python `gzip`/`zstd` interop, `ws://` & `wss://` over TLS 1.3, PKI/poll/DB), and 26 compile-time concurrency negatives + multithreading tests. plus unified `kern` CLI, offline Git dependency manager (`kern.mod`/`kern.sum`/SemVer/pseudo-versions/transitive deps/`replace`/`tidy`/`graph`/`list`), zero-code-execution/tampering/symlink security, and explicit `kern generate` (groups 85–88). Verified under `-std=c99 -Wall -Werror -pedantic -O2`, **ASan+UBSan**, **TSan** (`0 data races`), and `leaks --atExit` (`0 leaks`). | 88/88 OK |
 
 ## Language Reference
 

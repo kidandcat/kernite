@@ -2,6 +2,8 @@
 (import "fmt.kn")
 (import "generic.kn")
 (import "lsp.kn")
+(import "mod.kn")
+(import "cli.kn")
 
 (struct FieldTypeRes (val U32) (ct_span U32))
 
@@ -623,8 +625,12 @@
     (let (w _u_nrp_hdr) (get c used_net_reuseport))
     (let (w _u_flock_hdr) (get c used_file_lock))
     (let (w _posix_3) (orb (orb _u_thr_hdr _u_tcpu_hdr) (orb _u_tslp_hdr _u_tyld_hdr)))
-    (let (w _need_posix) (orb (orb (orb _posix_1 _posix_2) (orb _u_sig_hdr _posix_3)) _u_flock_hdr))
-    (if _need_posix (then (buf_push_str (inout (field c out_c)) "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200112L\n#endif\n")) (else))
+    (let (w _u_ossys) (get c os_sys_used))
+    (let (w _u_ossys_any) (ne32 _u_ossys 0))
+    (let (w _need_posix) (orb (orb (orb _posix_1 _posix_2) (orb _u_sig_hdr _posix_3)) (orb _u_flock_hdr _u_ossys_any)))
+    (if _u_ossys_any
+      (then (buf_push_str (inout (field c out_c)) "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n"))
+      (else (if _need_posix (then (buf_push_str (inout (field c out_c)) "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200112L\n#endif\n")) (else))))
     (if (orb (orb _u_tcpu_hdr _u_nrp_hdr) (orb _u_fsync_hdr _u_flock_hdr)) (then (buf_push_str (inout (field c out_c)) "#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE 1\n#endif\n")))
     (if (orb (orb _u_tcpu_hdr _u_nrp_hdr) _u_flock_hdr) (then (buf_push_str (inout (field c out_c)) "#if defined(__linux__) && !defined(_DEFAULT_SOURCE)\n#define _DEFAULT_SOURCE 1\n#endif\n")))
     (buf_push_str (inout (field c out_c)) "#include <stdint.h>\n#include <stdbool.h>\n")
@@ -634,7 +640,8 @@
     (let (w _f64_stdio) (ne32 (and32 _u_f64 393216) 0))
     (let (w _f64_stdlib) (ne32 (and32 _u_f64 1572864) 0))
     (let (w _a123) (get c used_file))
-    (let (w _a123b) (orb (orb _a123 _u_net_hdr) _f64_stdio))
+    (let (w _ossys_exec) (ne32 (and32 _u_ossys 48) 0))
+    (let (w _a123b) (orb (orb (orb _a123 _u_net_hdr) _f64_stdio) _ossys_exec))
     (if _a123b (then (buf_push_str (inout (field c out_c)) "#include <stdio.h>\n")) (else))
     (let (w _a124) (dbuf_len (field c dbuf_types)))
     (let (w _a125) (gt32 _a124 0))
@@ -665,7 +672,23 @@
     (if _u_flock_hdr (then (buf_push_str (inout (field c out_c)) "#include <sys/file.h>\n")))
     (if _u_sig_hdr (then (buf_push_str (inout (field c out_c)) "#include <signal.h>\n#include <string.h>\n")))
     (let (w _un_1) (orb _u_fsync_hdr _u_trunc_hdr))
-    (let (w _need_unistd) (orb (orb _u_net_hdr _un_1) _u_tcpu_hdr))
+    (let (w _ossys_stat) (ne32 (and32 _u_ossys 14) 0))
+    (let (w _ossys_dir) (ne32 (and32 _u_ossys 8) 0))
+    (let (w _ossys_str) (ne32 (and32 _u_ossys 56) 0))
+    (let (w _ossys_err) (ne32 (and32 _u_ossys 51) 0))
+    (if (andb _ossys_str (notb (orb (orb _u_net_hdr _u_sig_hdr) (ne32 (and32 _u_f64 6) 0))))
+      (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n")))
+    (if (andb _ossys_err (notb (orb _u_net_hdr (orb _u_tslp_hdr _u_flock_hdr))))
+      (then (buf_push_str (inout (field c out_c)) "#include <errno.h>\n")))
+    (if (andb (orb _ossys_stat _ossys_exec) (notb _u_net_hdr))
+      (then (buf_push_str (inout (field c out_c)) "#include <sys/types.h>\n")))
+    (if _ossys_stat (then (buf_push_str (inout (field c out_c)) "#include <sys/stat.h>\n")))
+    (if _ossys_dir (then (buf_push_str (inout (field c out_c)) "#include <dirent.h>\n")))
+    (if _ossys_exec (then (buf_push_str (inout (field c out_c)) "#include <sys/wait.h>\n")))
+    (if (andb (ne32 (and32 _u_ossys 16) 0) (notb (get c used_net_poll)))
+      (then (buf_push_str (inout (field c out_c)) "#include <poll.h>\n")))
+    (let (w _un_1) (orb _u_fsync_hdr _u_trunc_hdr))
+    (let (w _need_unistd) (orb (orb (orb _u_net_hdr _un_1) _u_tcpu_hdr) (ne32 (and32 _u_ossys 49) 0)))
     (if _need_unistd (then (buf_push_str (inout (field c out_c)) "#include <unistd.h>\n")) (else))
     (buf_push_buf (inout (field c out_c)) (read (field c c_includes_c)))
     (dbuf_push (field c out_c) '\n')
@@ -896,6 +919,27 @@
     (if (ne32 (and32 _u_f64 1048576) 0)
       (then
         (buf_push_str (inout (field c out_c)) "static inline double kn_f64_parse(const DynBuf_uint8_t* restrict b, uint32_t off, uint32_t len) {\n    double v = 0.0;\n    return kn_f64_parse_raw(b, off, len, &v) ? v : 0.0;\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 1) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_getcwd(DynBuf_uint8_t* restrict out) {\n    size_t cap = 256u;\n    for (;;) {\n        char* buf = (char*)malloc(cap);\n        if (!buf) KN_TRAP();\n        if (getcwd(buf, cap) != NULL) {\n            for (size_t i = 0u; buf[i] != '\\0'; i++) DynBuf_uint8_t_push(out, (uint8_t)(unsigned char)buf[i]);\n            free(buf);\n            return true;\n        }\n        int e = errno;\n        free(buf);\n        if (e != ERANGE || cap >= 65536u) return false;\n        cap *= 2u;\n    }\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 2) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_mkdir(const DynBuf_uint8_t* restrict path) {\n    if (path->len == 0u) return false;\n    char* p = (char*)malloc((size_t)path->len + 1u);\n    if (!p) KN_TRAP();\n    for (uint32_t i = 0u; i < path->len; i++) {\n        if (path->data[i] == 0u) { free(p); return false; }\n        p[i] = (char)path->data[i];\n    }\n    p[path->len] = '\\0';\n    int rc = mkdir(p, (mode_t)0755);\n    if (rc == 0) { free(p); return true; }\n    if (errno == EEXIST) {\n        struct stat st;\n        bool is_dir = (stat(p, &st) == 0 && S_ISDIR(st.st_mode));\n        free(p);\n        return is_dir;\n    }\n    free(p);\n    return false;\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 4) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_stat_kind(const DynBuf_uint8_t* restrict path) {\n    if (path->len == 0u) return 0u;\n    char* p = (char*)malloc((size_t)path->len + 1u);\n    if (!p) KN_TRAP();\n    for (uint32_t i = 0u; i < path->len; i++) {\n        if (path->data[i] == 0u) { free(p); return 0u; }\n        p[i] = (char)path->data[i];\n    }\n    p[path->len] = '\\0';\n    struct stat st;\n    int rc = stat(p, &st);\n    free(p);\n    if (rc != 0) return 0u;\n    if (S_ISREG(st.st_mode)) return 1u;\n    if (S_ISDIR(st.st_mode)) return 2u;\n    return 3u;\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 8) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_list_dir(const DynBuf_uint8_t* restrict path, DynBuf_uint8_t* restrict out) {\n    if (path->len == 0u) return false;\n    size_t plen = (size_t)path->len;\n    char* p = (char*)malloc(plen + 1u);\n    if (!p) KN_TRAP();\n    for (size_t i = 0u; i < plen; i++) {\n        if (path->data[i] == 0u) { free(p); return false; }\n        p[i] = (char)path->data[i];\n    }\n    p[plen] = '\\0';\n    DIR* d = opendir(p);\n    if (!d) { free(p); return false; }\n    struct dirent* ent;\n    while ((ent = readdir(d)) != NULL) {\n        const char* nm = ent->d_name;\n        if (nm[0] == '.' && (nm[1] == '\\0' || (nm[1] == '.' && nm[2] == '\\0'))) continue;\n        size_t nlen = strlen(nm);\n        char* full = (char*)malloc(plen + 1u + nlen + 1u);\n        if (!full) { (void)closedir(d); free(p); KN_TRAP(); }\n        memcpy(full, p, plen);\n        size_t pos = plen;\n        if (pos > 0u && full[pos - 1u] != '/') full[pos++] = '/';\n        memcpy(full + pos, nm, nlen);\n        full[pos + nlen] = '\\0';\n        struct stat st;\n        uint8_t kind = (uint8_t)'o';\n        if (lstat(full, &st) == 0) {\n            if (S_ISLNK(st.st_mode)) kind = (uint8_t)'l';\n            else if (S_ISREG(st.st_mode)) kind = (uint8_t)'f';\n            else if (S_ISDIR(st.st_mode)) kind = (uint8_t)'d';\n        }\n        free(full);\n        DynBuf_uint8_t_push(out, kind);\n        DynBuf_uint8_t_push(out, (uint8_t)'\\t');\n        for (size_t i = 0u; i < nlen; i++) DynBuf_uint8_t_push(out, (uint8_t)(unsigned char)nm[i]);\n        DynBuf_uint8_t_push(out, (uint8_t)'\\n');\n    }\n    (void)closedir(d);\n    free(p);\n    return true;\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 48) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline char** kn_os_parse_argv(const DynBuf_uint8_t* restrict argv_nul, char** out_buf) {\n    *out_buf = NULL;\n    if (argv_nul->len == 0u) return NULL;\n    size_t len = (size_t)argv_nul->len;\n    char* copy = (char*)malloc(len + 1u);\n    if (!copy) KN_TRAP();\n    memcpy(copy, argv_nul->data, len);\n    copy[len] = '\\0';\n    size_t argc = 0u;\n    size_t i = 0u;\n    while (i < len) {\n        argc++;\n        while (i < len && copy[i] != '\\0') i++;\n        if (i < len) i++;\n    }\n    if (argc == 0u) { free(copy); return NULL; }\n    char** argv = (char**)malloc((argc + 1u) * sizeof(char*));\n    if (!argv) { free(copy); KN_TRAP(); }\n    size_t idx = 0u;\n    i = 0u;\n    while (i < len) {\n        argv[idx++] = copy + i;\n        while (i < len && copy[i] != '\\0') i++;\n        if (i < len) i++;\n    }\n    argv[idx] = NULL;\n    *out_buf = copy;\n    return argv;\n}\n\nstatic inline uint32_t kn_os_wait_rc(pid_t pid) {\n    int status = 0;\n    pid_t wr;\n    do {\n        wr = waitpid(pid, &status, 0);\n    } while (wr < 0 && errno == EINTR);\n    if (wr < 0) return 255u;\n    if (WIFEXITED(status)) return (uint32_t)(WEXITSTATUS(status) & 0xFF);\n    if (WIFSIGNALED(status)) return (uint32_t)(128 + (WTERMSIG(status) & 0x7F));\n    return 255u;\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 16) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_exec(const DynBuf_uint8_t* restrict argv_nul, const DynBuf_uint8_t* restrict cwd, DynBuf_uint8_t* restrict out_stdout, DynBuf_uint8_t* restrict out_stderr) {\n    char* copy = NULL;\n    char** argv = kn_os_parse_argv(argv_nul, &copy);\n    if (!argv) return 255u;\n    char* cdir = NULL;\n    if (cwd->len > 0u) {\n        cdir = (char*)malloc((size_t)cwd->len + 1u);\n        if (!cdir) { free(argv); free(copy); KN_TRAP(); }\n        for (uint32_t i = 0u; i < cwd->len; i++) {\n            if (cwd->data[i] == 0u) { free(cdir); free(argv); free(copy); return 255u; }\n            cdir[i] = (char)cwd->data[i];\n        }\n        cdir[cwd->len] = '\\0';\n    }\n    int p_out[2];\n    int p_err[2];\n    if (pipe(p_out) != 0) { free(cdir); free(argv); free(copy); return 255u; }\n    if (pipe(p_err) != 0) { (void)close(p_out[0]); (void)close(p_out[1]); free(cdir); free(argv); free(copy); return 255u; }\n    (void)fflush(stdout);\n    (void)fflush(stderr);\n    pid_t pid = fork();\n    if (pid < 0) {\n        (void)close(p_out[0]); (void)close(p_out[1]);\n        (void)close(p_err[0]); (void)close(p_err[1]);\n        free(cdir); free(argv); free(copy);\n        return 255u;\n    }\n    if (pid == 0) {\n        (void)close(p_out[0]);\n        (void)close(p_err[0]);\n        (void)dup2(p_out[1], STDOUT_FILENO);\n        (void)dup2(p_err[1], STDERR_FILENO);\n        (void)close(p_out[1]);\n        (void)close(p_err[1]);\n        if (cdir && chdir(cdir) != 0) _exit(126);\n        (void)execvp(argv[0], argv);\n        _exit(127);\n    }\n    (void)close(p_out[1]);\n    (void)close(p_err[1]);\n    free(cdir); free(argv); free(copy);\n    struct pollfd pfds[2];\n    pfds[0].fd = p_out[0]; pfds[0].events = POLLIN; pfds[0].revents = 0;\n    pfds[1].fd = p_err[0]; pfds[1].events = POLLIN; pfds[1].revents = 0;\n    int open_cnt = 2;\n    uint8_t chunk[4096];\n    while (open_cnt > 0) {\n        int pr = poll(pfds, (nfds_t)2, -1);\n        if (pr < 0) {\n            if (errno == EINTR) continue;\n            break;\n        }\n        for (int k = 0; k < 2; k++) {\n            if (pfds[k].fd < 0) continue;\n            if ((pfds[k].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {\n                ssize_t got = read(pfds[k].fd, chunk, sizeof(chunk));\n                if (got > 0) {\n                    DynBuf_uint8_t* dst = (k == 0) ? out_stdout : out_stderr;\n                    for (ssize_t bi = 0; bi < got; bi++) DynBuf_uint8_t_push(dst, chunk[bi]);\n                } else if (got == 0 || (got < 0 && errno != EINTR)) {\n                    (void)close(pfds[k].fd);\n                    pfds[k].fd = -1;\n                    open_cnt--;\n                }\n            }\n        }\n    }\n    if (pfds[0].fd >= 0) (void)close(pfds[0].fd);\n    if (pfds[1].fd >= 0) (void)close(pfds[1].fd);\n    return kn_os_wait_rc(pid);\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 32) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_exec_inherit(const DynBuf_uint8_t* restrict argv_nul, const DynBuf_uint8_t* restrict cwd) {\n    char* copy = NULL;\n    char** argv = kn_os_parse_argv(argv_nul, &copy);\n    if (!argv) return 255u;\n    char* cdir = NULL;\n    if (cwd->len > 0u) {\n        cdir = (char*)malloc((size_t)cwd->len + 1u);\n        if (!cdir) { free(argv); free(copy); KN_TRAP(); }\n        for (uint32_t i = 0u; i < cwd->len; i++) {\n            if (cwd->data[i] == 0u) { free(cdir); free(argv); free(copy); return 255u; }\n            cdir[i] = (char)cwd->data[i];\n        }\n        cdir[cwd->len] = '\\0';\n    }\n    (void)fflush(stdout);\n    (void)fflush(stderr);\n    pid_t pid = fork();\n    if (pid < 0) {\n        free(cdir); free(argv); free(copy);\n        return 255u;\n    }\n    if (pid == 0) {\n        if (cdir && chdir(cdir) != 0) _exit(126);\n        (void)execvp(argv[0], argv);\n        _exit(127);\n    }\n    free(cdir); free(argv); free(copy);\n    return kn_os_wait_rc(pid);\n}\n\n")))
     (if (get c used_os_getenv)
       (then
         (buf_push_str (inout (field c out_c)) "static inline bool kn_os_getenv(const DynBuf_uint8_t* restrict name, DynBuf_uint8_t* restrict out) {\n    size_t n = (size_t)name->len;\n    size_t i;\n    char* nm = (char*)malloc(n + 1u);\n    const char* v;\n    if (!nm) KN_TRAP();\n    for (i = 0u; i < n; i++) nm[i] = (char)name->data[i];\n    nm[n] = 0;\n    v = getenv(nm);\n    free(nm);\n    if (!v) return false;\n    for (i = 0u; v[i]; i++) DynBuf_uint8_t_push(out, (uint8_t)v[i]);\n    return true;\n}\n\n")))
@@ -1406,272 +1450,4 @@
 
 (fn main (params) (ret U32)
   (body
-    (let (w argc) (io_argc))
-    (if (ge32 argc 2)
-      (then
-        (let (1 cmd0) (dbuf_new U8 16))
-        (let (w g0) (io_argv 1 cmd0))
-        (let (w is_lsp) (buf_eq_str (read cmd0) "lsp"))
-        (dbuf_free cmd0)
-        (if is_lsp (then (return (lsp_main))))))
-    (let (w _a141) (lt32 argc 3))
-    (if _a141
-      (then
-        (print_usage)
-        (return 2))
-      (else))
-    (let (1 cmd) (dbuf_new U8 16))
-    (let (w g1) (io_argv 1 cmd))
-    (let (w is_check) (buf_eq_str (read cmd) "check"))
-    (let (w is_build) (buf_eq_str (read cmd) "build"))
-    (let (w is_explain) (buf_eq_str (read cmd) "explain"))
-    (let (w is_sig) (buf_eq_str (read cmd) "sig"))
-    (let (w is_doc) (buf_eq_str (read cmd) "doc"))
-    (let (w is_fmt) (buf_eq_str (read cmd) "fmt"))
-    (let (w is_test) (buf_eq_str (read cmd) "test"))
-    (let (w emits_c) (orb is_build is_test))
-    (let (w is_list) (orb is_sig is_doc))
-    (dbuf_free cmd)
-    (if is_explain
-      (then
-        (let (1 code) (dbuf_new U8 16))
-        (let (w g2) (io_argv 2 code))
-        (let (w xr) (explain_code (read code)))
-        (dbuf_free code)
-        (return xr))
-      (else))
-    (if is_fmt (then (return (fmt_main argc))))
-    (let (w _a144a) (orb is_check emits_c))
-    (let (w _a144) (orb _a144a is_list))
-    (let (w _a145) (notb _a144))
-    (let (w _a145b) (notb g1))
-    (let (w _a145c) (orb _a145 _a145b))
-    (if _a145c
-      (then
-        (print_usage)
-        (return 2))
-      (else))
-    ; Arguments after the command: --json, -o <out.c> (build), one input file and,
-    ; for sig/doc, an optional name prefix.
-    (let (1 in_path) (dbuf_new U8 128))
-    (let (1 out_path) (dbuf_new U8 128))
-    (let (1 filter) (dbuf_new U8 32))
-    (var have_filter Bool false)
-    (var json Bool false)
-    (var have_in Bool false)
-    (var have_out Bool false)
-    (var bad_args Bool false)
-    (var ai U32 2)
-    (while true
-      (let (w adone) (ge32 ai argc))
-      (if adone (then (break)) (else))
-      (let (1 arg) (dbuf_new U8 64))
-      (let (w ga) (io_argv ai arg))
-      (let (w is_json) (buf_eq_str (read arg) "--json"))
-      (let (w is_o) (buf_eq_str (read arg) "-o"))
-      (if is_json
-        (then (assign json true))
-        (else
-          (if is_o
-            (then
-              (let (w oi) (add32 ai 1))
-              (let (w no_val) (ge32 oi argc))
-              (let (w out_twice) (orb no_val have_out))
-              (let (w not_build) (notb emits_c))
-              (let (w o_bad) (orb out_twice not_build))
-              (if o_bad
-                (then (assign bad_args true))
-                (else
-                  (let (w go) (io_argv oi out_path))
-                  (assign have_out true)
-                  (assign ai oi))))
-            (else
-              (let (w can_filter0) (notb have_filter))
-              (let (w can_filter) (andb is_list can_filter0))
-              (let (w to_filter) (andb have_in can_filter))
-              (if to_filter
-                (then
-                  (buf_push_buf (inout filter) (read arg))
-                  (assign have_filter true))
-                (else
-                  (if have_in
-                    (then (assign bad_args true))
-                    (else
-                      (buf_push_buf (inout in_path) (read arg))
-                      (assign have_in true)))))))))
-      (dbuf_free arg)
-      (let (w ai2) (add32 ai 1))
-      (assign ai ai2))
-    (let (w no_in) (notb have_in))
-    (let (w _a143) (orb bad_args no_in))
-    (if _a143
-      (then
-        (print_usage)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return 2))
-      (else))
-    (let (1 src) (dbuf_new U8 4096))
-    (let (w rok) (read_file_to_buf (read in_path) (inout src)))
-    (let (w _a146) (notb rok))
-    (if _a146
-      (then
-        (let (1 em) (dbuf_new U8 128))
-        (buf_push_str (inout em) "error: cannot read ")
-        (buf_push_buf (inout em) (read in_path))
-        (dbuf_push em '\n')
-        (io_print_stderr em)
-        (dbuf_free em)
-        (dbuf_free src)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return 2))
-      (else))
-    (let (1 norm_in) (dbuf_new U8 128))
-    (path_normalize (read in_path) (inout norm_in))
-    (let (1 base_dir) (dbuf_new U8 128))
-    (path_dirname (read norm_in) (inout base_dir))
-    (let (1 comp) (comp_new))
-    (let (w ip_sp) (pool_intern_buf (inout comp) (read norm_in)))
-    (dbuf_free norm_in)
-    (dbuf_push (field comp visited_imports) ip_sp)
-    (let (w disp_sp) (pool_intern_buf (inout comp) (read in_path)))
-    (if is_list
-      (then
-        (let (1 lo) (dbuf_new U8 4096))
-        (let (w cnt) (sig_program (inout comp) (read src) (read base_dir) disp_sp (read filter) is_doc (inout lo)))
-        (dbuf_free src)
-        (dbuf_free base_dir)
-        (let (w lerr) (get comp has_err))
-        (var lrc U32 0)
-        (if lerr
-          (then
-            (diag_flush (inout comp))
-            (io_print_stderr (field comp diag_text))
-            (assign lrc 1))
-          (else
-            (let (w none_found) (eq32 cnt 0))
-            (if none_found
-              (then
-                (let (1 em) (dbuf_new U8 64))
-                (buf_push_str (inout em) "error: no declaration matches '")
-                (buf_push_buf (inout em) (read filter))
-                (buf_push_str (inout em) "'\n")
-                (io_print_stderr em)
-                (dbuf_free em)
-                (assign lrc 1))
-              (else (io_print_stdout lo)))))
-        (dbuf_free lo)
-        (comp_free comp)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return lrc))
-      (else))
-    (if is_test
-      (then
-        (if (notb (test_prepare (read in_path) (inout src)))
-          (then
-            (dbuf_free src)
-            (dbuf_free base_dir)
-            (comp_free comp)
-            (dbuf_free in_path)
-            (dbuf_free out_path)
-            (dbuf_free filter)
-            (return 1)))))
-    (let (w ok) (compile_program (inout comp) (read src) (read base_dir) disp_sp))
-    (dbuf_free src)
-    (dbuf_free base_dir)
-    (let (w _a147) (notb ok))
-    (if _a147
-      (then
-        (diag_flush (inout comp))
-        (let (w nd0) (get comp diag_count))
-        (let (w none0) (eq32 nd0 0))
-        (if none0
-          (then
-            (let (w es0) (err_start (inout comp) 1048577 1))
-            (err_append_str (inout comp) "internal: compilation failed without a diagnostic")
-            (diag_flush (inout comp)))
-          (else))
-        (let (1 em) (dbuf_new U8 256))
-        (if json
-          (then
-            (buf_push_str (inout em) "{\"version\": 1, \"ok\": false, \"file\": ")
-            (buf_push_json_buf (inout em) (read in_path))
-            (buf_push_str (inout em) ", \"error_count\": ")
-            (let (w ndj) (get comp diag_count))
-            (buf_push_u32 (inout em) ndj)
-            (buf_push_str (inout em) ", \"diagnostics\": [")
-            (buf_push_buf (inout em) (read (field comp diag_json)))
-            (buf_push_str (inout em) "\n  ]}\n"))
-          (else
-            (buf_push_buf (inout em) (read (field comp diag_text)))
-            (let (w ndt) (get comp diag_count))
-            (let (w many) (gt32 ndt 1))
-            (if many
-              (then
-                (buf_push_u32 (inout em) ndt)
-                (buf_push_str (inout em) " errors\n"))
-              (else))))
-        (io_print_stderr em)
-        (dbuf_free em)
-        (comp_free comp)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return 1))
-      (else))
-    (if is_check
-      (then
-        (let (1 om) (dbuf_new U8 128))
-        (if json
-          (then
-            (buf_push_str (inout om) "{\"version\": 1, \"ok\": true, \"file\": ")
-            (buf_push_json_buf (inout om) (read in_path))
-            (buf_push_str (inout om) ", \"error_count\": 0, \"diagnostics\": []}\n"))
-          (else
-            (buf_push_str (inout om) "ok: ")
-            (buf_push_buf (inout om) (read in_path))
-            (dbuf_push om '\n')))
-        (io_print_stdout om)
-        (dbuf_free om)
-        (comp_free comp)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return 0))
-      (else))
-    (let (w to_stdout) (notb have_out))
-    (if to_stdout
-      (then
-        (io_print_stdout (field comp out_c))
-        (comp_free comp)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return 0))
-      (else))
-    (let (1 wf) (io_open_write out_path))
-    (let (w valid) (io_is_valid wf))
-    (let (w _a157) (notb valid))
-    (if _a157
-      (then
-        (io_close wf)
-        (print_err_str "error: cannot write output file\n")
-        (comp_free comp)
-        (dbuf_free in_path)
-        (dbuf_free out_path)
-        (dbuf_free filter)
-        (return 2))
-      (else))
-    (let (w wok) (io_write_buf wf (field comp out_c)))
-    (io_close wf)
-    (comp_free comp)
-    (dbuf_free in_path)
-    (dbuf_free out_path)
-    (dbuf_free filter)
-    (if wok (then (return 0)) (else))
-    (return 2)))
+    (return (cli_main))))

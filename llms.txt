@@ -8,6 +8,7 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 
 - [AGENTS.md](AGENTS.md): guide for agents writing Kernite (rules, primitives, error codes, workflow)
 - [README.md](README.md): language reference, verified concurrency, compiler architecture, bootstrap, diagnostics, verification
+- [docs/cli-and-modules.md](docs/cli-and-modules.md): unified `kern` CLI, Go-style dependency manager (`kern.mod`, `kern.sum`, module cache, zero-execution security), and explicit `kern generate`
 - [std/README.md](std/README.md): standard library modules (`result`, `str`, `map`, `json`, `io`, `fs`, `crypto`, `sha512`, `aes`, `curve25519`, `net`, `http`, `dns`, `tls`, `deflate`, `regex`, `bignum`, `rsa`, `ecdsa`, `x509`, `https`, `env`, `ws`, `time`, `pager`, `db`, `chan`, `thread`)
 - [bootstrap/README.md](bootstrap/README.md): the C99 seed and how to regenerate the fixed point
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test, formatting, and contribution guidelines
@@ -35,8 +36,8 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 
 ## Optional
 
-- [selfhost/](selfhost/): the self-hosted compiler (11 modules, 23,092 lines of Kernite), the largest body of idiomatic code
+- [selfhost/](selfhost/): the self-hosted compiler and unified `kern` CLI (13 modules, 26,627 lines of Kernite), the largest body of idiomatic code
 - [tests/unit/std_str_test.kn](tests/unit/std_str_test.kn): native unit tests run with `kernc test`
 - [tests/unit/defer_test.kn](tests/unit/defer_test.kn), [tests/unit/gen_fn_test.kn](tests/unit/gen_fn_test.kn), [tests/unit/dbuf_borrow_test.kn](tests/unit/dbuf_borrow_test.kn), [tests/unit/for_range_test.kn](tests/unit/for_range_test.kn), and [tests/unit/const_named_test.kn](tests/unit/const_named_test.kn): v0.9.0 ergonomics (`defer`, generic `fn`s, `(at buf i)`/`dbuf_borrow_*`, range `for`, `const`, named structs/unpack)
 - [tests/unit/db_overflow_vacuum_test.kn](tests/unit/db_overflow_vacuum_test.kn) and [tests/unit/net_http_client_test.kn](tests/unit/net_http_client_test.kn): v0.10.0 storage (>4 KB overflow rows/KV, freelist reuse, `db_vacuum`, crash durability, metrics) and networking (`SO_RCVTIMEO`/`SO_SNDTIMEO`, `ConnTracker`, full HTTP/HTTPS client)
-- [tests/run_tests.sh](tests/run_tests.sh): full 84-group test suite
+- [tests/run_tests.sh](tests/run_tests.sh): full 88-group test suite

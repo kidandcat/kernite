@@ -891,6 +891,39 @@
                       (let (w rok2) (read_file_to_buf (read cand) (inout sub_src)))
                       (assign rok rok2))))
                 (else))
+              (if (andb (notb already_seen) (notb rok))
+                (then
+                  (let (1 imp_raw) (dbuf_new U8 128))
+                  (span_push_to (read c) (inout imp_raw) rel_sp)
+                  (let (1 mod_cand) (dbuf_new U8 256))
+                  (let (1 mod_err) (dbuf_new U8 256))
+                  (let (w mres) (comp_mod_resolve_import (inout c) (read base_dir) (read imp_raw) (inout mod_cand) (inout mod_err)))
+                  (dbuf_free imp_raw)
+                  (if (eq32 mres 2)
+                    (then
+                      (dbuf_free sub_src)
+                      (dbuf_free cand)
+                      (dbuf_free mod_cand)
+                      (let (w es) (err_at_start (inout c) arg))
+                      (if es
+                        (then
+                          (err_append_str (inout c) "cannot import \"")
+                          (err_append_span (inout c) rel_sp)
+                          (err_append_str (inout c) "\": ")
+                          (buf_push_buf (inout (field c err_buf)) (read mod_err))))
+                      (dbuf_free mod_err)
+                      (return false)))
+                  (if (eq32 mres 1)
+                    (then
+                      (dbuf_clear cand)
+                      (path_normalize (read mod_cand) (inout cand))
+                      (let (w fp3) (pool_intern_buf (inout c) (read cand)))
+                      (assign fp_span fp3)
+                      (if (is_visited_import (read c) fp_span)
+                        (then (assign already_seen true))
+                        (else (assign rok (read_file_to_buf (read cand) (inout sub_src)))))))
+                  (dbuf_free mod_cand)
+                  (dbuf_free mod_err)))
               (if already_seen
                 (then
                   (dbuf_free sub_src)

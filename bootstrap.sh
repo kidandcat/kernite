@@ -42,7 +42,8 @@ $CC $CFLAGS "$BUILD/stage1.c" -o "$BUILD/stage1"
 echo "==> [3/4] stage1 compiles selfhost/kernc.kn -> stage2 & fixed-point check"
 "$BUILD/stage1" build selfhost/kernc.kn -o "$BUILD/stage2.c"
 $CC $CFLAGS "$BUILD/stage2.c" -o "$BUILD/stage2"
-ln -sf stage2 "$BUILD/kernc"   # convenience name for the compiler
+ln -sf stage2 "$BUILD/kernc"   # backward-compatible compiler name
+ln -sf stage2 "$BUILD/kern"    # unified Kernite toolchain CLI
 
 echo "SHA-256:"
 sha256_files "$SEED" "$BUILD/stage1.c" "$BUILD/stage2.c"
