@@ -1,0 +1,12 @@
+; Minimal POSIX syscall FFI declarations for kgrep (implemented in kgrep_sys.c).
+; Only OS syscalls missing from Kernite's built-in runtime (opendir/readdir/lstat,
+; raw open/read/close into reusable buffers, atomic stdout write).
+
+(extern kgrep_sys_path_kind (params (read path (DynBuf U8))) (ret U32))
+(extern kgrep_sys_readdir (params (read dir_path (DynBuf U8)) (inout out (DynBuf U8))) (ret U32))
+(extern kgrep_sys_open_ro (params (read path (DynBuf U8))) (ret I32))
+(extern kgrep_sys_read_into (params (w fd I32) (inout buf (DynBuf U8)) (w off U32) (w max_bytes U32)) (ret I32))
+(extern kgrep_sys_close_fd (params (w fd I32)) (ret Unit))
+(extern kgrep_sys_memmove_prefix (params (inout buf (DynBuf U8)) (w src_off U32) (w len U32)) (ret Unit))
+(extern kgrep_sys_write_stdout (params (read buf (DynBuf U8))) (ret Unit))
+(extern kgrep_sys_shrink_buf (params (inout buf (DynBuf U8)) (w target_cap U32)) (ret Unit))

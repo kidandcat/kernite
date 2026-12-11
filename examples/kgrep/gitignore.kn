@@ -1,0 +1,442 @@
+; Pure Kernite .gitignore / .ignore / .rgignore parser and fast matcher.
+; Supports comments, escaping, ! negation, trailing / dir-only, anchored rules,
+; *, ?, [...], **, fast-path exact basename and *.ext matching, and O(1) DFS
+; push/pop marks.
+
+(import "../../std/str.kn")
+(import "sys.kn")
+
+(const IGN_FLAG_NEG U32 1)
+(const IGN_FLAG_DIR U32 2)
+(const IGN_FLAG_ANCHOR U32 4)
+(const IGN_FLAG_DSTAR U32 8)
+(const IGN_FLAG_EXACT U32 16)
+(const IGN_FLAG_EXT U32 32)
+
+(struct IgnoreRule
+  (pat_off U32)
+  (pat_len U32)
+  (base_off U32)
+  (base_len U32)
+  (flags U32))
+
+(struct IgnoreMark
+  (rules_len U32)
+  (pats_len U32)
+  (bases_len U32))
+
+(struct IgnoreSet linear
+  (rules (DynBuf IgnoreRule))
+  (pats (DynBuf U8))
+  (bases (DynBuf U8)))
+
+(fn ign_new (params) (ret IgnoreSet)
+  (body
+    (return (IgnoreSet (dbuf_new IgnoreRule 32) (dbuf_new U8 256) (dbuf_new U8 128)))))
+
+(fn ign_free (params (1 s IgnoreSet)) (ret Unit)
+  (body
+    (unpack s (rules pats bases))
+    (dbuf_free rules)
+    (dbuf_free pats)
+    (dbuf_free bases)))
+
+(fn ign_mark (params (read s IgnoreSet)) (ret IgnoreMark)
+  (body
+    (return (IgnoreMark (dbuf_len (field s rules)) (dbuf_len (field s pats)) (dbuf_len (field s bases))))))
+
+(fn ign_restore (params (inout s IgnoreSet) (w m IgnoreMark)) (ret Unit)
+  (body
+    (dbuf_trunc (field s rules) (get m rules_len))
+    (dbuf_trunc (field s pats) (get m pats_len))
+    (dbuf_trunc (field s bases) (get m bases_len))))
+
+(fn ign_clone (params (read s IgnoreSet)) (ret IgnoreSet)
+  (body
+    (let (w nr) (dbuf_len (field s rules)))
+    (let (w np) (dbuf_len (field s pats)))
+    (let (w nb) (dbuf_len (field s bases)))
+    (var rcap U32 nr)
+    (if (lt32 rcap 16) (then (assign rcap 16)))
+    (var pcap U32 np)
+    (if (lt32 pcap 64) (then (assign pcap 64)))
+    (var bcap U32 nb)
+    (if (lt32 bcap 64) (then (assign bcap 64)))
+    (let (1 rules) (dbuf_new IgnoreRule rcap))
+    (let (1 pats) (dbuf_new U8 pcap))
+    (let (1 bases) (dbuf_new U8 bcap))
+    (var i U32 0)
+    (while (lt32 i nr)
+      (dbuf_push rules (dbuf_get (field s rules) i))
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i np)
+      (dbuf_push pats (dbuf_get (field s pats) i))
+      (assign i (add32 i 1)))
+    (assign i 0)
+    (while (lt32 i nb)
+      (dbuf_push bases (dbuf_get (field s bases) i))
+      (assign i (add32 i 1)))
+    (return (IgnoreSet rules pats bases))))
+
+(fn ign_add_base (params (inout s IgnoreSet) (read base (DynBuf U8))) (ret StrSpan)
+  (body
+    (let (w n) (dbuf_len base))
+    (var eff_len U32 n)
+    (while (gt32 eff_len 1)
+      (if (ne8 (dbuf_get base (sub32 eff_len 1)) '/') (then (break)))
+      (assign eff_len (sub32 eff_len 1)))
+    (if (eq32 eff_len 0) (then (return (StrSpan 0 0))))
+    (let (w off) (dbuf_len (field s bases)))
+    (var i U32 0)
+    (while (lt32 i eff_len)
+      (dbuf_push (field s bases) (dbuf_get base i))
+      (assign i (add32 i 1)))
+    (return (StrSpan off eff_len))))
+
+(fn ign_is_meta (params (w ch U8)) (ret Bool)
+  (body
+    (if (eq8 ch '*') (then (return true)))
+    (if (eq8 ch '?') (then (return true)))
+    (if (eq8 ch '[') (then (return true)))
+    (if (eq8 ch '\\') (then (return true)))
+    (return false)))
+
+(fn ign_parse_line (params (inout s IgnoreSet) (read buf (DynBuf U8)) (w lo U32) (w hi U32) (w base_off U32) (w base_len U32)) (ret Unit)
+  (body
+    ; Strip trailing \r
+    (var end U32 hi)
+    (if (gt32 end lo)
+      (then
+        (if (eq8 (dbuf_get buf (sub32 end 1)) '\r')
+          (then (assign end (sub32 end 1))))))
+    ; Strip trailing unescaped spaces
+    (while (gt32 end lo)
+      (if (ne8 (dbuf_get buf (sub32 end 1)) ' ') (then (break)))
+      (var bs U32 0)
+      (var k U32 (sub32 end 1))
+      (while (gt32 k lo)
+        (if (ne8 (dbuf_get buf (sub32 k 1)) '\\') (then (break)))
+        (assign bs (add32 bs 1))
+        (assign k (sub32 k 1)))
+      (if (eq32 (and32 bs 1) 1)
+        (then (break))
+        (else (assign end (sub32 end 1)))))
+    (if (ge32 lo end) (then (return)))
+    (let (w c0) (dbuf_get buf lo))
+    (if (eq8 c0 '#') (then (return)))
+    (var pos U32 lo)
+    (var flags U32 0)
+    (if (eq8 c0 '!')
+      (then
+        (assign flags (or32 flags IGN_FLAG_NEG))
+        (assign pos (add32 pos 1))))
+    (if (ge32 pos end) (then (return)))
+    ; Unescape leading \# or \!
+    (if (andb (eq8 (dbuf_get buf pos) '\\') (lt32 (add32 pos 1) end))
+      (then
+        (let (w nxt) (dbuf_get buf (add32 pos 1)))
+        (if (orb (eq8 nxt '#') (eq8 nxt '!'))
+          (then (assign pos (add32 pos 1))))))
+    ; Trailing / means dir-only
+    (if (gt32 end pos)
+      (then
+        (if (eq8 (dbuf_get buf (sub32 end 1)) '/')
+          (then
+            (assign flags (or32 flags IGN_FLAG_DIR))
+            (while (gt32 end pos)
+              (if (ne8 (dbuf_get buf (sub32 end 1)) '/') (then (break)))
+              (assign end (sub32 end 1)))))))
+    (if (ge32 pos end) (then (return)))
+    ; Leading / means anchored
+    (if (eq8 (dbuf_get buf pos) '/')
+      (then
+        (assign flags (or32 flags IGN_FLAG_ANCHOR))
+        (assign pos (add32 pos 1))))
+    (if (ge32 pos end) (then (return)))
+    ; Strip leading **/ if remainder has no / -> becomes fast unanchored basename rule
+    (if (ge32 (sub32 end pos) 3)
+      (then
+        (if (andb (eq8 (dbuf_get buf pos) '*') (andb (eq8 (dbuf_get buf (add32 pos 1)) '*') (eq8 (dbuf_get buf (add32 pos 2)) '/')))
+          (then
+            (var rest_has_slash Bool false)
+            (var j U32 (add32 pos 3))
+            (while (lt32 j end)
+              (if (eq8 (dbuf_get buf j) '/') (then (assign rest_has_slash true) (break)))
+              (assign j (add32 j 1)))
+            (if (notb rest_has_slash)
+              (then
+                (assign pos (add32 pos 3))
+                (assign flags (and32 flags (xor32 0xFFFFFFFF IGN_FLAG_ANCHOR)))))))))
+    (if (ge32 pos end) (then (return)))
+    ; Scan pattern for /, **, and glob metachars
+    (var has_slash Bool false)
+    (var has_dstar Bool false)
+    (var has_meta Bool false)
+    (var i U32 pos)
+    (while (lt32 i end)
+      (let (w ch) (dbuf_get buf i))
+      (if (eq8 ch '/') (then (assign has_slash true)))
+      (if (ign_is_meta ch) (then (assign has_meta true)))
+      (if (andb (eq8 ch '*') (lt32 (add32 i 1) end))
+        (then
+          (if (eq8 (dbuf_get buf (add32 i 1)) '*') (then (assign has_dstar true)))))
+      (assign i (add32 i 1)))
+    (if has_slash (then (assign flags (or32 flags IGN_FLAG_ANCHOR))))
+    (if has_dstar (then (assign flags (or32 flags IGN_FLAG_DSTAR))))
+    (let (w pat_off) (dbuf_len (field s pats)))
+    (let (w pat_len) (sub32 end pos))
+    (assign i pos)
+    (while (lt32 i end)
+      (dbuf_push (field s pats) (dbuf_get buf i))
+      (assign i (add32 i 1)))
+    ; Classify fast paths for unanchored rules
+    (if (eq32 (and32 flags IGN_FLAG_ANCHOR) 0)
+      (then
+        (if (notb has_meta)
+          (then (assign flags (or32 flags IGN_FLAG_EXACT)))
+          (else
+            ; Check *.ext with no meta chars after *.
+            (if (ge32 pat_len 3)
+              (then
+                (if (andb (eq8 (dbuf_get (field s pats) pat_off) '*') (eq8 (dbuf_get (field s pats) (add32 pat_off 1)) '.'))
+                  (then
+                    (var ext_ok Bool true)
+                    (var k U32 (add32 pat_off 2))
+                    (let (w pe) (add32 pat_off pat_len))
+                    (while (lt32 k pe)
+                      (if (ign_is_meta (dbuf_get (field s pats) k))
+                        (then (assign ext_ok false) (break)))
+                      (assign k (add32 k 1)))
+                    (if ext_ok (then (assign flags (or32 flags IGN_FLAG_EXT))))))))))))
+    (dbuf_push (field s rules) (IgnoreRule pat_off pat_len base_off base_len flags))))
+
+(fn ign_load_file (params (inout s IgnoreSet) (read file_path (DynBuf U8)) (read base_dir (DynBuf U8)) (inout tmp (DynBuf U8))) (ret Unit)
+  (body
+    (let (w fd) (kgrep_sys_open_ro (read file_path)))
+    (if (lti32 fd 0) (then (return)))
+    (dbuf_clear tmp)
+    (var total U32 0)
+    (while (lt32 total 524288)
+      (let (w n) (kgrep_sys_read_into fd (inout tmp) total 65536))
+      (if (lei32 n 0) (then (break)))
+      (assign total (add32 total (cast U32 n)))
+      (if (lti32 n 65536) (then (break))))
+    (kgrep_sys_close_fd fd)
+    (if (eq32 total 0) (then (return)))
+    (let (w bsp) (ign_add_base (inout s) (read base_dir)))
+    (let (w bo) (get bsp off))
+    (let (w bl) (get bsp len))
+    (var pos U32 0)
+    (while (lt32 pos total)
+      (var le U32 pos)
+      (while (lt32 le total)
+        (if (eq8 (dbuf_get tmp le) '\n') (then (break)))
+        (assign le (add32 le 1)))
+      (ign_parse_line (inout s) (read tmp) pos le bo bl)
+      (if (lt32 le total)
+        (then (assign pos (add32 le 1)))
+        (else (assign pos total))))))
+
+; ---- Glob matching (pure Kernite) ------------------------------------------
+
+; Matches a [...] class starting after '[' at pi; returns closing index + 1 on
+; match, 0xFFFFFFFF on mismatch, or 0xFFFFFFFE if malformed (treat '[' literal).
+(fn ign_match_class (params (read pbuf (DynBuf U8)) (w pi U32) (w pe U32) (w ch U8)) (ret U32)
+  (body
+    (var i U32 pi)
+    (var neg Bool false)
+    (if (lt32 i pe)
+      (then
+        (if (orb (eq8 (dbuf_get pbuf i) '!') (eq8 (dbuf_get pbuf i) '^'))
+          (then
+            (assign neg true)
+            (assign i (add32 i 1))))))
+    (var matched Bool false)
+    (var first Bool true)
+    (while (lt32 i pe)
+      (let (w c) (dbuf_get pbuf i))
+      (if (andb (notb first) (eq8 c ']'))
+        (then
+          (if neg (then (assign matched (notb matched))))
+          (if matched
+            (then (return (add32 i 1)))
+            (else (return 0xFFFFFFFF)))))
+      (assign first false)
+      (var lo U8 c)
+      (if (andb (eq8 c '\\') (lt32 (add32 i 1) pe))
+        (then
+          (assign i (add32 i 1))
+          (assign lo (dbuf_get pbuf i))))
+      (var is_range Bool false)
+      (if (lt32 (add32 i 2) pe)
+        (then
+          (if (andb (eq8 (dbuf_get pbuf (add32 i 1)) '-') (ne8 (dbuf_get pbuf (add32 i 2)) ']'))
+            (then (assign is_range true)))))
+      (if is_range
+        (then
+          (var hi U8 (dbuf_get pbuf (add32 i 2)))
+          (assign i (add32 i 3))
+          (if (andb (ge8 ch lo) (le8 ch hi)) (then (assign matched true))))
+        (else
+          (if (eq8 ch lo) (then (assign matched true)))
+          (assign i (add32 i 1)))))
+    (return 0xFFFFFFFE)))
+
+(fn ign_glob_rec (params (read pbuf (DynBuf U8)) (w p0 U32) (w pe U32) (read tbuf (DynBuf U8)) (w t0 U32) (w te U32)) (ret Bool)
+  (body
+    (var pi U32 p0)
+    (var ti U32 t0)
+    (while (lt32 pi pe)
+      (let (w pc) (dbuf_get pbuf pi))
+      (if (eq8 pc '*')
+        (then
+          ; Check for **
+          (var is_ds Bool false)
+          (if (lt32 (add32 pi 1) pe)
+            (then
+              (if (eq8 (dbuf_get pbuf (add32 pi 1)) '*') (then (assign is_ds true)))))
+          (if is_ds
+            (then
+              (var p2 U32 (add32 pi 2))
+              (while (lt32 p2 pe)
+                (if (ne8 (dbuf_get pbuf p2) '*') (then (break)))
+                (assign p2 (add32 p2 1)))
+              (if (eq32 p2 pe) (then (return true)))
+              (if (eq8 (dbuf_get pbuf p2) '/')
+                (then
+                  (let (w p3) (add32 p2 1))
+                  (if (eq32 p3 pe) (then (return true)))
+                  ; Match 0 dirs at ti
+                  (if (ign_glob_rec (read pbuf) p3 pe (read tbuf) ti te) (then (return true)))
+                  ; Or match after any '/' in tbuf[ti..te)
+                  (var k U32 ti)
+                  (while (lt32 k te)
+                    (if (eq8 (dbuf_get tbuf k) '/')
+                      (then
+                        (if (ign_glob_rec (read pbuf) p3 pe (read tbuf) (add32 k 1) te)
+                          (then (return true)))))
+                    (assign k (add32 k 1)))
+                  (return false))
+                (else
+                  ; Bare ** matches any sequence including '/'
+                  (var k U32 ti)
+                  (while (le32 k te)
+                    (if (ign_glob_rec (read pbuf) p2 pe (read tbuf) k te) (then (return true)))
+                    (assign k (add32 k 1)))
+                  (return false))))
+            (else
+              ; Single * matches any sequence NOT containing '/'
+              (let (w p1) (add32 pi 1))
+              (var k U32 ti)
+              (while true
+                (if (ign_glob_rec (read pbuf) p1 pe (read tbuf) k te) (then (return true)))
+                (if (ge32 k te) (then (break)))
+                (if (eq8 (dbuf_get tbuf k) '/') (then (break)))
+                (assign k (add32 k 1)))
+              (return false)))))
+      (if (eq8 pc '?')
+        (then
+          (if (ge32 ti te) (then (return false)))
+          (if (eq8 (dbuf_get tbuf ti) '/') (then (return false)))
+          (assign pi (add32 pi 1))
+          (assign ti (add32 ti 1))
+          (continue)))
+      (if (eq8 pc '[')
+        (then
+          (if (ge32 ti te) (then (return false)))
+          (if (eq8 (dbuf_get tbuf ti) '/') (then (return false)))
+          (let (w next_pi) (ign_match_class (read pbuf) (add32 pi 1) pe (dbuf_get tbuf ti)))
+          (if (eq32 next_pi 0xFFFFFFFF) (then (return false)))
+          (if (eq32 next_pi 0xFFFFFFFE)
+            (then
+              (if (ne8 (dbuf_get tbuf ti) '[') (then (return false)))
+              (assign pi (add32 pi 1))
+              (assign ti (add32 ti 1)))
+            (else
+              (assign pi next_pi)
+              (assign ti (add32 ti 1))))
+          (continue)))
+      (if (andb (eq8 pc '\\') (lt32 (add32 pi 1) pe))
+        (then
+          (if (ge32 ti te) (then (return false)))
+          (if (ne8 (dbuf_get tbuf ti) (dbuf_get pbuf (add32 pi 1))) (then (return false)))
+          (assign pi (add32 pi 2))
+          (assign ti (add32 ti 1))
+          (continue)))
+      ; Literal byte
+      (if (ge32 ti te) (then (return false)))
+      (if (ne8 (dbuf_get tbuf ti) pc) (then (return false)))
+      (assign pi (add32 pi 1))
+      (assign ti (add32 ti 1)))
+    (return (eq32 ti te))))
+
+(fn ign_bytes_eq (params (read a (DynBuf U8)) (w ao U32) (read b (DynBuf U8)) (w bo U32) (w len U32)) (ret Bool)
+  (body
+    (var i U32 0)
+    (while (lt32 i len)
+      (if (ne8 (dbuf_get a (add32 ao i)) (dbuf_get b (add32 bo i)))
+        (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+(fn ign_rule_matches (params (read s IgnoreSet) (w r IgnoreRule) (read full_path (DynBuf U8)) (w full_len U32) (w name_off U32) (w name_len U32) (w is_dir Bool)) (ret Bool)
+  (body
+    (let (w flags) (get r flags))
+    (if (andb (ne32 (and32 flags IGN_FLAG_DIR) 0) (notb is_dir))
+      (then (return false)))
+    (let (w bl) (get r base_len))
+    (let (w bo) (get r base_off))
+    (var rel_off U32 0)
+    (if (gt32 bl 0)
+      (then
+        (if (le32 full_len bl) (then (return false)))
+        (if (ne8 (dbuf_get full_path bl) '/') (then (return false)))
+        (if (notb (ign_bytes_eq (read (field s bases)) bo (read full_path) 0 bl))
+          (then (return false)))
+        (assign rel_off (add32 bl 1))))
+    (let (w po) (get r pat_off))
+    (let (w pl) (get r pat_len))
+    ; Fast path 1: exact basename
+    (if (ne32 (and32 flags IGN_FLAG_EXACT) 0)
+      (then
+        (if (ne32 name_len pl) (then (return false)))
+        (return (ign_bytes_eq (read (field s pats)) po (read full_path) name_off pl))))
+    ; Fast path 2: *.ext suffix on basename
+    (if (ne32 (and32 flags IGN_FLAG_EXT) 0)
+      (then
+        (let (w slen) (sub32 pl 1))
+        (if (lt32 name_len slen) (then (return false)))
+        (let (w soff) (sub32 full_len slen))
+        (return (ign_bytes_eq (read (field s pats)) (add32 po 1) (read full_path) soff slen))))
+    ; Anchored rule: match against path relative to base_dir
+    (if (ne32 (and32 flags IGN_FLAG_ANCHOR) 0)
+      (then
+        (return (ign_glob_rec (read (field s pats)) po (add32 po pl) (read full_path) rel_off full_len))))
+    ; Unanchored glob: match against basename
+    (return (ign_glob_rec (read (field s pats)) po (add32 po pl) (read full_path) name_off full_len))))
+
+; Evaluates a single IgnoreSet backwards (last matching rule wins).
+; Returns: 0 = no match, 1 = ignored, 2 = explicitly unignored (!).
+(fn ign_check_set (params (read s IgnoreSet) (read full_path (DynBuf U8)) (w full_len U32) (w name_off U32) (w name_len U32) (w is_dir Bool)) (ret U32)
+  (body
+    (var i U32 (dbuf_len (field s rules)))
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (let (w r) (dbuf_get (field s rules) i))
+      (if (ign_rule_matches (read s) r (read full_path) full_len name_off name_len is_dir)
+        (then
+          (if (ne32 (and32 (get r flags) IGN_FLAG_NEG) 0)
+            (then (return 2))
+            (else (return 1))))))
+    (return 0)))
+
+(fn ign_is_ignored (params (read global_ign IgnoreSet) (read local_ign IgnoreSet) (read full_path (DynBuf U8)) (w name_off U32) (w is_dir Bool)) (ret Bool)
+  (body
+    (let (w full_len) (dbuf_len full_path))
+    (let (w name_len) (sub32 full_len name_off))
+    (let (w loc) (ign_check_set (read local_ign) (read full_path) full_len name_off name_len is_dir))
+    (if (eq32 loc 1) (then (return true)))
+    (if (eq32 loc 2) (then (return false)))
+    (let (w glob) (ign_check_set (read global_ign) (read full_path) full_len name_off name_len is_dir))
+    (return (eq32 glob 1))))

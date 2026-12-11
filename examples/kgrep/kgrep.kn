@@ -1,0 +1,817 @@
+; kgrep: ultra-fast, low-RSS parallel ripgrep replacement written in Kernite.
+; Uses QTT linear resources, zero-copy MVS read borrows via thread_scope/scope_spawn,
+; bounded MPMC channels (chan_new), 64 KB reusable chunk buffers, whole-buffer
+; Boyer-Moore-Horspool / multi-literal Wu-Manber / Thompson-NFA regex search,
+; and full .gitignore support.
+;
+; Build:
+;   ./build/kernc build examples/kgrep/kgrep.kn -o build/kgrep.c
+;   clang -std=c99 -O3 -march=native -Wall -Wextra -Werror build/kgrep.c examples/kgrep/kgrep_sys.c -o build/kgrep -lpthread
+
+(import "../../std/str.kn")
+(import "../../std/io.kn")
+(import "../../std/env.kn")
+(import "../../std/thread.kn")
+(import "sys.kn")
+(import "gitignore.kn")
+(import "search.kn")
+
+(const KGREP_SPLIT_DEPTH_FILES U32 2)
+(const KGREP_SPLIT_DEPTH_SEARCH U32 4)
+(const KGREP_FILE_BATCH U32 8)
+
+(enum WorkItem linear
+  (WorkDir (DynBuf U8) IgnoreSet Bool)
+  (WorkFiles (DynBuf U8)))
+
+(fn work_item_free (params (1 item WorkItem)) (ret Unit)
+  (body
+    (match item
+      ((WorkDir p ign _) (dbuf_free p) (ign_free ign))
+      ((WorkFiles b) (dbuf_free b)))))
+
+; ---- Path helpers ----------------------------------------------------------
+
+(fn kg_path_join_str (params (inout p (DynBuf U8)) (w name Str)) (ret U32)
+  (body
+    (let (w orig) (dbuf_len p))
+    (if (gt32 orig 0)
+      (then
+        (if (ne8 (dbuf_get p (sub32 orig 1)) '/') (then (dbuf_push p '/')))))
+    (buf_push_str (inout p) name)
+    (return orig)))
+
+(fn kg_path_join_slice (params (inout p (DynBuf U8)) (read src (DynBuf U8)) (w off U32) (w len U32)) (ret U32)
+  (body
+    (let (w orig) (dbuf_len p))
+    (if (gt32 orig 0)
+      (then
+        (if (ne8 (dbuf_get p (sub32 orig 1)) '/') (then (dbuf_push p '/')))))
+    (var i U32 0)
+    (while (lt32 i len)
+      (dbuf_push p (dbuf_get src (add32 off i)))
+      (assign i (add32 i 1)))
+    (return orig)))
+
+(fn kg_name_off_after_join (params (w orig_len U32) (read p (DynBuf U8))) (ret U32)
+  (body
+    (if (eq32 orig_len 0) (then (return 0)))
+    (if (lt32 orig_len (dbuf_len p))
+      (then
+        (if (eq8 (dbuf_get p orig_len) '/') (then (return (add32 orig_len 1))))))
+    (return orig_len)))
+
+(fn kg_load_dir_ignores (params (read cfg KgrepConfig) (read dir_path (DynBuf U8)) (w dir_flags U32) (inout ign IgnoreSet) (inout ptmp (DynBuf U8)) (inout rtmp (DynBuf U8))) (ret Unit)
+  (body
+    (if (get cfg no_ignore) (then (return)))
+    (if (eq32 (and32 dir_flags 15) 0) (then (return)))
+    (dbuf_clear ptmp)
+    (buf_push_buf (inout ptmp) (read dir_path))
+    ; Precedence (lowest to highest, last rule wins):
+    ; .git/info/exclude -> .gitignore -> .ignore -> .rgignore
+    (if (ne32 (and32 dir_flags 8) 0)
+      (then
+        (let (w sv) (kg_path_join_str (inout ptmp) ".git/info/exclude"))
+        (ign_load_file (inout ign) (read ptmp) (read dir_path) (inout rtmp))
+        (dbuf_trunc ptmp sv)))
+    (if (ne32 (and32 dir_flags 1) 0)
+      (then
+        (let (w sv) (kg_path_join_str (inout ptmp) ".gitignore"))
+        (ign_load_file (inout ign) (read ptmp) (read dir_path) (inout rtmp))
+        (dbuf_trunc ptmp sv)))
+    (if (ne32 (and32 dir_flags 2) 0)
+      (then
+        (let (w sv) (kg_path_join_str (inout ptmp) ".ignore"))
+        (ign_load_file (inout ign) (read ptmp) (read dir_path) (inout rtmp))
+        (dbuf_trunc ptmp sv)))
+    (if (ne32 (and32 dir_flags 4) 0)
+      (then
+        (let (w sv) (kg_path_join_str (inout ptmp) ".rgignore"))
+        (ign_load_file (inout ign) (read ptmp) (read dir_path) (inout rtmp))
+        (dbuf_trunc ptmp sv)))))
+
+(fn kg_load_global_ignore (params (read cfg KgrepConfig) (inout global_ign IgnoreSet)) (ret Unit)
+  (body
+    (if (get cfg no_ignore) (then (return)))
+    (match (env_get_str "HOME")
+      ((Err _) (return))
+      ((Ok home)
+        (let (1 p) (buf_clone (read home)))
+        (dbuf_free home)
+        (let (w _) (kg_path_join_str (inout p) ".config/git/ignore"))
+        (let (1 empty_base) (dbuf_new U8 1))
+        (let (1 tmp) (dbuf_new U8 4096))
+        (ign_load_file (inout global_ign) (read p) (read empty_base) (inout tmp))
+        (dbuf_free tmp)
+        (dbuf_free empty_base)
+        (dbuf_free p)))))
+
+; If starting inside a git repo subdirectory, walk up parent dirs to the git root
+; and load ancestor .gitignore / .git/info/exclude files (outermost first).
+(fn kg_load_ancestor_ignores (params (read cfg KgrepConfig) (read root_dir (DynBuf U8)) (inout ign IgnoreSet)) (ret Unit)
+  (body
+    (if (get cfg no_ignore) (then (return)))
+    ; Only do ancestor walk for absolute paths (relative "." has no parent text prefix)
+    (if (eq32 (dbuf_len root_dir) 0) (then (return)))
+    (if (ne8 (dbuf_get root_dir 0) '/') (then (return)))
+    (let (1 cur) (buf_clone (read root_dir)))
+    (let (1 probe) (dbuf_new U8 256))
+    (let (1 tmp) (dbuf_new U8 4096))
+    ; Collect ancestor lengths into a small U32 stack
+    (let (1 anc_lens) (dbuf_new U32 16))
+    (var found_git Bool false)
+    ; Check if root itself already has .git (then no ancestors needed)
+    (buf_push_buf (inout probe) (read cur))
+    (let (w _) (kg_path_join_str (inout probe) ".git"))
+    (if (ne32 (kgrep_sys_path_kind (read probe)) 0)
+      (then
+        (dbuf_free anc_lens)
+        (dbuf_free tmp)
+        (dbuf_free probe)
+        (dbuf_free cur)
+        (return)))
+    (var depth U32 0)
+    (while (lt32 depth 32)
+      (var clen U32 (dbuf_len cur))
+      (if (le32 clen 1) (then (break)))
+      ; Find last '/'
+      (var sl U32 (sub32 clen 1))
+      (while (gt32 sl 0)
+        (if (eq8 (dbuf_get cur sl) '/') (then (break)))
+        (assign sl (sub32 sl 1)))
+      (if (eq32 sl 0) (then (break)))
+      (dbuf_trunc cur sl)
+      (dbuf_push anc_lens sl)
+      (dbuf_clear probe)
+      (buf_push_buf (inout probe) (read cur))
+      (let (w _2) (kg_path_join_str (inout probe) ".git"))
+      (if (ne32 (kgrep_sys_path_kind (read probe)) 0)
+        (then (assign found_git true) (break)))
+      (assign depth (add32 depth 1)))
+    (if found_git
+      (then
+        ; Load outermost ancestor first
+        (var i U32 (dbuf_len anc_lens))
+        (let (1 base) (dbuf_new U8 256))
+        (while (gt32 i 0)
+          (assign i (sub32 i 1))
+          (let (w alen) (dbuf_get anc_lens i))
+          (dbuf_clear base)
+          (var k U32 0)
+          (while (lt32 k alen)
+            (dbuf_push base (dbuf_get root_dir k))
+            (assign k (add32 k 1)))
+          (if (eq32 i (sub32 (dbuf_len anc_lens) 1))
+            (then
+              (dbuf_clear probe)
+              (buf_push_buf (inout probe) (read base))
+              (let (w _3) (kg_path_join_str (inout probe) ".git/info/exclude"))
+              (ign_load_file (inout ign) (read probe) (read base) (inout tmp))))
+          (dbuf_clear probe)
+          (buf_push_buf (inout probe) (read base))
+          (let (w _4) (kg_path_join_str (inout probe) ".gitignore"))
+          (ign_load_file (inout ign) (read probe) (read base) (inout tmp)))
+        (dbuf_free base)))
+    (dbuf_free anc_lens)
+    (dbuf_free tmp)
+    (dbuf_free probe)
+    (dbuf_free cur)))
+
+; Strips leading "./" when default "." root is used without explicit path arg.
+(fn kg_emit_display_path (params (read path (DynBuf U8)) (w strip_dot_slash Bool) (inout obuf (DynBuf U8))) (ret Unit)
+  (body
+    (var start U32 0)
+    (let (w plen) (dbuf_len path))
+    (if (andb strip_dot_slash (ge32 plen 2))
+      (then
+        (if (andb (eq8 (dbuf_get path 0) '.') (eq8 (dbuf_get path 1) '/'))
+          (then (assign start 2)))))
+    (var i U32 start)
+    (while (lt32 i plen)
+      (dbuf_push obuf (dbuf_get path i))
+      (assign i (add32 i 1)))
+    (dbuf_push obuf '\n')
+    (kg_flush_if_full (inout obuf))))
+
+(fn kg_process_file (params (read cfg KgrepConfig) (read m Matcher) (read path (DynBuf U8)) (w strip_dot_slash Bool) (inout rbuf (DynBuf U8)) (inout lbuf (DynBuf U8)) (inout obuf (DynBuf U8)) (inout disp_path (DynBuf U8))) (ret U64)
+  (body
+    (if (get cfg files_only)
+      (then
+        (kg_emit_display_path (read path) strip_dot_slash (inout obuf))
+        (return (cast U64 1))))
+    (if (andb strip_dot_slash (ge32 (dbuf_len path) 2))
+      (then
+        (if (andb (eq8 (dbuf_get path 0) '.') (eq8 (dbuf_get path 1) '/'))
+          (then
+            (dbuf_clear disp_path)
+            (var i U32 2)
+            (let (w plen) (dbuf_len path))
+            (while (lt32 i plen)
+              (dbuf_push disp_path (dbuf_get path i))
+              (assign i (add32 i 1)))
+            (return (kg_search_file (read cfg) (read m) (read disp_path) (inout rbuf) (inout lbuf) (inout obuf)))))))
+    (return (kg_search_file (read cfg) (read m) (read path) (inout rbuf) (inout lbuf) (inout obuf)))))
+
+; ---- Worker DFS subtree walker (zero alloc per dir/file) -------------------
+
+(struct WorkerScratch linear
+  (readdir_buf (DynBuf U8))
+  (sub_dirs (DynBuf U8))
+  (ptmp (DynBuf U8))
+  (rbuf (DynBuf U8))
+  (lbuf (DynBuf U8))
+  (obuf (DynBuf U8))
+  (disp_path (DynBuf U8)))
+
+(fn worker_scratch_new (params (w files_only Bool)) (ret WorkerScratch)
+  (body
+    (if files_only
+      (then
+        (return (WorkerScratch
+            (dbuf_new U8 2048)
+            (dbuf_new U8 2048)
+            (dbuf_new U8 256)
+            (dbuf_new U8 1)
+            (dbuf_new U8 1)
+            (dbuf_new U8 8192)
+            (dbuf_new U8 128))))
+      (else
+        (return (WorkerScratch
+            (dbuf_new U8 2048)
+            (dbuf_new U8 2048)
+            (dbuf_new U8 256)
+            (dbuf_new U8 33792)
+            (dbuf_new U8 512)
+            (dbuf_new U8 8192)
+            (dbuf_new U8 256)))))))
+
+(fn worker_scratch_free (params (1 ws WorkerScratch)) (ret Unit)
+  (body
+    (unpack ws (rd sd ptmp rbuf lbuf obuf dp))
+    (dbuf_free rd)
+    (dbuf_free sd)
+    (dbuf_free ptmp)
+    (dbuf_free rbuf)
+    (dbuf_free lbuf)
+    (dbuf_free obuf)
+    (dbuf_free dp)))
+
+(fn kg_walk_subtree (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (inout cur_dir (DynBuf U8)) (inout local_ign IgnoreSet) (w strip_dot_slash Bool) (inout ws WorkerScratch)) (ret U64)
+  (body
+    (let (w dflags) (kgrep_sys_readdir (read cur_dir) (inout (field ws readdir_buf))))
+    (if (eq32 dflags 0xFFFFFFFF) (then (return (cast U64 0))))
+    (let (w imark) (ign_mark (read local_ign)))
+    (kg_load_dir_ignores (read cfg) (read cur_dir) dflags (inout local_ign) (inout (field ws ptmp)) (inout (field ws rbuf)))
+    (let (w sub_start) (dbuf_len (field ws sub_dirs)))
+    (let (w rd_len) (dbuf_len (field ws readdir_buf)))
+    (let (w show_hidden) (get cfg hidden))
+    (let (w no_ign) (get cfg no_ignore))
+    (var total U64 0)
+    ; Pass 1: iterate packed entries; process files immediately, save non-ignored subdirs
+    (var pos U32 0)
+    (while (lt32 (add32 pos 3) rd_len)
+      (let (w kind) (dbuf_get (field ws readdir_buf) pos))
+      (let (w lo) (u8_to_u32 (dbuf_get (field ws readdir_buf) (add32 pos 1))))
+      (let (w hi) (u8_to_u32 (dbuf_get (field ws readdir_buf) (add32 pos 2))))
+      (let (w nlen) (or32 lo (shl32 hi 8)))
+      (let (w noff) (add32 pos 3))
+      (assign pos (add32 noff nlen))
+      (if (gt32 pos rd_len) (then (break)))
+      (let (w first_ch) (dbuf_get (field ws readdir_buf) noff))
+      ; Skip hidden entries (and .git even with --hidden)
+      (if (eq8 first_ch '.')
+        (then
+          (if (notb show_hidden) (then (continue)))
+          (if (eq32 nlen 4)
+            (then
+              (if (andb (eq8 (dbuf_get (field ws readdir_buf) (add32 noff 1)) 'g') (andb (eq8 (dbuf_get (field ws readdir_buf) (add32 noff 2)) 'i') (eq8 (dbuf_get (field ws readdir_buf) (add32 noff 3)) 't')))
+                (then (continue)))))))
+      (let (w is_dir) (eq8 kind 'D'))
+      (let (w orig_len) (kg_path_join_slice (inout cur_dir) (read (field ws readdir_buf)) noff nlen))
+      (let (w name_off) (kg_name_off_after_join orig_len (read cur_dir)))
+      (var ignored Bool false)
+      (if (notb no_ign)
+        (then (assign ignored (ign_is_ignored (read global_ign) (read local_ign) (read cur_dir) name_off is_dir))))
+      (if (notb ignored)
+        (then
+          (if is_dir
+            (then
+              ; Push subdir name onto worker's sub_dirs stack
+              (dbuf_push (field ws sub_dirs) (cast U8 (and32 nlen 255)))
+              (dbuf_push (field ws sub_dirs) (cast U8 (and32 (shr32 nlen 8) 255)))
+              (var k U32 0)
+              (while (lt32 k nlen)
+                (dbuf_push (field ws sub_dirs) (dbuf_get (field ws readdir_buf) (add32 noff k)))
+                (assign k (add32 k 1))))
+            (else
+              (let (w fcnt) (kg_process_file (read cfg) (read m) (read cur_dir) strip_dot_slash (inout (field ws rbuf)) (inout (field ws lbuf)) (inout (field ws obuf)) (inout (field ws disp_path))))
+              (assign total (add64 total fcnt))))))
+      (dbuf_trunc cur_dir orig_len))
+    ; Pass 2: recurse into saved subdirs
+    (let (w sub_end) (dbuf_len (field ws sub_dirs)))
+    (var spos U32 sub_start)
+    (while (lt32 (add32 spos 2) sub_end)
+      (let (w slo) (u8_to_u32 (dbuf_get (field ws sub_dirs) spos)))
+      (let (w shi) (u8_to_u32 (dbuf_get (field ws sub_dirs) (add32 spos 1))))
+      (let (w snlen) (or32 slo (shl32 shi 8)))
+      (let (w snoff) (add32 spos 2))
+      (assign spos (add32 snoff snlen))
+      (if (gt32 spos sub_end) (then (break)))
+      (let (w orig_len) (kg_path_join_slice (inout cur_dir) (read (field ws sub_dirs)) snoff snlen))
+      (let (w sub_cnt) (kg_walk_subtree (read cfg) (read m) (read global_ign) (inout cur_dir) (inout local_ign) strip_dot_slash (inout ws)))
+      (assign total (add64 total sub_cnt))
+      (dbuf_trunc cur_dir orig_len))
+    (dbuf_trunc (field ws sub_dirs) sub_start)
+    (ign_restore (inout local_ign) imark)
+    (return total)))
+
+; ---- Scoped worker thread loop (zero-copy read borrows via thread_scope) ---
+
+(fn kg_worker_loop (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (1 rx (Receiver WorkItem))) (ret U64)
+  (body
+    (let (1 ws) (worker_scratch_new (get cfg files_only)))
+    (let (1 fpath) (dbuf_new U8 256))
+    (var total U64 0)
+    (while true
+      (match (chan_recv rx)
+        (ChanClosed (break))
+        ((ChanOk item)
+          (match item
+            ((WorkDir dir_path local_ign strip_ds)
+              (let (w cnt) (kg_walk_subtree (read cfg) (read m) (read global_ign) (inout dir_path) (inout local_ign) strip_ds (inout ws)))
+              (assign total (add64 total cnt))
+              (dbuf_free dir_path)
+              (ign_free local_ign))
+            ((WorkFiles batch)
+              ; Format: [strip_ds:1B][len_lo:1B][len_hi:1B][path bytes]...
+              (let (w blen) (dbuf_len batch))
+              (var pos U32 0)
+              (while (lt32 (add32 pos 3) blen)
+                (let (w sds) (ne8 (dbuf_get batch pos) 0))
+                (let (w lo) (u8_to_u32 (dbuf_get batch (add32 pos 1))))
+                (let (w hi) (u8_to_u32 (dbuf_get batch (add32 pos 2))))
+                (let (w plen) (or32 lo (shl32 hi 8)))
+                (let (w poff) (add32 pos 3))
+                (assign pos (add32 poff plen))
+                (if (gt32 pos blen) (then (break)))
+                (dbuf_clear fpath)
+                (var k U32 0)
+                (while (lt32 k plen)
+                  (dbuf_push fpath (dbuf_get batch (add32 poff k)))
+                  (assign k (add32 k 1)))
+                (let (w cnt) (kg_process_file (read cfg) (read m) (read fpath) sds (inout (field ws rbuf)) (inout (field ws lbuf)) (inout (field ws obuf)) (inout (field ws disp_path))))
+                (assign total (add64 total cnt)))
+              (dbuf_free batch))))))
+    ; Flush remaining buffered output from this worker atomically
+    (if (gt32 (dbuf_len (field ws obuf)) 0)
+      (then (kgrep_sys_write_stdout (read (field ws obuf)))))
+    (dbuf_free fpath)
+    (worker_scratch_free ws)
+    (chan_receiver_close rx)
+    (return total)))
+
+; ---- Producer: shallow fan-out (depth 0..2) feeding the MPMC channel -------
+
+(struct DispatchState linear
+  (batch (DynBuf U8))
+  (bcnt U32)
+  (ptmp (DynBuf U8))
+  (rtmp (DynBuf U8))
+  (ws WorkerScratch)
+  (fpath (DynBuf U8))
+  (inline_matches U64))
+
+(fn kg_run_item_inline (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (1 item WorkItem) (inout ds DispatchState)) (ret Unit)
+  (body
+    (match item
+      ((WorkDir dir_path local_ign strip_ds)
+        (let (w cnt) (kg_walk_subtree (read cfg) (read m) (read global_ign) (inout dir_path) (inout local_ign) strip_ds (inout (field ds ws))))
+        (set! ds inline_matches (add64 (get ds inline_matches) cnt))
+        (dbuf_free dir_path)
+        (ign_free local_ign))
+      ((WorkFiles batch)
+        (let (w blen) (dbuf_len batch))
+        (var pos U32 0)
+        (while (lt32 (add32 pos 3) blen)
+          (let (w sds) (ne8 (dbuf_get batch pos) 0))
+          (let (w lo) (u8_to_u32 (dbuf_get batch (add32 pos 1))))
+          (let (w hi) (u8_to_u32 (dbuf_get batch (add32 pos 2))))
+          (let (w plen) (or32 lo (shl32 hi 8)))
+          (let (w poff) (add32 pos 3))
+          (assign pos (add32 poff plen))
+          (if (gt32 pos blen) (then (break)))
+          (dbuf_clear (field ds fpath))
+          (var k U32 0)
+          (while (lt32 k plen)
+            (dbuf_push (field ds fpath) (dbuf_get batch (add32 poff k)))
+            (assign k (add32 k 1)))
+          (let (w cnt) (kg_process_file (read cfg) (read m) (read (field ds fpath)) sds (inout (field (field ds ws) rbuf)) (inout (field (field ds ws) lbuf)) (inout (field (field ds ws) obuf)) (inout (field (field ds ws) disp_path))))
+          (set! ds inline_matches (add64 (get ds inline_matches) cnt)))
+        (dbuf_free batch)))))
+
+(fn kg_dispatch_send (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (inout tx (Sender WorkItem)) (1 item WorkItem) (inout ds DispatchState)) (ret Unit)
+  (body
+    (match (chan_try_send tx item)
+      (TrySent)
+      ((TrySendFull back) (kg_run_item_inline (read cfg) (read m) (read global_ign) back (inout ds)))
+      ((TrySendClosed back) (work_item_free back)))))
+
+(fn kg_dispatch_flush (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (inout tx (Sender WorkItem)) (inout ds DispatchState)) (ret Unit)
+  (body
+    (if (eq32 (get ds bcnt) 0) (then (return)))
+    (let (1 to_send) (buf_clone (read (field ds batch))))
+    (dbuf_clear (field ds batch))
+    (set! ds bcnt 0)
+    (kg_dispatch_send (read cfg) (read m) (read global_ign) (inout tx) (WorkFiles to_send) (inout ds))))
+
+(fn kg_dispatch_push_file (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (inout tx (Sender WorkItem)) (inout ds DispatchState) (read path (DynBuf U8)) (w strip_ds Bool)) (ret Unit)
+  (body
+    (let (w plen) (dbuf_len path))
+    (if (gt32 plen 65535) (then (return)))
+    (var sds U8 0)
+    (if strip_ds (then (assign sds 1)))
+    (dbuf_push (field ds batch) sds)
+    (dbuf_push (field ds batch) (cast U8 (and32 plen 255)))
+    (dbuf_push (field ds batch) (cast U8 (and32 (shr32 plen 8) 255)))
+    (buf_push_buf (inout (field ds batch)) (read path))
+    (let (w nc) (add32 (get ds bcnt) 1))
+    (set! ds bcnt nc)
+    (if (ge32 nc KGREP_FILE_BATCH)
+      (then (kg_dispatch_flush (read cfg) (read m) (read global_ign) (inout tx) (inout ds))))))
+
+(fn kg_dispatch_dir (params (read cfg KgrepConfig) (read m Matcher) (read global_ign IgnoreSet) (inout tx (Sender WorkItem)) (inout cur_dir (DynBuf U8)) (inout local_ign IgnoreSet) (w depth U32) (w max_depth U32) (w strip_ds Bool) (inout ds DispatchState)) (ret Unit)
+  (body
+    (let (1 rd) (dbuf_new U8 4096))
+    (let (w dflags) (kgrep_sys_readdir (read cur_dir) (inout rd)))
+    (if (eq32 dflags 0xFFFFFFFF) (then (dbuf_free rd) (return)))
+    (let (w imark) (ign_mark (read local_ign)))
+    (kg_load_dir_ignores (read cfg) (read cur_dir) dflags (inout local_ign) (inout (field ds ptmp)) (inout (field ds rtmp)))
+    (let (w rd_len) (dbuf_len rd))
+    (let (w show_hidden) (get cfg hidden))
+    (let (w no_ign) (get cfg no_ignore))
+    (var pos U32 0)
+    (while (lt32 (add32 pos 3) rd_len)
+      (let (w kind) (dbuf_get rd pos))
+      (let (w lo) (u8_to_u32 (dbuf_get rd (add32 pos 1))))
+      (let (w hi) (u8_to_u32 (dbuf_get rd (add32 pos 2))))
+      (let (w nlen) (or32 lo (shl32 hi 8)))
+      (let (w noff) (add32 pos 3))
+      (assign pos (add32 noff nlen))
+      (if (gt32 pos rd_len) (then (break)))
+      (let (w first_ch) (dbuf_get rd noff))
+      (if (eq8 first_ch '.')
+        (then
+          (if (notb show_hidden) (then (continue)))
+          (if (eq32 nlen 4)
+            (then
+              (if (andb (eq8 (dbuf_get rd (add32 noff 1)) 'g') (andb (eq8 (dbuf_get rd (add32 noff 2)) 'i') (eq8 (dbuf_get rd (add32 noff 3)) 't')))
+                (then (continue)))))))
+      (let (w is_dir) (eq8 kind 'D'))
+      (let (w orig_len) (kg_path_join_slice (inout cur_dir) (read rd) noff nlen))
+      (let (w name_off) (kg_name_off_after_join orig_len (read cur_dir)))
+      (var ignored Bool false)
+      (if (notb no_ign)
+        (then (assign ignored (ign_is_ignored (read global_ign) (read local_ign) (read cur_dir) name_off is_dir))))
+      (if (notb ignored)
+        (then
+          (if is_dir
+            (then
+              (if (lt32 depth max_depth)
+                (then
+                  (kg_dispatch_dir (read cfg) (read m) (read global_ign) (inout tx) (inout cur_dir) (inout local_ign) (add32 depth 1) max_depth strip_ds (inout ds)))
+                (else
+                  (let (1 dclone) (buf_clone (read cur_dir)))
+                  (let (1 iclone) (ign_clone (read local_ign)))
+                  (kg_dispatch_send (read cfg) (read m) (read global_ign) (inout tx) (WorkDir dclone iclone strip_ds) (inout ds)))))
+            (else
+              (kg_dispatch_push_file (read cfg) (read m) (read global_ign) (inout tx) (inout ds) (read cur_dir) strip_ds)))))
+      (dbuf_trunc cur_dir orig_len))
+    (ign_restore (inout local_ign) imark)
+    (dbuf_free rd)))
+
+; ---- CLI parsing & usage ---------------------------------------------------
+
+(fn kg_print_usage (params) (ret Unit)
+  (body
+    (stdout_write_str "Usage: kgrep [OPTIONS] PATTERN [PATH ...]\n       kgrep --files [OPTIONS] [PATH ...]\n\nOptions:\n  --files               Print each file that would be searched\n  -i, --ignore-case     Case-insensitive search\n  -F, --fixed-strings   Treat pattern as a literal string\n  -l, --files-with-matches  Only print paths with at least one match\n  -c, --count           Only print count of matching lines per file\n  -n, --line-number     Show 1-based line numbers\n  -H, --with-filename   Always print file path prefix\n  -j, --threads N       Number of worker threads (default: CPU count)\n  -., --hidden          Search hidden files and directories\n  --no-ignore           Do not respect .gitignore/.ignore files\n  -h, --help            Show this help message\n")))
+
+(fn kg_parse_u32_slice (params (read b (DynBuf U8)) (w off U32)) (ret (Opt U32))
+  (body
+    (let (w n) (dbuf_len b))
+    (if (ge32 off n) (then (return None)))
+    (var acc U32 0)
+    (var i U32 off)
+    (while (lt32 i n)
+      (let (w ch) (dbuf_get b i))
+      (if (orb (lt8 ch '0') (gt8 ch '9')) (then (return None)))
+      (let (w d) (u8_to_u32 (sub8 ch '0')))
+      (if (ovf_mul32 acc 10) (then (return None)))
+      (let (w t) (mul32 acc 10))
+      (if (ovf_add32 t d) (then (return None)))
+      (assign acc (add32 t d))
+      (assign i (add32 i 1)))
+    (return (Some acc))))
+
+(fn kg_strip_trailing_slashes (params (inout p (DynBuf U8))) (ret Unit)
+  (body
+    (while (gt32 (dbuf_len p) 1)
+      (if (ne8 (dbuf_get p (sub32 (dbuf_len p) 1)) '/') (then (break)))
+      (let (w _) (dbuf_pop p)))))
+
+(fn kg_build_matcher (params (w files_only Bool) (read pat_buf (DynBuf U8)) (w fixed Bool) (w icase Bool)) (ret (Res Matcher))
+  (body
+    (if files_only
+      (then (return (Ok (matcher_new_files))))
+      (else (return (matcher_compile (read pat_buf) fixed icase))))))
+
+(fn kg_free_buf_list (params (1 xs (DynBuf (DynBuf U8)))) (ret Unit)
+  (body
+    (while (gt32 (dbuf_len xs) 0)
+      (let (1 x) (dbuf_pop xs))
+      (dbuf_free x))
+    (dbuf_free xs)))
+
+(fn main (params) (ret U32)
+  (body
+    (var files_only Bool false)
+    (var ignore_case Bool false)
+    (var fixed_strings Bool false)
+    (var files_with_matches Bool false)
+    (var count_only Bool false)
+    (var line_numbers Bool false)
+    (var force_filename Bool false)
+    (var hidden Bool false)
+    (var no_ignore Bool false)
+    (var threads U32 0)
+    (var stop_opts Bool false)
+    (var early_exit U32 99)
+    (let (1 pos_args) (dbuf_new (DynBuf U8) 8))
+    (let (w argc) (cli_argc))
+    (var ai U32 1)
+    (while (lt32 ai argc)
+      (let (1 arg) (dbuf_new U8 32))
+      (let (w ok) (cli_arg_push ai (inout arg)))
+      (if (notb ok) (then (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+      (var is_opt Bool false)
+      (if (andb (notb stop_opts) (gt32 (dbuf_len arg) 1))
+        (then
+          (if (eq8 (dbuf_get arg 0) '-') (then (assign is_opt true)))))
+      (if is_opt
+        (then
+          (if (buf_eq_str (read arg) "--")
+            (then (assign stop_opts true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (orb (buf_eq_str (read arg) "-h") (buf_eq_str (read arg) "--help"))
+            (then
+              (kg_print_usage)
+              (dbuf_free arg)
+              (assign early_exit 0)
+              (break)))
+          (if (buf_eq_str (read arg) "--files")
+            (then (assign files_only true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--ignore-case")
+            (then (assign ignore_case true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--fixed-strings")
+            (then (assign fixed_strings true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--files-with-matches")
+            (then (assign files_with_matches true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--count")
+            (then (assign count_only true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--line-number")
+            (then (assign line_numbers true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--with-filename")
+            (then (assign force_filename true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--hidden")
+            (then (assign hidden true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--no-ignore")
+            (then (assign no_ignore true) (dbuf_free arg) (assign ai (add32 ai 1)) (continue)))
+          (if (buf_eq_str (read arg) "--threads")
+            (then
+              (dbuf_free arg)
+              (assign ai (add32 ai 1))
+              (if (ge32 ai argc)
+                (then
+                  (stderr_writeln_str "kgrep: --threads requires a number")
+                  (assign early_exit 2)
+                  (break)))
+              (let (1 val) (dbuf_new U8 16))
+              (let (w _v) (cli_arg_push ai (inout val)))
+              (var bad_thr Bool false)
+              (match (kg_parse_u32_slice (read val) 0)
+                ((Some n) (assign threads n))
+                (None (assign bad_thr true)))
+              (dbuf_free val)
+              (if bad_thr
+                (then
+                  (stderr_writeln_str "kgrep: invalid thread count")
+                  (assign early_exit 2)
+                  (break)))
+              (assign ai (add32 ai 1))
+              (continue)))
+          ; Short flag cluster: -i, -F, -l, -c, -n, -H, -., -jN / -j N
+          (if (ne8 (dbuf_get arg 1) '-')
+            (then
+              (var fi U32 1)
+              (let (w alen) (dbuf_len arg))
+              (var bad_flag Bool false)
+              (while (lt32 fi alen)
+                (let (w fc) (dbuf_get arg fi))
+                (if (eq8 fc 'i') (then (assign ignore_case true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc 'F') (then (assign fixed_strings true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc 'l') (then (assign files_with_matches true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc 'c') (then (assign count_only true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc 'n') (then (assign line_numbers true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc 'H') (then (assign force_filename true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc '.') (then (assign hidden true) (assign fi (add32 fi 1)) (continue)))
+                (if (eq8 fc 'j')
+                  (then
+                    (if (lt32 (add32 fi 1) alen)
+                      (then
+                        (match (kg_parse_u32_slice (read arg) (add32 fi 1))
+                          ((Some n) (assign threads n))
+                          (None (assign bad_flag true)))
+                        (break))
+                      (else
+                        (assign ai (add32 ai 1))
+                        (if (ge32 ai argc)
+                          (then (assign bad_flag true) (break)))
+                        (let (1 val) (dbuf_new U8 16))
+                        (let (w _v2) (cli_arg_push ai (inout val)))
+                        (match (kg_parse_u32_slice (read val) 0)
+                          ((Some n) (assign threads n))
+                          (None (assign bad_flag true)))
+                        (dbuf_free val)
+                        (break)))))
+                (assign bad_flag true)
+                (break))
+              (dbuf_free arg)
+              (if bad_flag
+                (then
+                  (stderr_writeln_str "kgrep: unrecognized or malformed option")
+                  (assign early_exit 2)
+                  (break)))
+              (assign ai (add32 ai 1))
+              (continue)))
+          ; Unknown --long option
+          (stderr_write_str "kgrep: unknown option: ")
+          (stderr_writeln_buf (read arg))
+          (dbuf_free arg)
+          (assign early_exit 2)
+          (break)))
+      (dbuf_push pos_args arg)
+      (assign ai (add32 ai 1)))
+    (if (ne32 early_exit 99)
+      (then
+        (kg_free_buf_list pos_args)
+        (return early_exit)))
+
+    ; Extract pattern (unless --files) and search paths
+    (let (w npos) (dbuf_len pos_args))
+    (if (andb (notb files_only) (eq32 npos 0))
+      (then
+        (stderr_writeln_str "kgrep: missing pattern (try --help)")
+        (dbuf_free pos_args)
+        (return 2)))
+    (let (1 pat_buf) (dbuf_new U8 32))
+    (let (1 roots) (dbuf_new (DynBuf U8) 8))
+    (var start_path_idx U32 0)
+    (if (notb files_only)
+      (then
+        (let (1 p0) (buf_clone (read (at pos_args 0))))
+        (buf_push_buf (inout pat_buf) (read p0))
+        (dbuf_free p0)
+        (assign start_path_idx 1)))
+    (var ri U32 start_path_idx)
+    (while (lt32 ri npos)
+      (let (1 r) (buf_clone (read (at pos_args ri))))
+      (kg_strip_trailing_slashes (inout r))
+      (dbuf_push roots r)
+      (assign ri (add32 ri 1)))
+    (while (gt32 (dbuf_len pos_args) 0)
+      (let (1 x) (dbuf_pop pos_args))
+      (dbuf_free x))
+    (dbuf_free pos_args)
+
+    (var default_dot Bool false)
+    (if (eq32 (dbuf_len roots) 0)
+      (then
+        (assign default_dot true)
+        (dbuf_push roots (buf_from_str "."))))
+
+    ; Determine show_filename (matches rg: false only for a single explicit regular file)
+    (var show_filename Bool force_filename)
+    (if (notb show_filename)
+      (then
+        (if (gt32 (dbuf_len roots) 1)
+          (then (assign show_filename true))
+          (else
+            (let (w rk) (kgrep_sys_path_kind (read (at roots 0))))
+            (if (ne32 rk 1) (then (assign show_filename true)))))))
+
+    (var nw U32 threads)
+    (if (eq32 nw 0) (then (assign nw (cpu_count))))
+    (if (eq32 nw 0) (then (assign nw 1)))
+    ; Single explicit regular file -> run directly without thread overhead
+    (if (eq32 (dbuf_len roots) 1)
+      (then
+        (if (eq32 (kgrep_sys_path_kind (read (at roots 0))) 1)
+          (then (assign nw 1)))))
+
+    (let (w cfg) (KgrepConfig files_only ignore_case fixed_strings files_with_matches count_only line_numbers show_filename hidden no_ignore nw))
+
+    ; Compile matcher
+    (let (1 mres) (kg_build_matcher files_only (read pat_buf) fixed_strings ignore_case))
+    (dbuf_free pat_buf)
+    (match mres
+      ((Err _)
+        (stderr_writeln_str "kgrep: invalid regular expression")
+        (while (gt32 (dbuf_len roots) 0) (let (1 x) (dbuf_pop roots)) (dbuf_free x))
+        (dbuf_free roots)
+        (return 2))
+      ((Ok matcher)
+        (let (1 global_ign) (ign_new))
+        (kg_load_global_ignore (read cfg) (inout global_ign))
+        (var total_matches U64 0)
+        (let (w nroots) (dbuf_len roots))
+        (if (le32 nw 1)
+          (then
+            ; Single-threaded direct execution (zero pthread overhead)
+            (let (1 ws) (worker_scratch_new (get cfg files_only)))
+            (var k U32 0)
+            (while (lt32 k nroots)
+              (let (1 rpath) (buf_clone (read (at roots k))))
+              (let (w kind) (kgrep_sys_path_kind (read rpath)))
+              (if (eq32 kind 1)
+                (then
+                  (let (w c1) (kg_process_file (read cfg) (read matcher) (read rpath) false (inout (field ws rbuf)) (inout (field ws lbuf)) (inout (field ws obuf)) (inout (field ws disp_path))))
+                  (assign total_matches (add64 total_matches c1)))
+                (else
+                  (if (eq32 kind 2)
+                    (then
+                      (let (1 lign) (ign_new))
+                      (kg_load_ancestor_ignores (read cfg) (read rpath) (inout lign))
+                      (let (w c2) (kg_walk_subtree (read cfg) (read matcher) (read global_ign) (inout rpath) (inout lign) default_dot (inout ws)))
+                      (assign total_matches (add64 total_matches c2))
+                      (ign_free lign)))))
+              (dbuf_free rpath)
+              (assign k (add32 k 1)))
+            (if (gt32 (dbuf_len (field ws obuf)) 0)
+              (then (kgrep_sys_write_stdout (read (field ws obuf)))))
+            (worker_scratch_free ws))
+          (else
+            ; Multi-threaded execution using Kernite's verified thread_scope + scope_spawn + MPMC chan
+            ; Spawns (nw - 1) workers; main thread dispatches tasks concurrently then helps drain rx.
+            (let (1 pair) (chan_new WorkItem 64))
+            (unpack pair (tx rx))
+            (var split_d U32 KGREP_SPLIT_DEPTH_SEARCH)
+            (if files_only (then (assign split_d KGREP_SPLIT_DEPTH_FILES)))
+            (thread_scope ((read cfg) (read matcher) (read global_ign))
+              (let (w nspawn) (sub32 nw 1))
+              (let (1 hs) (dbuf_new (ScopedHandle U64) nspawn))
+              (var wi U32 0)
+              (while (lt32 wi nspawn)
+                (let (1 wrx) (chan_receiver_clone rx))
+                (let (1 h) (scope_spawn kg_worker_loop (read cfg) (read matcher) (read global_ign) wrx))
+                (dbuf_push hs h)
+                (assign wi (add32 wi 1)))
+              ; Main thread fans out roots concurrently; if channel is full, processes inline
+              (let (1 ds) (DispatchState (dbuf_new U8 1024) 0 (dbuf_new U8 512) (dbuf_new U8 4096) (worker_scratch_new files_only) (dbuf_new U8 256) (cast U64 0)))
+              (var k U32 0)
+              (while (lt32 k nroots)
+                (let (1 rpath) (buf_clone (read (at roots k))))
+                (let (w kind) (kgrep_sys_path_kind (read rpath)))
+                (if (eq32 kind 1)
+                  (then (kg_dispatch_push_file (read cfg) (read matcher) (read global_ign) (inout tx) (inout ds) (read rpath) false))
+                  (else
+                    (if (eq32 kind 2)
+                      (then
+                        (let (1 lign) (ign_new))
+                        (kg_load_ancestor_ignores (read cfg) (read rpath) (inout lign))
+                        (kg_dispatch_dir (read cfg) (read matcher) (read global_ign) (inout tx) (inout rpath) (inout lign) 0 split_d default_dot (inout ds))
+                        (ign_free lign)))))
+                (dbuf_free rpath)
+                (assign k (add32 k 1)))
+              (kg_dispatch_flush (read cfg) (read matcher) (read global_ign) (inout tx) (inout ds))
+              (unpack ds (ds_b _ds_c ds_p ds_r ds_ws ds_fp ds_im))
+              (if (gt32 (dbuf_len (field ds_ws obuf)) 0)
+                (then (kgrep_sys_write_stdout (read (field ds_ws obuf)))))
+              (assign total_matches (add64 total_matches ds_im))
+              (dbuf_free ds_b)
+              (dbuf_free ds_p)
+              (dbuf_free ds_r)
+              (worker_scratch_free ds_ws)
+              (dbuf_free ds_fp)
+              (chan_sender_close tx)
+              ; Main thread helps drain remaining tasks alongside the (nw - 1) workers
+              (assign total_matches (add64 total_matches (kg_worker_loop (read cfg) (read matcher) (read global_ign) rx)))
+              ; Join all scoped workers and sum matches
+              (while (gt32 (dbuf_len hs) 0)
+                (let (1 h) (dbuf_pop hs))
+                (assign total_matches (add64 total_matches (thread_join h))))
+              (dbuf_free hs))))
+        (ign_free global_ign)
+        (matcher_free matcher)
+        (while (gt32 (dbuf_len roots) 0) (let (1 x) (dbuf_pop roots)) (dbuf_free x))
+        (dbuf_free roots)
+        (if (gt64 total_matches (cast U64 0))
+          (then (return 0))
+          (else (return 1)))))))
