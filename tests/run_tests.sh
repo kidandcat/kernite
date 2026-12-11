@@ -88,7 +88,7 @@ assert_fails() {
         echo "FAIL: $name expected failure containing '$expect', but succeeded" >&2
         exit 1
     fi
-    if ! printf '%s' "$err" | grep -Fq -- "$expect"; then
+    if [[ "$err" != *"$expect"* ]]; then
         echo "FAIL: $name expected error containing '$expect', got:" >&2
         printf '%s\n' "$err" >&2
         exit 1
@@ -190,7 +190,7 @@ for f in "$ROOT"/tests/fail/*.kn; do
         echo "FAIL: $f should have failed (expected '$expect')" >&2
         exit 1
     fi
-    if ! printf '%s' "$err" | grep -Fq -- "$expect"; then
+    if [[ "$err" != *"$expect"* ]]; then
         echo "FAIL: $f error mismatch" >&2
         echo "  expected: $expect" >&2
         echo "  got:      $err" >&2
