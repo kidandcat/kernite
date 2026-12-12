@@ -1,0 +1,608 @@
+; std/math3d.kn - IEEE 754 f32/f16 binary encoding, little-endian pack/unpack,
+; and analytical 3D math primitives (Vec2, Vec3, Quat).
+; Pure Kernite, zero stdio, zero POSIX, zero GC/RC.
+
+(import "result.kn")
+
+; ---- Constants & scalar helpers ---------------------------------------------
+
+(const MATH_PI F64 3.14159265358979323846)
+(const MATH_TAU F64 6.28318530717958647692)
+(const MATH_HALF_PI F64 1.57079632679489661923)
+(const MATH_DEG2RAD F64 0.01745329251994329577)
+(const MATH_RAD2DEG F64 57.2957795130823208768)
+
+; Clamps x to [lo, hi].
+(fn f64_clamp (params (w x F64) (w lo F64) (w hi F64)) (ret F64)
+  (body
+    (if (ltf64 x lo) (then (return lo)))
+    (if (gtf64 x hi) (then (return hi)))
+    (return x)))
+
+; Linear interpolation between a and b by t.
+(fn f64_lerp (params (w a F64) (w b F64) (w t F64)) (ret F64)
+  (body
+    (return (addf64 a (mulf64 (subf64 b a) t)))))
+
+; True when |a - b| <= eps (false for NaN).
+(fn f64_approx_eq (params (w a F64) (w b F64) (w eps F64)) (ret Bool)
+  (body
+    (return (lef64 (absf64 (subf64 a b)) eps))))
+
+; Wraps an angle in radians to (-MATH_PI, MATH_PI].
+(fn f64_wrap_angle (params (w rad F64)) (ret F64)
+  (body
+    (var a F64 (modf64 rad MATH_TAU))
+    (if (gtf64 a MATH_PI) (then (assign a (subf64 a MATH_TAU))))
+    (if (lef64 a (negf64 MATH_PI)) (then (assign a (addf64 a MATH_TAU))))
+    (return a)))
+
+; ---- IEEE 754 binary32 (f32) & binary16 (f16) bit conversion ----------------
+
+; Converts an IEEE 754 binary64 (F64) to binary32 bits (U32) with exact
+; round-to-nearest-ties-to-even, subnormals, signed zero, Inf, and quiet NaN.
+(fn f64_to_f32_bits (params (w x F64)) (ret U32)
+  (body
+    (let (w bits) (f64_to_bits x))
+    (let (w sign32) (and32 (cast U32 (shr64 bits 32)) 0x80000000))
+    (let (w exp64) (and32 (cast U32 (shr64 bits 52)) 0x7FF))
+    (let (w frac64) (and64 bits 0x000F_FFFF_FFFF_FFFF))
+    ; Inf or NaN
+    (if (eq32 exp64 0x7FF)
+      (then
+        (if (eq64 frac64 0)
+          (then (return (or32 sign32 0x7F800000)))
+          (else
+            (let (w payload) (and32 (cast U32 (shr64 frac64 29)) 0x007FFFFF))
+            (return (or32 sign32 (or32 0x7FC00000 payload)))))))
+    ; Zero or F64 subnormal (underflows F32 completely, preserves sign)
+    (if (eq32 exp64 0)
+      (then (return sign32)))
+    (let (w exp32_i) (subi32 (cast I32 exp64) 896))
+    ; Overflow to Inf
+    (if (gei32 exp32_i 255)
+      (then (return (or32 sign32 0x7F800000))))
+    ; Normal F32
+    (if (gei32 exp32_i 1)
+      (then
+        (var mant U32 (cast U32 (shr64 frac64 29)))
+        (let (w rem) (and64 frac64 0x1FFFFFFF))
+        (let (w half U64) 0x10000000)
+        (let (w round_up) (orb (gt64 rem half) (andb (eq64 rem half) (ne32 (and32 mant 1) 0))))
+        (var exp32 U32 (cast U32 exp32_i))
+        (if round_up
+          (then
+            (assign mant (add32 mant 1))
+            (if (eq32 mant 0x00800000)
+              (then
+                (assign mant 0)
+                (assign exp32 (add32 exp32 1))
+                (if (ge32 exp32 255)
+                  (then (return (or32 sign32 0x7F800000))))))))
+        (return (or32 sign32 (or32 (shl32 exp32 23) mant)))))
+    ; Subnormal F32 or underflow to signed zero
+    (let (w shift) (cast U32 (subi32 1 exp32_i)))
+    (if (gt32 shift 24)
+      (then (return sign32)))
+    (let (w sig) (or64 0x0010_0000_0000_0000 frac64))
+    (let (w rshift) (add32 29 shift))
+    (let (w rshift64) (cast U64 rshift))
+    (var sub_mant U32 (cast U32 (shr64 sig rshift64)))
+    (let (w half_sub) (shl64 1 (cast U64 (sub32 rshift 1))))
+    (let (w rem_mask) (sub64 (shl64 1 rshift64) 1))
+    (let (w rem_sub) (and64 sig rem_mask))
+    (let (w sub_up) (orb (gt64 rem_sub half_sub) (andb (eq64 rem_sub half_sub) (ne32 (and32 sub_mant 1) 0))))
+    (if sub_up (then (assign sub_mant (add32 sub_mant 1))))
+    ; If sub_mant == 0x00800000, bit 23 naturally encodes exp32 = 1, frac = 0.
+    (return (or32 sign32 sub_mant))))
+
+; Converts IEEE 754 binary32 bits (U32) to F64 (exact for all values).
+(fn f32_bits_to_f64 (params (w bits32 U32)) (ret F64)
+  (body
+    (let (w sign64) (shl64 (cast U64 (and32 bits32 0x80000000)) 32))
+    (let (w exp32) (and32 (shr32 bits32 23) 0xFF))
+    (let (w frac32) (and32 bits32 0x007FFFFF))
+    (if (eq32 exp32 0xFF)
+      (then
+        (if (eq32 frac32 0)
+          (then (return (f64_from_bits (or64 sign64 0x7FF0_0000_0000_0000))))
+          (else (return (f64_from_bits (or64 sign64 (or64 0x7FF8_0000_0000_0000 (shl64 (cast U64 frac32) 29)))))))))
+    (if (eq32 exp32 0)
+      (then
+        (if (eq32 frac32 0)
+          (then (return (f64_from_bits sign64))))
+        (var m U32 frac32)
+        (var e U32 897)
+        (while (eq32 (and32 m 0x00800000) 0)
+          (assign m (shl32 m 1))
+          (assign e (sub32 e 1)))
+        (assign m (and32 m 0x007FFFFF))
+        (return (f64_from_bits (or64 sign64 (or64 (shl64 (cast U64 e) 52) (shl64 (cast U64 m) 29)))))))
+    (let (w exp64) (cast U64 (add32 exp32 896)))
+    (return (f64_from_bits (or64 sign64 (or64 (shl64 exp64 52) (shl64 (cast U64 frac32) 29)))))))
+
+; Converts an IEEE 754 binary64 (F64) to binary16 bits (U16) with exact
+; round-to-nearest-ties-to-even, subnormals, signed zero, Inf, and quiet NaN.
+(fn f64_to_f16_bits (params (w x F64)) (ret U16)
+  (body
+    (let (w bits) (f64_to_bits x))
+    (let (w sign16) (and32 (cast U32 (shr64 bits 48)) 0x8000))
+    (let (w exp64) (and32 (cast U32 (shr64 bits 52)) 0x7FF))
+    (let (w frac64) (and64 bits 0x000F_FFFF_FFFF_FFFF))
+    ; Inf or NaN
+    (if (eq32 exp64 0x7FF)
+      (then
+        (if (eq64 frac64 0)
+          (then (return (cast U16 (or32 sign16 0x7C00))))
+          (else
+            (let (w payload) (and32 (cast U32 (shr64 frac64 42)) 0x03FF))
+            (return (cast U16 (or32 sign16 (or32 0x7E00 payload))))))))
+    ; Zero or F64 subnormal
+    (if (eq32 exp64 0)
+      (then (return (cast U16 sign16))))
+    (let (w exp16_i) (subi32 (cast I32 exp64) 1008))
+    ; Overflow to Inf
+    (if (gei32 exp16_i 31)
+      (then (return (cast U16 (or32 sign16 0x7C00)))))
+    ; Normal F16
+    (if (gei32 exp16_i 1)
+      (then
+        (var mant U32 (cast U32 (shr64 frac64 42)))
+        (let (w rem) (and64 frac64 0x0000_03FF_FFFF_FFFF))
+        (let (w half U64) 0x0000_0200_0000_0000)
+        (let (w round_up) (orb (gt64 rem half) (andb (eq64 rem half) (ne32 (and32 mant 1) 0))))
+        (var exp16 U32 (cast U32 exp16_i))
+        (if round_up
+          (then
+            (assign mant (add32 mant 1))
+            (if (eq32 mant 0x0400)
+              (then
+                (assign mant 0)
+                (assign exp16 (add32 exp16 1))
+                (if (ge32 exp16 31)
+                  (then (return (cast U16 (or32 sign16 0x7C00)))))))))
+        (return (cast U16 (or32 sign16 (or32 (shl32 exp16 10) mant))))))
+    ; Subnormal F16 or underflow to signed zero
+    (let (w shift) (cast U32 (subi32 1 exp16_i)))
+    (if (gt32 shift 11)
+      (then (return (cast U16 sign16))))
+    (let (w sig) (or64 0x0010_0000_0000_0000 frac64))
+    (let (w rshift) (add32 42 shift))
+    (let (w rshift64) (cast U64 rshift))
+    (var sub_mant U32 (cast U32 (shr64 sig rshift64)))
+    (let (w half_sub) (shl64 1 (cast U64 (sub32 rshift 1))))
+    (let (w rem_mask) (sub64 (shl64 1 rshift64) 1))
+    (let (w rem_sub) (and64 sig rem_mask))
+    (let (w sub_up) (orb (gt64 rem_sub half_sub) (andb (eq64 rem_sub half_sub) (ne32 (and32 sub_mant 1) 0))))
+    (if sub_up (then (assign sub_mant (add32 sub_mant 1))))
+    ; If sub_mant == 0x0400, bit 10 naturally encodes exp16 = 1, frac = 0.
+    (return (cast U16 (or32 sign16 sub_mant)))))
+
+; Converts IEEE 754 binary16 bits (U16) to F64 (exact for all values).
+(fn f16_bits_to_f64 (params (w bits16 U16)) (ret F64)
+  (body
+    (let (w b) (cast U32 bits16))
+    (let (w sign64) (shl64 (cast U64 (and32 b 0x8000)) 48))
+    (let (w exp16) (and32 (shr32 b 10) 0x1F))
+    (let (w frac16) (and32 b 0x03FF))
+    (if (eq32 exp16 0x1F)
+      (then
+        (if (eq32 frac16 0)
+          (then (return (f64_from_bits (or64 sign64 0x7FF0_0000_0000_0000))))
+          (else (return (f64_from_bits (or64 sign64 (or64 0x7FF8_0000_0000_0000 (shl64 (cast U64 frac16) 42)))))))))
+    (if (eq32 exp16 0)
+      (then
+        (if (eq32 frac16 0)
+          (then (return (f64_from_bits sign64))))
+        (var m U32 frac16)
+        (var e U32 1009)
+        (while (eq32 (and32 m 0x0400) 0)
+          (assign m (shl32 m 1))
+          (assign e (sub32 e 1)))
+        (assign m (and32 m 0x03FF))
+        (return (f64_from_bits (or64 sign64 (or64 (shl64 (cast U64 e) 52) (shl64 (cast U64 m) 42)))))))
+    (let (w exp64) (cast U64 (add32 exp16 1008)))
+    (return (f64_from_bits (or64 sign64 (or64 (shl64 exp64 52) (shl64 (cast U64 frac16) 42)))))))
+
+; ---- Little-endian binary pack / unpack over (DynBuf U8) --------------------
+
+(fn pack_u16_le (params (inout out (DynBuf U8)) (w v U16)) (ret Unit)
+  (body
+    (let (w u) (cast U32 v))
+    (dbuf_push out (cast U8 (and32 u 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 u 8) 0xFF)))))
+
+(fn pack_u32_le (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push out (cast U8 (and32 v 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 v 8) 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 v 16) 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 v 24) 0xFF)))))
+
+(fn pack_i32_le (params (inout out (DynBuf U8)) (w v I32)) (ret Unit)
+  (body
+    (pack_u32_le (inout out) (cast U32 v))))
+
+(fn pack_u64_le (params (inout out (DynBuf U8)) (w v U64)) (ret Unit)
+  (body
+    (pack_u32_le (inout out) (cast U32 (and64 v 0xFFFF_FFFF)))
+    (pack_u32_le (inout out) (cast U32 (shr64 v 32)))))
+
+(fn pack_f16_le (params (inout out (DynBuf U8)) (w x F64)) (ret Unit)
+  (body
+    (pack_u16_le (inout out) (f64_to_f16_bits x))))
+
+(fn pack_f32_le (params (inout out (DynBuf U8)) (w x F64)) (ret Unit)
+  (body
+    (pack_u32_le (inout out) (f64_to_f32_bits x))))
+
+(fn pack_f64_le (params (inout out (DynBuf U8)) (w x F64)) (ret Unit)
+  (body
+    (pack_u64_le (inout out) (f64_to_bits x))))
+
+(fn unpack_u16_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt U16))
+  (body
+    (let (w n) (dbuf_len b))
+    (if (orb (gt32 off n) (lt32 (sub32 n off) 2)) (then (return None)))
+    (let (w b0) (cast U32 (dbuf_get b off)))
+    (let (w b1) (cast U32 (dbuf_get b (add32 off 1))))
+    (return (Some (cast U16 (or32 b0 (shl32 b1 8)))))))
+
+(fn unpack_u32_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt U32))
+  (body
+    (let (w n) (dbuf_len b))
+    (if (orb (gt32 off n) (lt32 (sub32 n off) 4)) (then (return None)))
+    (let (w b0) (cast U32 (dbuf_get b off)))
+    (let (w b1) (cast U32 (dbuf_get b (add32 off 1))))
+    (let (w b2) (cast U32 (dbuf_get b (add32 off 2))))
+    (let (w b3) (cast U32 (dbuf_get b (add32 off 3))))
+    (let (w lo) (or32 b0 (shl32 b1 8)))
+    (let (w hi) (or32 (shl32 b2 16) (shl32 b3 24)))
+    (return (Some (or32 lo hi)))))
+
+(fn unpack_i32_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt I32))
+  (body
+    (match (unpack_u32_le (read b) off)
+      ((Some u) (return (Some (cast I32 u))))
+      (None (return None)))))
+
+(fn unpack_u64_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt U64))
+  (body
+    (let (w n) (dbuf_len b))
+    (if (orb (gt32 off n) (lt32 (sub32 n off) 8)) (then (return None)))
+    (match (unpack_u32_le (read b) off)
+      ((Some lo)
+        (match (unpack_u32_le (read b) (add32 off 4))
+          ((Some hi)
+            (return (Some (or64 (cast U64 lo) (shl64 (cast U64 hi) 32)))))
+          (None (return None))))
+      (None (return None)))))
+
+(fn unpack_f16_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt F64))
+  (body
+    (match (unpack_u16_le (read b) off)
+      ((Some bits) (return (Some (f16_bits_to_f64 bits))))
+      (None (return None)))))
+
+(fn unpack_f32_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt F64))
+  (body
+    (match (unpack_u32_le (read b) off)
+      ((Some bits) (return (Some (f32_bits_to_f64 bits))))
+      (None (return None)))))
+
+(fn unpack_f64_le (params (read b (DynBuf U8)) (w off U32)) (ret (Opt F64))
+  (body
+    (match (unpack_u64_le (read b) off)
+      ((Some bits) (return (Some (f64_from_bits bits))))
+      (None (return None)))))
+
+; ---- Vec2 -------------------------------------------------------------------
+
+(struct Vec2
+  (x F64)
+  (y F64))
+
+(fn vec2_zero (params) (ret Vec2)
+  (body (return (Vec2 0.0 0.0))))
+
+(fn vec2_new (params (w x F64) (w y F64)) (ret Vec2)
+  (body (return (Vec2 x y))))
+
+(fn vec2_add (params (w a Vec2) (w b Vec2)) (ret Vec2)
+  (body (return (Vec2 (addf64 (get a x) (get b x)) (addf64 (get a y) (get b y))))))
+
+(fn vec2_sub (params (w a Vec2) (w b Vec2)) (ret Vec2)
+  (body (return (Vec2 (subf64 (get a x) (get b x)) (subf64 (get a y) (get b y))))))
+
+(fn vec2_neg (params (w v Vec2)) (ret Vec2)
+  (body (return (Vec2 (negf64 (get v x)) (negf64 (get v y))))))
+
+(fn vec2_scale (params (w v Vec2) (w s F64)) (ret Vec2)
+  (body (return (Vec2 (mulf64 (get v x) s) (mulf64 (get v y) s)))))
+
+(fn vec2_dot (params (w a Vec2) (w b Vec2)) (ret F64)
+  (body (return (addf64 (mulf64 (get a x) (get b x)) (mulf64 (get a y) (get b y))))))
+
+(fn vec2_cross (params (w a Vec2) (w b Vec2)) (ret F64)
+  (body (return (subf64 (mulf64 (get a x) (get b y)) (mulf64 (get a y) (get b x))))))
+
+(fn vec2_len_sq (params (w v Vec2)) (ret F64)
+  (body (return (vec2_dot v v))))
+
+(fn vec2_len (params (w v Vec2)) (ret F64)
+  (body (return (sqrtf64 (vec2_len_sq v)))))
+
+(fn vec2_dist_sq (params (w a Vec2) (w b Vec2)) (ret F64)
+  (body (return (vec2_len_sq (vec2_sub a b)))))
+
+(fn vec2_dist (params (w a Vec2) (w b Vec2)) (ret F64)
+  (body (return (sqrtf64 (vec2_dist_sq a b)))))
+
+; Returns the unit vector, or vec2_zero when |v| <= 1e-12.
+(fn vec2_norm (params (w v Vec2)) (ret Vec2)
+  (body
+    (let (w l) (vec2_len v))
+    (if (lef64 l 1e-12) (then (return (vec2_zero))))
+    (return (vec2_scale v (divf64 1.0 l)))))
+
+(fn vec2_lerp (params (w a Vec2) (w b Vec2) (w t F64)) (ret Vec2)
+  (body
+    (return (Vec2 (f64_lerp (get a x) (get b x) t) (f64_lerp (get a y) (get b y) t)))))
+
+(fn vec2_approx_eq (params (w a Vec2) (w b Vec2) (w eps F64)) (ret Bool)
+  (body
+    (return (andb (f64_approx_eq (get a x) (get b x) eps) (f64_approx_eq (get a y) (get b y) eps)))))
+
+; ---- Vec3 -------------------------------------------------------------------
+
+(struct Vec3
+  (x F64)
+  (y F64)
+  (z F64))
+
+(fn vec3_zero (params) (ret Vec3)
+  (body (return (Vec3 0.0 0.0 0.0))))
+
+(fn vec3_one (params) (ret Vec3)
+  (body (return (Vec3 1.0 1.0 1.0))))
+
+(fn vec3_new (params (w x F64) (w y F64) (w z F64)) (ret Vec3)
+  (body (return (Vec3 x y z))))
+
+(fn vec3_add (params (w a Vec3) (w b Vec3)) (ret Vec3)
+  (body
+    (return (Vec3
+        (addf64 (get a x) (get b x))
+        (addf64 (get a y) (get b y))
+        (addf64 (get a z) (get b z))))))
+
+(fn vec3_sub (params (w a Vec3) (w b Vec3)) (ret Vec3)
+  (body
+    (return (Vec3
+        (subf64 (get a x) (get b x))
+        (subf64 (get a y) (get b y))
+        (subf64 (get a z) (get b z))))))
+
+(fn vec3_neg (params (w v Vec3)) (ret Vec3)
+  (body (return (Vec3 (negf64 (get v x)) (negf64 (get v y)) (negf64 (get v z))))))
+
+(fn vec3_scale (params (w v Vec3) (w s F64)) (ret Vec3)
+  (body (return (Vec3 (mulf64 (get v x) s) (mulf64 (get v y) s) (mulf64 (get v z) s)))))
+
+(fn vec3_mul_comp (params (w a Vec3) (w b Vec3)) (ret Vec3)
+  (body
+    (return (Vec3
+        (mulf64 (get a x) (get b x))
+        (mulf64 (get a y) (get b y))
+        (mulf64 (get a z) (get b z))))))
+
+(fn vec3_dot (params (w a Vec3) (w b Vec3)) (ret F64)
+  (body
+    (let (w px) (mulf64 (get a x) (get b x)))
+    (let (w py) (mulf64 (get a y) (get b y)))
+    (let (w pz) (mulf64 (get a z) (get b z)))
+    (return (addf64 (addf64 px py) pz))))
+
+(fn vec3_cross (params (w a Vec3) (w b Vec3)) (ret Vec3)
+  (body
+    (let (w cx) (subf64 (mulf64 (get a y) (get b z)) (mulf64 (get a z) (get b y))))
+    (let (w cy) (subf64 (mulf64 (get a z) (get b x)) (mulf64 (get a x) (get b z))))
+    (let (w cz) (subf64 (mulf64 (get a x) (get b y)) (mulf64 (get a y) (get b x))))
+    (return (Vec3 cx cy cz))))
+
+(fn vec3_len_sq (params (w v Vec3)) (ret F64)
+  (body (return (vec3_dot v v))))
+
+(fn vec3_len (params (w v Vec3)) (ret F64)
+  (body (return (sqrtf64 (vec3_len_sq v)))))
+
+(fn vec3_dist_sq (params (w a Vec3) (w b Vec3)) (ret F64)
+  (body (return (vec3_len_sq (vec3_sub a b)))))
+
+(fn vec3_dist (params (w a Vec3) (w b Vec3)) (ret F64)
+  (body (return (sqrtf64 (vec3_dist_sq a b)))))
+
+; Horizontal (XZ plane) distance between two 3D points.
+(fn vec3_dist_xz (params (w a Vec3) (w b Vec3)) (ret F64)
+  (body
+    (let (w dx) (subf64 (get a x) (get b x)))
+    (let (w dz) (subf64 (get a z) (get b z)))
+    (return (sqrtf64 (addf64 (mulf64 dx dx) (mulf64 dz dz))))))
+
+; Returns the unit vector, or vec3_zero when |v| <= 1e-12.
+(fn vec3_norm (params (w v Vec3)) (ret Vec3)
+  (body
+    (let (w l) (vec3_len v))
+    (if (lef64 l 1e-12) (then (return (vec3_zero))))
+    (return (vec3_scale v (divf64 1.0 l)))))
+
+(fn vec3_lerp (params (w a Vec3) (w b Vec3) (w t F64)) (ret Vec3)
+  (body
+    (return (Vec3
+        (f64_lerp (get a x) (get b x) t)
+        (f64_lerp (get a y) (get b y) t)
+        (f64_lerp (get a z) (get b z) t)))))
+
+; Projects v onto onto_v (returns vec3_zero if onto_v is degenerate).
+(fn vec3_project (params (w v Vec3) (w onto_v Vec3)) (ret Vec3)
+  (body
+    (let (w d2) (vec3_len_sq onto_v))
+    (if (lef64 d2 1e-24) (then (return (vec3_zero))))
+    (return (vec3_scale onto_v (divf64 (vec3_dot v onto_v) d2)))))
+
+; Reflects v across unit normal n: v - 2*(v.n)*n.
+(fn vec3_reflect (params (w v Vec3) (w n Vec3)) (ret Vec3)
+  (body
+    (return (vec3_sub v (vec3_scale n (mulf64 2.0 (vec3_dot v n)))))))
+
+(fn vec3_approx_eq (params (w a Vec3) (w b Vec3) (w eps F64)) (ret Bool)
+  (body
+    (let (w okx) (f64_approx_eq (get a x) (get b x) eps))
+    (let (w oky) (f64_approx_eq (get a y) (get b y) eps))
+    (let (w okz) (f64_approx_eq (get a z) (get b z) eps))
+    (return (andb okx (andb oky okz)))))
+
+; Closest point on segment [a, b] to point p.
+(fn vec3_closest_on_segment (params (w p Vec3) (w a Vec3) (w b Vec3)) (ret Vec3)
+  (body
+    (let (w ab) (vec3_sub b a))
+    (let (w len2) (vec3_len_sq ab))
+    (if (lef64 len2 1e-24) (then (return a)))
+    (let (w t) (f64_clamp (divf64 (vec3_dot (vec3_sub p a) ab) len2) 0.0 1.0))
+    (return (vec3_add a (vec3_scale ab t)))))
+
+; Squared distance from point p to segment [a, b].
+(fn vec3_dist_point_segment_sq (params (w p Vec3) (w a Vec3) (w b Vec3)) (ret F64)
+  (body
+    (let (w q) (vec3_closest_on_segment p a b))
+    (return (vec3_dist_sq p q))))
+
+; True when segment [a, b] intersects (or touches) the sphere (center, radius).
+(fn vec3_segment_intersects_sphere (params (w a Vec3) (w b Vec3) (w center Vec3) (w radius F64)) (ret Bool)
+  (body
+    (if (ltf64 radius 0.0) (then (return false)))
+    (return (lef64 (vec3_dist_point_segment_sq center a b) (mulf64 radius radius)))))
+
+; ---- Quat (x, y, z, qw) -----------------------------------------------------
+; Scalar component is named `qw` because `w` is Kernite's multiplicity keyword.
+
+(struct Quat
+  (x F64)
+  (y F64)
+  (z F64)
+  (qw F64))
+
+(fn quat_identity (params) (ret Quat)
+  (body (return (Quat 0.0 0.0 0.0 1.0))))
+
+(fn quat_new (params (w x F64) (w y F64) (w z F64) (w qw F64)) (ret Quat)
+  (body (return (Quat x y z qw))))
+
+(fn quat_dot (params (w a Quat) (w b Quat)) (ret F64)
+  (body
+    (let (w p0) (addf64 (mulf64 (get a x) (get b x)) (mulf64 (get a y) (get b y))))
+    (let (w p1) (addf64 (mulf64 (get a z) (get b z)) (mulf64 (get a qw) (get b qw))))
+    (return (addf64 p0 p1))))
+
+(fn quat_len_sq (params (w q Quat)) (ret F64)
+  (body (return (quat_dot q q))))
+
+(fn quat_len (params (w q Quat)) (ret F64)
+  (body (return (sqrtf64 (quat_len_sq q)))))
+
+; Returns the normalized unit quaternion, or quat_identity if degenerate.
+(fn quat_norm (params (w q Quat)) (ret Quat)
+  (body
+    (let (w l) (quat_len q))
+    (if (lef64 l 1e-12) (then (return (quat_identity))))
+    (let (w inv) (divf64 1.0 l))
+    (return (Quat (mulf64 (get q x) inv) (mulf64 (get q y) inv) (mulf64 (get q z) inv) (mulf64 (get q qw) inv)))))
+
+(fn quat_conj (params (w q Quat)) (ret Quat)
+  (body (return (Quat (negf64 (get q x)) (negf64 (get q y)) (negf64 (get q z)) (get q qw)))))
+
+(fn quat_inv (params (w q Quat)) (ret Quat)
+  (body
+    (let (w n2) (quat_len_sq q))
+    (if (lef64 n2 1e-24) (then (return (quat_identity))))
+    (let (w inv) (divf64 1.0 n2))
+    (return (Quat
+        (mulf64 (negf64 (get q x)) inv)
+        (mulf64 (negf64 (get q y)) inv)
+        (mulf64 (negf64 (get q z)) inv)
+        (mulf64 (get q qw) inv)))))
+
+; Hamilton quaternion product a * b.
+(fn quat_mul (params (w a Quat) (w b Quat)) (ret Quat)
+  (body
+    (let (w ax) (get a x))
+    (let (w ay) (get a y))
+    (let (w az) (get a z))
+    (let (w aw) (get a qw))
+    (let (w bx) (get b x))
+    (let (w by) (get b y))
+    (let (w bz) (get b z))
+    (let (w bw) (get b qw))
+    (let (w rx) (subf64 (addf64 (addf64 (mulf64 aw bx) (mulf64 ax bw)) (mulf64 ay bz)) (mulf64 az by)))
+    (let (w ry) (addf64 (subf64 (addf64 (mulf64 aw by) (mulf64 ay bw)) (mulf64 ax bz)) (mulf64 az bx)))
+    (let (w rz) (subf64 (addf64 (addf64 (mulf64 aw bz) (mulf64 ax by)) (mulf64 az bw)) (mulf64 ay bx)))
+    (let (w rw) (subf64 (subf64 (subf64 (mulf64 aw bw) (mulf64 ax bx)) (mulf64 ay by)) (mulf64 az bz)))
+    (return (Quat rx ry rz rw))))
+
+; Rotates a 3D vector v by unit quaternion q.
+(fn quat_rotate_vec3 (params (w q Quat) (w v Vec3)) (ret Vec3)
+  (body
+    (let (w qv) (Vec3 (get q x) (get q y) (get q z)))
+    (let (w t) (vec3_scale (vec3_cross qv v) 2.0))
+    (return (vec3_add (vec3_add v (vec3_scale t (get q qw))) (vec3_cross qv t)))))
+
+; Unit quaternion representing rotation by angle_rad around axis.
+(fn quat_from_axis_angle (params (w axis Vec3) (w angle_rad F64)) (ret Quat)
+  (body
+    (let (w u) (vec3_norm axis))
+    (if (lef64 (vec3_len_sq u) 1e-12) (then (return (quat_identity))))
+    (let (w half) (mulf64 angle_rad 0.5))
+    (let (w s) (sinf64 half))
+    (let (w c) (cosf64 half))
+    (return (Quat (mulf64 (get u x) s) (mulf64 (get u y) s) (mulf64 (get u z) s) c))))
+
+; Unit quaternion from YXZ Euler angles (pitch around X, yaw around Y, roll around Z),
+; matching standard right-handed game engines (q = q_y * q_x * q_z).
+(fn quat_from_euler_yxz (params (w pitch_x F64) (w yaw_y F64) (w roll_z F64)) (ret Quat)
+  (body
+    (let (w qy) (quat_from_axis_angle (Vec3 0.0 1.0 0.0) yaw_y))
+    (let (w qx) (quat_from_axis_angle (Vec3 1.0 0.0 0.0) pitch_x))
+    (let (w qz) (quat_from_axis_angle (Vec3 0.0 0.0 1.0) roll_z))
+    (return (quat_norm (quat_mul (quat_mul qy qx) qz)))))
+
+; Shortest-path spherical linear interpolation between unit quaternions a and b.
+(fn quat_slerp (params (w a Quat) (w b Quat) (w t F64)) (ret Quat)
+  (body
+    (var d F64 (quat_dot a b))
+    (var b2 Quat b)
+    (if (ltf64 d 0.0)
+      (then
+        (assign d (negf64 d))
+        (assign b2 (Quat (negf64 (get b x)) (negf64 (get b y)) (negf64 (get b z)) (negf64 (get b qw))))))
+    (if (gtf64 d 0.9995)
+      (then
+        (let (w lx) (f64_lerp (get a x) (get b2 x) t))
+        (let (w ly) (f64_lerp (get a y) (get b2 y) t))
+        (let (w lz) (f64_lerp (get a z) (get b2 z) t))
+        (let (w lw) (f64_lerp (get a qw) (get b2 qw) t))
+        (return (quat_norm (Quat lx ly lz lw)))))
+    (let (w theta) (acosf64 (f64_clamp d -1.0 1.0)))
+    (let (w sin_t) (sinf64 theta))
+    (let (w w0) (divf64 (sinf64 (mulf64 (subf64 1.0 t) theta)) sin_t))
+    (let (w w1) (divf64 (sinf64 (mulf64 t theta)) sin_t))
+    (return (quat_norm (Quat
+          (addf64 (mulf64 (get a x) w0) (mulf64 (get b2 x) w1))
+          (addf64 (mulf64 (get a y) w0) (mulf64 (get b2 y) w1))
+          (addf64 (mulf64 (get a z) w0) (mulf64 (get b2 z) w1))
+          (addf64 (mulf64 (get a qw) w0) (mulf64 (get b2 qw) w1)))))))
+
+(fn quat_approx_eq (params (w a Quat) (w b Quat) (w eps F64)) (ret Bool)
+  (body
+    (let (w ok0) (andb (f64_approx_eq (get a x) (get b x) eps) (f64_approx_eq (get a y) (get b y) eps)))
+    (let (w ok1) (andb (f64_approx_eq (get a z) (get b z) eps) (f64_approx_eq (get a qw) (get b qw) eps)))
+    (return (andb ok0 ok1))))

@@ -150,6 +150,32 @@
         (let (w id) (json_push_node (inout doc) nd))
         (return id)))))
 
+(fn json_new_num_buf (params (inout doc JsonDoc) (read s (DynBuf U8))) (ret U32)
+  (body
+    (let (w off) (dbuf_len (field doc pool)))
+    (let (w slen) (dbuf_len s))
+    (if (eq32 slen 0)
+      (then
+        (dbuf_push (field doc pool) '0')
+        (return (json_push_node (inout doc) (JsonNode JkNum off 1 0))))
+      (else
+        (buf_push_buf (inout (field doc pool)) (read s))
+        (return (json_push_node (inout doc) (JsonNode JkNum off slen 0)))))))
+
+; Creates a JSON number node from an F64; non-finite values (NaN/Inf) become JSON null.
+(fn json_new_f64 (params (inout doc JsonDoc) (w x F64)) (ret U32)
+  (body
+    (if (notb (f64_is_finite x))
+      (then (return (json_new_null (inout doc)))))
+    (let (w off) (dbuf_len (field doc pool)))
+    (if (eqf64 x 0.0)
+      (then
+        (dbuf_push (field doc pool) '0')
+        (return (json_push_node (inout doc) (JsonNode JkNum off 1 0)))))
+    (f64_to_buf x (inout (field doc pool)))
+    (let (w slen) (sub32 (dbuf_len (field doc pool)) off))
+    (return (json_push_node (inout doc) (JsonNode JkNum off slen 0)))))
+
 (fn json_new_str (params (inout doc JsonDoc) (w s Str)) (ret U32)
   (body
     (let (w off) (dbuf_len (field doc pool)))
@@ -490,6 +516,23 @@
           ((Err _) (return None))))
       (_ (return None)))))
 
+; Parses a JSON number node as a finite IEEE 754 F64.
+(fn json_as_f64 (params (read doc JsonDoc) (w id U32)) (ret (Opt F64))
+  (body
+    (if (ge32 id (dbuf_len (field doc nodes))) (then (return None)))
+    (let (w nd) (dbuf_get (field doc nodes) id))
+    (match (get nd kind)
+      (JkNum
+        (let (w off) (get nd a))
+        (let (w len) (get nd b))
+        (if (notb (f64_parse_ok (read (field doc pool)) off len))
+          (then (return None)))
+        (let (w v) (f64_parse (read (field doc pool)) off len))
+        (if (notb (f64_is_finite v))
+          (then (return None)))
+        (return (Some v)))
+      (_ (return None)))))
+
 (fn json_num_push (params (read doc JsonDoc) (w id U32) (inout out (DynBuf U8))) (ret Bool)
   (body
     (let (w n) (dbuf_len (field doc nodes)))
@@ -657,6 +700,77 @@
       (let (w nxt) (get pr next))
       (assign cur nxt))
     (return None)))
+
+; ---- O(1) Array & Object Iterators -----------------------------------------
+
+; First element handle of a JkArr node, or None if empty / not an array.
+(fn json_arr_first (params (read doc JsonDoc) (w arr_id U32)) (ret (Opt U32))
+  (body
+    (if (ge32 arr_id (dbuf_len (field doc nodes))) (then (return None)))
+    (let (w nd) (dbuf_get (field doc nodes) arr_id))
+    (match (get nd kind)
+      (JkArr
+        (let (w head) (get nd a))
+        (if (eq32 head (json_none_id)) (then (return None)))
+        (return (Some head)))
+      (_ (return None)))))
+
+; Next element handle after elem_id, or None at the end of the array.
+(fn json_arr_next (params (read doc JsonDoc) (w elem_id U32)) (ret (Opt U32))
+  (body
+    (if (ge32 elem_id (dbuf_len (field doc elems))) (then (return None)))
+    (let (w nxt) (get (dbuf_get (field doc elems) elem_id) next))
+    (if (eq32 nxt (json_none_id)) (then (return None)))
+    (return (Some nxt))))
+
+; Node ID stored in an array element handle.
+(fn json_elem_val (params (read doc JsonDoc) (w elem_id U32)) (ret (Opt U32))
+  (body
+    (if (ge32 elem_id (dbuf_len (field doc elems))) (then (return None)))
+    (return (Some (get (dbuf_get (field doc elems) elem_id) val)))))
+
+; First key-value pair handle of a JkObj node, or None if empty / not an object.
+(fn json_obj_first (params (read doc JsonDoc) (w obj_id U32)) (ret (Opt U32))
+  (body
+    (if (ge32 obj_id (dbuf_len (field doc nodes))) (then (return None)))
+    (let (w nd) (dbuf_get (field doc nodes) obj_id))
+    (match (get nd kind)
+      (JkObj
+        (let (w head) (get nd a))
+        (if (eq32 head (json_none_id)) (then (return None)))
+        (return (Some head)))
+      (_ (return None)))))
+
+; Next pair handle after pair_id, or None at the end of the object.
+(fn json_obj_next (params (read doc JsonDoc) (w pair_id U32)) (ret (Opt U32))
+  (body
+    (if (ge32 pair_id (dbuf_len (field doc pairs))) (then (return None)))
+    (let (w nxt) (get (dbuf_get (field doc pairs) pair_id) next))
+    (if (eq32 nxt (json_none_id)) (then (return None)))
+    (return (Some nxt))))
+
+; Appends the key bytes of pair_id to out; false if pair_id is out of bounds.
+(fn json_pair_key_push (params (read doc JsonDoc) (w pair_id U32) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (if (ge32 pair_id (dbuf_len (field doc pairs))) (then (return false)))
+    (let (w pr) (dbuf_get (field doc pairs) pair_id))
+    (let (w sp) (StrSpan (get pr key_off) (get pr key_len)))
+    (buf_push_span (inout out) (read (field doc pool)) sp)
+    (return true)))
+
+; True when the key of pair_id equals the string literal s.
+(fn json_pair_key_eq (params (read doc JsonDoc) (w pair_id U32) (w s Str)) (ret Bool)
+  (body
+    (if (ge32 pair_id (dbuf_len (field doc pairs))) (then (return false)))
+    (let (w pr) (dbuf_get (field doc pairs) pair_id))
+    (let (w sp) (StrSpan (get pr key_off) (get pr key_len)))
+    (return (span_eq_str (read (field doc pool)) sp s))))
+
+; Value node ID stored in pair_id, or None if pair_id is out of bounds.
+(fn json_pair_val (params (read doc JsonDoc) (w pair_id U32)) (ret (Opt U32))
+  (body
+    (if (ge32 pair_id (dbuf_len (field doc pairs))) (then (return None)))
+    (return (Some (get (dbuf_get (field doc pairs) pair_id) val)))))
 
 ; ---- RFC 8259 Parser -------------------------------------------------------
 

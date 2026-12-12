@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=88
+TOTAL=91
 
 check_no_runtime() {
     local cfile="$1"
@@ -41,12 +41,17 @@ compile_c() {
     local out="$2"
     local extra="${3:-}"
     local libs=""
-    if grep -Fq "#include <math.h>" "$cfile"; then
-        libs="$libs -lm"
-    fi
-    if grep -Fq "#include <pthread.h>" "$cfile"; then
-        libs="$libs -lpthread"
-    fi
+    case " $extra " in
+        *" -c "*) ;;
+        *)
+            if grep -Fq "#include <math.h>" "$cfile"; then
+                libs="$libs -lm"
+            fi
+            if grep -Fq "#include <pthread.h>" "$cfile"; then
+                libs="$libs -lpthread"
+            fi
+            ;;
+    esac
     # shellcheck disable=SC2086
     $CC $CC_ARCH_FLAGS $CC_OPT_FLAGS -std=c99 -Wall -Werror -pedantic $extra "$cfile" -o "$out" $libs
 }
@@ -1581,7 +1586,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 29 modules)
+# 27. std_all_combined_and_diamond_import (all 30 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1615,6 +1620,7 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "$REL_TO_ROOT/std/ws.kn")
 (import "std/chan.kn")
 (import "$REL_TO_ROOT/std/thread.kn")
+(import "std/math3d.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1819,7 +1825,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (29 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (30 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -6271,6 +6277,89 @@ KNEOF
     "$KERN_CLI" run app.kn
 )
 echo "  [88/$TOTAL] ok: kern_generate_explicit (dry-run, no execution on build, explicit '; kern:generate' execution)"
+
+# 89. server_prims_test: io_rename, time_now_mono_us, asinf64/acosf64/tanf64, os_getpid/os_pid_alive, std/json f64 + O(1) iterators
+unit_suite 89 server_prims_test "6 passed, 0 failed" "server_prims (io_rename/fs_rename, time_now_mono_us, asin/acos/tan, os_getpid/os_pid_alive, std/json f64 + pair/elem iterators)"
+
+# 90. math3d_test: std/math3d.kn IEEE 754 f32/f16 exact round-to-nearest-even, LE pack/unpack, Vec2, Vec3, segment-sphere, Quat + slerp
+unit_suite 90 math3d_test "5 passed, 0 failed" "std_math3d (IEEE 754 f32/f16 exact, LE binary pack/unpack, Vec2, Vec3, segment/sphere collision, Quat + slerp)"
+"$KERNC" build "$ROOT/std/math3d.kn" -o "$OUT_DIR/std_math3d_only.c"
+if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/std_math3d_only.c" || grep -Fq "#include <stdio.h>" "$OUT_DIR/std_math3d_only.c"; then
+    echo "FAIL: std/math3d.kn leaked POSIX or <stdio.h>" >&2
+    exit 1
+fi
+compile_c "$OUT_DIR/std_math3d_only.c" "$OUT_DIR/std_math3d_only.o" "-c -Wextra -Wconversion -Wsign-conversion"
+
+# 91. phase0_conditional_emission: 0 extra bytes / headers when new primitives are unused
+cat <<'KNEOF' > "$OUT_DIR/ce_rename.kn"
+(fn main (params) (ret U32)
+  (body
+    (let (1 a) (dbuf_new U8 4))
+    (let (1 b) (dbuf_new U8 4))
+    (let (w _ok) (io_rename a b))
+    (dbuf_free a)
+    (dbuf_free b)
+    (return 0)))
+KNEOF
+"$KERNC" build "$OUT_DIR/ce_rename.kn" -o "$OUT_DIR/ce_rename.c"
+grep -Fq "kn_rename_file" "$OUT_DIR/ce_rename.c"
+for bad in "_POSIX_C_SOURCE" "<time.h>" "<signal.h>" "<unistd.h>" "kn_time_mono_us" "kn_os_getpid" "kn_os_pid_alive"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/ce_rename.c"; then
+        echo "FAIL: ce_rename.c unexpectedly emitted '$bad'" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/ce_rename.c" "$OUT_DIR/ce_rename" "-Wextra -Wconversion -Wsign-conversion"
+
+cat <<'KNEOF' > "$OUT_DIR/ce_monous.kn"
+(fn main (params) (ret U32)
+  (body
+    (let (w t) (time_now_mono_us))
+    (if (ge64 t 0) (then (return 0)))
+    (return 1)))
+KNEOF
+"$KERNC" build "$OUT_DIR/ce_monous.kn" -o "$OUT_DIR/ce_monous.c"
+grep -Fq "kn_time_mono_us" "$OUT_DIR/ce_monous.c"
+for bad in "kn_time_mono_ms" "kn_os_getpid" "kn_os_pid_alive" "kn_rename_file" "<signal.h>"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/ce_monous.c"; then
+        echo "FAIL: ce_monous.c unexpectedly emitted '$bad'" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/ce_monous.c" "$OUT_DIR/ce_monous" "-Wextra -Wconversion -Wsign-conversion"
+
+cat <<'KNEOF' > "$OUT_DIR/ce_getpid.kn"
+(fn main (params) (ret U32)
+  (body
+    (if (gt32 (os_getpid) 0) (then (return 0)))
+    (return 1)))
+KNEOF
+"$KERNC" build "$OUT_DIR/ce_getpid.kn" -o "$OUT_DIR/ce_getpid.c"
+grep -Fq "kn_os_getpid" "$OUT_DIR/ce_getpid.c"
+for bad in "kn_os_pid_alive" "<signal.h>" "<errno.h>" "kn_time_mono_us" "kn_rename_file"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/ce_getpid.c"; then
+        echo "FAIL: ce_getpid.c unexpectedly emitted '$bad'" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/ce_getpid.c" "$OUT_DIR/ce_getpid" "-Wextra -Wconversion -Wsign-conversion"
+
+cat <<'KNEOF' > "$OUT_DIR/ce_pidalive.kn"
+(fn main (params) (ret U32)
+  (body
+    (if (os_pid_alive 0) (then (return 1)))
+    (return 0)))
+KNEOF
+"$KERNC" build "$OUT_DIR/ce_pidalive.kn" -o "$OUT_DIR/ce_pidalive.c"
+grep -Fq "kn_os_pid_alive" "$OUT_DIR/ce_pidalive.c"
+for bad in "kn_os_getpid" "<unistd.h>" "kn_time_mono_us" "kn_rename_file"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/ce_pidalive.c"; then
+        echo "FAIL: ce_pidalive.c unexpectedly emitted '$bad'" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/ce_pidalive.c" "$OUT_DIR/ce_pidalive" "-Wextra -Wconversion -Wsign-conversion"
+echo "  [91/$TOTAL] ok: phase0_conditional_emission (zero extra helpers/headers when unused; strict C99 clean)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

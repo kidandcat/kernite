@@ -185,6 +185,19 @@
     (dbuf_free pb)
     (return ok)))
 
+(fn fs_rename_buf (params (read old_path (DynBuf U8)) (read new_path (DynBuf U8))) (ret Bool)
+  (body
+    (return (io_rename old_path new_path))))
+
+(fn fs_rename_str (params (w old_path Str) (w new_path Str)) (ret Bool)
+  (body
+    (let (1 ob) (buf_from_str old_path))
+    (let (1 nb) (buf_from_str new_path))
+    (let (w ok) (io_rename ob nb))
+    (dbuf_free nb)
+    (dbuf_free ob)
+    (return ok)))
+
 (fn fs_copy_file_buf (params (read src_path (DynBuf U8)) (read dst_path (DynBuf U8))) (ret ResUnit)
   (body
     (let (1 r) (fs_read_file_buf (read src_path)))

@@ -614,9 +614,10 @@
     (let (w _u_trunc_hdr) (get c used_truncate))
     (let (w _u_tunix_hdr) (get c used_time_unix))
     (let (w _u_tmono_hdr) (get c used_time_mono))
+    (let (w _u_tmonous_hdr) (get c used_time_mono_us))
     (let (w _u_sig_hdr) (orb (orb (get c used_os_signal) (get c used_os_raise)) (orb (get c used_os_sig_pending) (get c used_os_sig_take))))
     (let (w _posix_1) (orb _u_net_hdr _u_fsync_hdr))
-    (let (w _posix_2) (orb _u_trunc_hdr _u_tmono_hdr))
+    (let (w _posix_2) (orb (orb _u_trunc_hdr _u_tmono_hdr) _u_tmonous_hdr))
     (let (w _u_ttrap) (get c has_thread_trap))
     (let (w _u_thr_hdr) (orb (get c used_thread) _u_ttrap))
     (let (w _u_tcpu_hdr) (get c used_thread_cpu))
@@ -660,7 +661,7 @@
     ; never sees <stdlib.h>.
     (if (andb (notb _a127) (andb (notb _u_ttrap) (ne32 (and32 (get c int_used) 4194304) 0)))
       (then (buf_push_str (inout (field c out_c)) "#ifndef KN_TRAP\n#include <stdlib.h>\n#define KN_TRAP() abort()\n#endif\n")))
-    (let (w _need_time) (orb (orb _u_tunix_hdr _u_tmono_hdr) _u_tslp_hdr))
+    (let (w _need_time) (orb (orb _u_tunix_hdr _u_tmono_hdr) (orb _u_tmonous_hdr _u_tslp_hdr)))
     (if _need_time (then (buf_push_str (inout (field c out_c)) "#include <time.h>\n")) (else))
     (if (andb (orb _u_tslp_hdr _u_flock_hdr) (notb _u_net_hdr)) (then (buf_push_str (inout (field c out_c)) "#include <errno.h>\n")))
     (if _u_tyld_hdr (then (buf_push_str (inout (field c out_c)) "#include <sched.h>\n")))
@@ -675,20 +676,22 @@
     (let (w _ossys_stat) (ne32 (and32 _u_ossys 14) 0))
     (let (w _ossys_dir) (ne32 (and32 _u_ossys 8) 0))
     (let (w _ossys_str) (ne32 (and32 _u_ossys 56) 0))
-    (let (w _ossys_err) (ne32 (and32 _u_ossys 51) 0))
+    (let (w _ossys_err) (ne32 (and32 _u_ossys 179) 0))
     (if (andb _ossys_str (notb (orb (orb _u_net_hdr _u_sig_hdr) (ne32 (and32 _u_f64 6) 0))))
       (then (buf_push_str (inout (field c out_c)) "#include <string.h>\n")))
     (if (andb _ossys_err (notb (orb _u_net_hdr (orb _u_tslp_hdr _u_flock_hdr))))
       (then (buf_push_str (inout (field c out_c)) "#include <errno.h>\n")))
-    (if (andb (orb _ossys_stat _ossys_exec) (notb _u_net_hdr))
+    (if (andb (orb (orb _ossys_stat _ossys_exec) (ne32 (and32 _u_ossys 192) 0)) (notb _u_net_hdr))
       (then (buf_push_str (inout (field c out_c)) "#include <sys/types.h>\n")))
+    (if (andb (ne32 (and32 _u_ossys 128) 0) (notb _u_sig_hdr))
+      (then (buf_push_str (inout (field c out_c)) "#include <signal.h>\n")))
     (if _ossys_stat (then (buf_push_str (inout (field c out_c)) "#include <sys/stat.h>\n")))
     (if _ossys_dir (then (buf_push_str (inout (field c out_c)) "#include <dirent.h>\n")))
     (if _ossys_exec (then (buf_push_str (inout (field c out_c)) "#include <sys/wait.h>\n")))
     (if (andb (ne32 (and32 _u_ossys 16) 0) (notb (get c used_net_poll)))
       (then (buf_push_str (inout (field c out_c)) "#include <poll.h>\n")))
     (let (w _un_1) (orb _u_fsync_hdr _u_trunc_hdr))
-    (let (w _need_unistd) (orb (orb (orb _u_net_hdr _un_1) _u_tcpu_hdr) (ne32 (and32 _u_ossys 49) 0)))
+    (let (w _need_unistd) (orb (orb (orb _u_net_hdr _un_1) _u_tcpu_hdr) (ne32 (and32 _u_ossys 113) 0)))
     (if _need_unistd (then (buf_push_str (inout (field c out_c)) "#include <unistd.h>\n")) (else))
     (buf_push_buf (inout (field c out_c)) (read (field c c_includes_c)))
     (dbuf_push (field c out_c) '\n')
@@ -820,6 +823,9 @@
       (then
         (buf_push_str (inout (field c out_c)) "static inline bool kn_remove_file(const DynBuf_uint8_t* restrict p) {\n    size_t alloc_n = (size_t)p->len + (size_t)1u;\n    if (alloc_n == 0u) return false;\n    char* path = (char*)malloc(alloc_n);\n    if (!path) return false;\n    for (uint32_t i = 0u; i < p->len; i++) ((unsigned char*)path)[i] = p->data[i];\n    path[p->len] = '\\0';\n    int rc = remove(path);\n    free(path);\n    return rc == 0;\n}\n\n"))
       (else))
+    (if (get c used_rename_file)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_rename_file(const DynBuf_uint8_t* restrict old_p, const DynBuf_uint8_t* restrict new_p) {\n    if (old_p->len == 0u || new_p->len == 0u) return false;\n    size_t old_alloc = (size_t)old_p->len + (size_t)1u;\n    size_t new_alloc = (size_t)new_p->len + (size_t)1u;\n    if (old_alloc == 0u || new_alloc == 0u) return false;\n    char* old_s = (char*)malloc(old_alloc);\n    if (!old_s) return false;\n    char* new_s = (char*)malloc(new_alloc);\n    if (!new_s) { free(old_s); return false; }\n    for (uint32_t i = 0u; i < old_p->len; i++) {\n        if (old_p->data[i] == 0u) { free(old_s); free(new_s); return false; }\n        ((unsigned char*)old_s)[i] = old_p->data[i];\n    }\n    old_s[old_p->len] = '\\0';\n    for (uint32_t i = 0u; i < new_p->len; i++) {\n        if (new_p->data[i] == 0u) { free(old_s); free(new_s); return false; }\n        ((unsigned char*)new_s)[i] = new_p->data[i];\n    }\n    new_s[new_p->len] = '\\0';\n    int rc = rename(old_s, new_s);\n    free(old_s);\n    free(new_s);\n    return rc == 0;\n}\n\n")))
     (let (w _a134) (get c used_argv_push))
     (if _a134
       (then
@@ -940,6 +946,12 @@
     (if (ne32 (and32 _u_ossys 32) 0)
       (then
         (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_exec_inherit(const DynBuf_uint8_t* restrict argv_nul, const DynBuf_uint8_t* restrict cwd) {\n    char* copy = NULL;\n    char** argv = kn_os_parse_argv(argv_nul, &copy);\n    if (!argv) return 255u;\n    char* cdir = NULL;\n    if (cwd->len > 0u) {\n        cdir = (char*)malloc((size_t)cwd->len + 1u);\n        if (!cdir) { free(argv); free(copy); KN_TRAP(); }\n        for (uint32_t i = 0u; i < cwd->len; i++) {\n            if (cwd->data[i] == 0u) { free(cdir); free(argv); free(copy); return 255u; }\n            cdir[i] = (char)cwd->data[i];\n        }\n        cdir[cwd->len] = '\\0';\n    }\n    (void)fflush(stdout);\n    (void)fflush(stderr);\n    pid_t pid = fork();\n    if (pid < 0) {\n        free(cdir); free(argv); free(copy);\n        return 255u;\n    }\n    if (pid == 0) {\n        if (cdir && chdir(cdir) != 0) _exit(126);\n        (void)execvp(argv[0], argv);\n        _exit(127);\n    }\n    free(cdir); free(argv); free(copy);\n    return kn_os_wait_rc(pid);\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 64) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_os_getpid(void) {\n    pid_t p = getpid();\n    if (p <= 0) return 0u;\n    return (uint32_t)p;\n}\n\n")))
+    (if (ne32 (and32 _u_ossys 128) 0)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline bool kn_os_pid_alive(uint32_t pid) {\n    if (pid == 0u || pid > 2147483647u) return false;\n    if (kill((pid_t)pid, 0) == 0) return true;\n    return errno == EPERM;\n}\n\n")))
     (if (get c used_os_getenv)
       (then
         (buf_push_str (inout (field c out_c)) "static inline bool kn_os_getenv(const DynBuf_uint8_t* restrict name, DynBuf_uint8_t* restrict out) {\n    size_t n = (size_t)name->len;\n    size_t i;\n    char* nm = (char*)malloc(n + 1u);\n    const char* v;\n    if (!nm) KN_TRAP();\n    for (i = 0u; i < n; i++) nm[i] = (char)name->data[i];\n    nm[n] = 0;\n    v = getenv(nm);\n    free(nm);\n    if (!v) return false;\n    for (i = 0u; v[i]; i++) DynBuf_uint8_t_push(out, (uint8_t)v[i]);\n    return true;\n}\n\n")))
@@ -1014,6 +1026,9 @@
       (then
         (buf_push_str (inout (field c out_c)) "static inline uint64_t kn_time_mono_ms(void) {\n    struct timespec ts;\n    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return UINT64_C(0);\n    return (uint64_t)ts.tv_sec * UINT64_C(1000) + (uint64_t)(ts.tv_nsec / 1000000L);\n}\n\n"))
       (else))
+    (if (get c used_time_mono_us)
+      (then
+        (buf_push_str (inout (field c out_c)) "static inline uint64_t kn_time_mono_us(void) {\n    struct timespec ts;\n    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return UINT64_C(0);\n    return (uint64_t)ts.tv_sec * UINT64_C(1000000) + (uint64_t)(ts.tv_nsec / 1000L);\n}\n\n")))
     (if (get c used_thread_cpu)
       (then
         (buf_push_str (inout (field c out_c)) "static inline uint32_t kn_thread_cpu_count(void) {\n#ifdef _SC_NPROCESSORS_ONLN\n    long n = sysconf(_SC_NPROCESSORS_ONLN);\n    if (n >= 1L) return (unsigned long)n > 4294967295UL ? 4294967295u : (uint32_t)n;\n#endif\n    return 1u;\n}\n\n")))

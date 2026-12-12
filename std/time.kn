@@ -1,5 +1,5 @@
 ; std/time.kn - Pure Kernite timestamps, monotonic timers, and ISO-8601 UTC formatting/parsing.
-; Uses minimal time_now_unix_sec / time_now_mono_ms runtime primitives.
+; Uses minimal time_now_unix_sec / time_now_mono_ms / time_now_mono_us runtime primitives.
 
 (import "result.kn")
 (import "str.kn")
@@ -26,6 +26,14 @@
   (body
     (let (w d) (sub64 end_ms start_ms))
     (return d)))
+
+(fn time_mono_us (params) (ret U64)
+  (body
+    (return (time_now_mono_us))))
+
+(fn time_elapsed_us (params (w start_us U64) (w end_us U64)) (ret U64)
+  (body
+    (return (sub64 end_us start_us))))
 
 (fn time_is_leap_year (params (w year U32)) (ret Bool)
   (body
