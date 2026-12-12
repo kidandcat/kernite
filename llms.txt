@@ -9,7 +9,7 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 - [AGENTS.md](AGENTS.md): guide for agents writing Kernite (rules, primitives, error codes, workflow)
 - [README.md](README.md): language reference, verified concurrency, compiler architecture, bootstrap, diagnostics, verification
 - [docs/cli-and-modules.md](docs/cli-and-modules.md): unified `kern` CLI, Go-style dependency manager (`kern.mod`, `kern.sum`, module cache, zero-execution security), and explicit `kern generate`
-- [std/README.md](std/README.md): standard library modules (`result`, `str`, `map`, `json`, `io`, `fs`, `crypto`, `sha512`, `aes`, `curve25519`, `net`, `http`, `dns`, `tls`, `deflate`, `regex`, `bignum`, `rsa`, `ecdsa`, `x509`, `https`, `env`, `ws`, `time`, `math3d`, `pager`, `db`, `chan`, `thread`)
+- [std/README.md](std/README.md): standard library modules (`result`, `str`, `map`, `json`, `io`, `fs`, `crypto`, `sha512`, `aes`, `curve25519`, `net`, `http`, `dns`, `tls`, `deflate`, `regex`, `bignum`, `rsa`, `ecdsa`, `x509`, `https`, `env`, `ws`, `time`, `math3d`, `ui`, `ui_sw`, `pager`, `db`, `chan`, `thread`)
 - [bootstrap/README.md](bootstrap/README.md): the C99 seed and how to regenerate the fixed point
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test, formatting, and contribution guidelines
 
@@ -40,5 +40,6 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 - [tests/unit/std_str_test.kn](tests/unit/std_str_test.kn): native unit tests run with `kernc test`
 - [tests/unit/defer_test.kn](tests/unit/defer_test.kn), [tests/unit/gen_fn_test.kn](tests/unit/gen_fn_test.kn), [tests/unit/dbuf_borrow_test.kn](tests/unit/dbuf_borrow_test.kn), [tests/unit/for_range_test.kn](tests/unit/for_range_test.kn), and [tests/unit/const_named_test.kn](tests/unit/const_named_test.kn): v0.9.0 ergonomics (`defer`, generic `fn`s, `(at buf i)`/`dbuf_borrow_*`, range `for`, `const`, named structs/unpack)
 - [tests/unit/db_overflow_vacuum_test.kn](tests/unit/db_overflow_vacuum_test.kn) and [tests/unit/net_http_client_test.kn](tests/unit/net_http_client_test.kn): v0.10.0 storage (>4 KB overflow rows/KV, freelist reuse, `db_vacuum`, crash durability, metrics) and networking (`SO_RCVTIMEO`/`SO_SNDTIMEO`, `ConnTracker`, full HTTP/HTTPS client)
+- [docs/ui.md](docs/ui.md) and [examples/ui_demo/](examples/ui_demo/): `std/ui` + `std/ui_sw` pure Kernite UI architecture, `DrawCmd` + `UiEvent` contract, and isolated Sokol Metal demo
 - [tests/unit/server_prims_test.kn](tests/unit/server_prims_test.kn) and [tests/unit/math3d_test.kn](tests/unit/math3d_test.kn): `io_rename`, `time_now_mono_us`, `asin`/`acos`/`tan`, `os_getpid`/`os_pid_alive`, `std/json` `F64` & iterators, IEEE 754 `f32`/`f16` LE pack/unpack, `Vec2`/`Vec3`/`Quat`
 - [tests/run_tests.sh](tests/run_tests.sh): full 91-group test suite

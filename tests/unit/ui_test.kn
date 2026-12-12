@@ -1,0 +1,491 @@
+; Unit tests for std/ui.kn (Flexbox layout, UiEvent, hit-testing, widgets, DrawCmd)
+; and std/ui_sw.kn (pure Kernite software rasterizer, 8x8 font, clipping, RGB565, PPM, PNG).
+
+(import "../../std/ui.kn")
+(import "../../std/ui_sw.kn")
+
+; 1. Flexbox layout: Row, Column, Stack, grow weights, gap, padding, align, justify.
+(fn test_ui_flexbox_layout (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 400 300))
+    (defer (ui_free ctx))
+    (ui_begin_frame (inout ctx))
+
+    ; Row: pad=10, gap=8, width=Grow(1) => inner width = 400 - 20 = 380.
+    ; Children: fixed 100 + grow(1) + grow(2), 2 gaps = 16 => avail = 380 - 16 - 100 = 264.
+    ; grow(1) = 264/3 = 88, grow(2) = remaining = 176. Total = 100 + 88 + 176 + 16 + 20 = 400.
+    (let (w rs0) (ui_style_row 8 10))
+    (let (w rs1) (setf rs0 width (UiSizeGrow 1)))
+    (let (w rs2) (setf rs1 height (UiSizeFixed 80)))
+    (let (w rs3) (setf rs2 align UiAlignCenter))
+    (let (w _r) (ui_begin_row (inout ctx) rs3))
+
+    (let (w c0s0) (ui_style_default))
+    (let (w c0s1) (setf c0s0 width (UiSizeFixed 100)))
+    (let (w c0s2) (setf c0s1 height (UiSizeFixed 40)))
+    (let (w _c0) (ui_begin_box (inout ctx) (ui_id "c0") c0s2))
+    (ui_end (inout ctx))
+
+    (let (w c1s0) (ui_style_default))
+    (let (w c1s1) (setf c1s0 width (UiSizeGrow 1)))
+    (let (w c1s2) (setf c1s1 height (UiSizeFixed 20)))
+    (let (w _c1) (ui_begin_box (inout ctx) (ui_id "c1") c1s2))
+    (ui_end (inout ctx))
+
+    (let (w c2s0) (ui_style_default))
+    (let (w c2s1) (setf c2s0 width (UiSizeGrow 2)))
+    (let (w c2s2) (setf c2s1 height (UiSizeGrow 1)))
+    (let (w _c2) (ui_begin_box (inout ctx) (ui_id "c2") c2s2))
+    (ui_end (inout ctx))
+    (ui_end (inout ctx))
+
+    ; Column with AlignEnd + JustifySpaceBetween (height=120, pad=10 => inner=100)
+    (let (w cs0) (ui_style_col 0 10))
+    (let (w cs1) (setf cs0 width (UiSizeFixed 200)))
+    (let (w cs2) (setf cs1 height (UiSizeFixed 120)))
+    (let (w cs3) (setf cs2 align UiAlignEnd))
+    (let (w cs4) (setf cs3 justify UiJustifySpaceBetween))
+    (let (w _col) (ui_begin_column (inout ctx) cs4))
+
+    (let (w a0) (ui_style_default))
+    (let (w a1) (setf a0 width (UiSizeFixed 60)))
+    (let (w a2) (setf a1 height (UiSizeFixed 20)))
+    (let (w _ca) (ui_begin_box (inout ctx) (ui_id "ca") a2))
+    (ui_end (inout ctx))
+    (let (w _cb) (ui_begin_box (inout ctx) (ui_id "cb") a2))
+    (ui_end (inout ctx))
+    (ui_end (inout ctx))
+
+    ; Stack with Center/Center overlay (width=100, height=60)
+    (let (w ss0) (ui_style_stack 0))
+    (let (w ss1) (setf ss0 width (UiSizeFixed 100)))
+    (let (w ss2) (setf ss1 height (UiSizeFixed 60)))
+    (let (w ss3) (setf ss2 align UiAlignCenter))
+    (let (w ss4) (setf ss3 justify UiJustifyCenter))
+    (let (w _st) (ui_begin_stack (inout ctx) ss4))
+    (let (w b0) (ui_style_default))
+    (let (w b1) (setf b0 width (UiSizeFixed 40)))
+    (let (w b2) (setf b1 height (UiSizeFixed 20)))
+    (let (w _so) (ui_begin_box (inout ctx) (ui_id "stack_child") b2))
+    (ui_end (inout ctx))
+    (ui_end (inout ctx))
+
+    (ui_end_frame (inout ctx))
+
+    ; Verify Row children geometry
+    (var ok Bool true)
+    (match (ui_find_rect (read ctx) (ui_id "c0"))
+      (None (assign ok false))
+      ((Some r)
+        ; x=10, y=10 + (60-40)/2 = 20, w=100, h=40
+        (if (notb (andb (andb (eqi32 (get r x) 10) (eqi32 (get r y) 20))
+              (andb (eqi32 (get r width) 100) (eqi32 (get r height) 40))))
+          (then (assign ok false)))))
+    (match (ui_find_rect (read ctx) (ui_id "c1"))
+      (None (assign ok false))
+      ((Some r)
+        ; x=10+100+8=118, y=10+(60-20)/2=30, w=88, h=20
+        (if (notb (andb (andb (eqi32 (get r x) 118) (eqi32 (get r y) 30))
+              (andb (eqi32 (get r width) 88) (eqi32 (get r height) 20))))
+          (then (assign ok false)))))
+    (match (ui_find_rect (read ctx) (ui_id "c2"))
+      (None (assign ok false))
+      ((Some r)
+        ; x=118+88+8=214, y=10, w=176, h=60 (Grow cross axis)
+        (if (notb (andb (andb (eqi32 (get r x) 214) (eqi32 (get r y) 10))
+              (andb (eqi32 (get r width) 176) (eqi32 (get r height) 60))))
+          (then (assign ok false)))))
+
+    ; Verify Column AlignEnd + SpaceBetween: col at y=80, inner x=10..190, inner y=90..190
+    ; ca: x = 10 + (180-60) = 130, y = 90; cb: x = 130, y = 190 - 20 = 170
+    (match (ui_find_rect (read ctx) (ui_id "ca"))
+      (None (assign ok false))
+      ((Some r)
+        (if (notb (andb (eqi32 (get r x) 130) (eqi32 (get r y) 90)))
+          (then (assign ok false)))))
+    (match (ui_find_rect (read ctx) (ui_id "cb"))
+      (None (assign ok false))
+      ((Some r)
+        (if (notb (andb (eqi32 (get r x) 130) (eqi32 (get r y) 170)))
+          (then (assign ok false)))))
+
+    ; Verify Stack centered child: stack at (0, 200, 100, 60) => child at (30, 220, 40, 20)
+    (match (ui_find_rect (read ctx) (ui_id "stack_child"))
+      (None (assign ok false))
+      ((Some r)
+        (if (notb (andb (andb (eqi32 (get r x) 30) (eqi32 (get r y) 220))
+              (andb (eqi32 (get r width) 40) (eqi32 (get r height) 20))))
+          (then (assign ok false)))))
+    (return ok)))
+
+; 2. Hit-testing, hover/active/focus states, button click, and cancel on outside release.
+(fn test_ui_hit_test_and_button (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 320 120))
+    (defer (ui_free ctx))
+    (let (w id_a) (ui_id "btn_a"))
+    (let (w id_b) (ui_id "btn_b"))
+
+    ; Frame 1: lay out two buttons side by side
+    (ui_begin_frame (inout ctx))
+    (let (w _r1) (ui_begin_row (inout ctx) (ui_style_row 12 10)))
+    (let (w c1a) (ui_button (inout ctx) id_a "Alpha"))
+    (let (w c1b) (ui_button (inout ctx) id_b "Beta"))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+    (if (orb c1a c1b) (then (return false)))
+
+    (var ax I32 0)
+    (var ay I32 0)
+    (var bx I32 0)
+    (var by I32 0)
+    (match (ui_find_rect (read ctx) id_a)
+      (None (return false))
+      ((Some r)
+        (assign ax (addi32 (get r x) (divi32 (get r width) 2)))
+        (assign ay (addi32 (get r y) (divi32 (get r height) 2)))))
+    (match (ui_find_rect (read ctx) id_b)
+      (None (return false))
+      ((Some r)
+        (assign bx (addi32 (get r x) (divi32 (get r width) 2)))
+        (assign by (addi32 (get r y) (divi32 (get r height) 2)))))
+
+    ; Move over btn_a -> hovered
+    (ui_push_event (inout ctx) (ui_event_pointer_move ax ay))
+    (if (notb (andb (ui_is_hovered (read ctx) id_a) (notb (ui_is_hovered (read ctx) id_b))))
+      (then (return false)))
+
+    ; Press down on btn_a -> active + focused
+    (ui_push_event (inout ctx) (ui_event_pointer_down ax ay UI_BUTTON_LEFT))
+    (if (notb (andb (ui_is_active (read ctx) id_a) (ui_is_focused (read ctx) id_a)))
+      (then (return false)))
+
+    ; Release on btn_a -> clicked
+    (ui_push_event (inout ctx) (ui_event_pointer_up ax ay UI_BUTTON_LEFT))
+    (if (notb (andb (ui_was_clicked (read ctx) id_a) (notb (ui_is_active (read ctx) id_a))))
+      (then (return false)))
+
+    ; Frame 2: btn_a returns true, btn_b returns false
+    (ui_begin_frame (inout ctx))
+    (let (w _r2) (ui_begin_row (inout ctx) (ui_style_row 12 10)))
+    (let (w c2a) (ui_button (inout ctx) id_a "Alpha"))
+    (let (w c2b) (ui_button (inout ctx) id_b "Beta"))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+    (if (notb (andb c2a (notb c2b))) (then (return false)))
+
+    ; Press on btn_a, drag away and release on btn_b -> neither clicked!
+    (ui_push_event (inout ctx) (ui_event_pointer_down ax ay UI_BUTTON_LEFT))
+    (ui_push_event (inout ctx) (ui_event_pointer_up bx by UI_BUTTON_LEFT))
+    (if (orb (ui_was_clicked (read ctx) id_a) (ui_was_clicked (read ctx) id_b))
+      (then (return false)))
+
+    ; Keyboard activation: btn_a is still focused -> Enter triggers click
+    (ui_push_event (inout ctx) (ui_event_key_down UI_KEY_ENTER 0))
+    (ui_begin_frame (inout ctx))
+    (let (w _r3) (ui_begin_row (inout ctx) (ui_style_row 12 10)))
+    (let (w c3a) (ui_button (inout ctx) id_a "Alpha"))
+    (let (w _c3b) (ui_button (inout ctx) id_b "Beta"))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+    (return c3a)))
+
+; 3. Checkbox, progress bar, and text input editing.
+(fn test_ui_checkbox_progress_input (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 360 220))
+    (defer (ui_free ctx))
+    (let (1 ibuf) (dbuf_new U8 32))
+    (defer (dbuf_free ibuf))
+    (var chk Bool false)
+    (let (w id_chk) (ui_id "chk1"))
+    (let (w id_inp) (ui_id "inp1"))
+
+    ; Frame 1: establish layout
+    (ui_begin_frame (inout ctx))
+    (let (w _c1) (ui_begin_column (inout ctx) (ui_style_col 8 10)))
+    (let (w _t1) (ui_checkbox (inout ctx) id_chk "Enable" chk))
+    (let (w _p1) (ui_progress (inout ctx) 50 100 (UiSizeFixed 200) 16))
+    (let (w _i1) (ui_input (inout ctx) id_inp (inout ibuf) "Name" (UiSizeFixed 200)))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+
+    ; Verify progress fill cmd width == 100 (50% of 200)
+    (var found_prog_fill Bool false)
+    (let (w ncmds) (ui_cmd_count (read ctx)))
+    (for (i 0..ncmds)
+      (let (w cmd) (ui_cmd_get (read ctx) i))
+      (if (andb (eq32 (draw_cmd_kind_id (get cmd kind)) 0)
+          (andb (eqi32 (get cmd width) 100) (eqi32 (get cmd height) 16)))
+        (then (assign found_prog_fill true))))
+    (if (notb found_prog_fill) (then (return false)))
+
+    ; Click checkbox
+    (var cx I32 0)
+    (var cy I32 0)
+    (match (ui_find_rect (read ctx) id_chk)
+      (None (return false))
+      ((Some r)
+        (assign cx (addi32 (get r x) 8))
+        (assign cy (addi32 (get r y) 8))))
+    (ui_push_event (inout ctx) (ui_event_pointer_down cx cy UI_BUTTON_LEFT))
+    (ui_push_event (inout ctx) (ui_event_pointer_up cx cy UI_BUTTON_LEFT))
+
+    (ui_begin_frame (inout ctx))
+    (let (w _c2) (ui_begin_column (inout ctx) (ui_style_col 8 10)))
+    (if (ui_checkbox (inout ctx) id_chk "Enable" chk)
+      (then (assign chk (notb chk))))
+    (let (w _p2) (ui_progress (inout ctx) 150 100 (UiSizeFixed 200) 16))
+    (let (w _i2) (ui_input (inout ctx) id_inp (inout ibuf) "Name" (UiSizeFixed 200)))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+    (if (notb chk) (then (return false)))
+
+    ; Click input to focus, type "Kn!", then Backspace -> "Kn"
+    (var ix I32 0)
+    (var iy I32 0)
+    (match (ui_find_rect (read ctx) id_inp)
+      (None (return false))
+      ((Some r)
+        (assign ix (addi32 (get r x) 12))
+        (assign iy (addi32 (get r y) 12))))
+    (ui_push_event (inout ctx) (ui_event_pointer_down ix iy UI_BUTTON_LEFT))
+    (ui_push_event (inout ctx) (ui_event_pointer_up ix iy UI_BUTTON_LEFT))
+    (if (notb (ui_is_focused (read ctx) id_inp)) (then (return false)))
+    (ui_push_event (inout ctx) (ui_event_text 75))
+    (ui_push_event (inout ctx) (ui_event_text 110))
+    (ui_push_event (inout ctx) (ui_event_text 33))
+    (ui_push_event (inout ctx) (ui_event_key_down UI_KEY_BACKSPACE 0))
+
+    (ui_begin_frame (inout ctx))
+    (let (w _c3) (ui_begin_column (inout ctx) (ui_style_col 8 10)))
+    (let (w _t3) (ui_checkbox (inout ctx) id_chk "Enable" chk))
+    (let (w _p3) (ui_progress (inout ctx) 100 100 (UiSizeFixed 200) 16))
+    (let (w edited) (ui_input (inout ctx) id_inp (inout ibuf) "Name" (UiSizeFixed 200)))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+    (if (notb edited) (then (return false)))
+    (return (buf_eq_str (read ibuf) "Kn"))))
+
+; 4. Scroll container: clipping commands, scroll wheel offset clamping, clipped hit-testing.
+(fn test_ui_scroll_and_clipping (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 240 160))
+    (defer (ui_free ctx))
+    (let (w sc_id) (ui_id "sc"))
+    (let (w b0_id) (ui_id "sb0"))
+    (let (w b9_id) (ui_id "sb9"))
+
+    ; Build 10 buttons inside an 80px tall scroll box (each button ~32px + 4px gap > 350px total)
+    (let (w ss0) (ui_style_col 4 4))
+    (let (w ss1) (setf ss0 width (UiSizeFixed 200)))
+    (let (w ss2) (setf ss1 height (UiSizeFixed 80)))
+    (let (w ss3) (setf ss2 align UiAlignStretch))
+
+    (ui_begin_frame (inout ctx))
+    (let (w _s1) (ui_begin_scroll (inout ctx) sc_id ss3))
+    (let (w _b0) (ui_button (inout ctx) b0_id "Row0"))
+    (for (i 1..9)
+      (let (w _bi) (ui_button (inout ctx) (ui_id_index sc_id i) "Row")))
+    (let (w _b9) (ui_button (inout ctx) b9_id "Row9"))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+
+    ; Verify balanced CLIP_PUSH / CLIP_POP
+    (var pushes U32 0)
+    (var pops U32 0)
+    (let (w nc) (ui_cmd_count (read ctx)))
+    (for (i 0..nc)
+      (let (w k) (draw_cmd_kind_id (get (ui_cmd_get (read ctx) i) kind)))
+      (if (eq32 k 3) (then (assign pushes (add32 pushes 1))))
+      (if (eq32 k 4) (then (assign pops (add32 pops 1)))))
+    (if (notb (andb (gt32 pushes 0) (eq32 pushes pops))) (then (return false)))
+
+    ; Record initial y of b0
+    (var y0 I32 0)
+    (match (ui_find_rect (read ctx) b0_id)
+      (None (return false))
+      ((Some r) (assign y0 (get r y))))
+
+    ; Bottom button b9 is clipped outside the 80px scroll box -> clicking below y=80 cannot hit it
+    (ui_push_event (inout ctx) (ui_event_pointer_move 50 100))
+    (if (ui_is_hovered (read ctx) b9_id) (then (return false)))
+
+    ; Scroll down by 40px inside the scroll box
+    (ui_push_event (inout ctx) (ui_event_scroll 50 40 0 40))
+    (if (nei32 (ui_scroll_offset (read ctx) sc_id) 40) (then (return false)))
+
+    ; Rebuild frame -> b0 moved up by exactly 40px
+    (ui_begin_frame (inout ctx))
+    (let (w _s2) (ui_begin_scroll (inout ctx) sc_id ss3))
+    (let (w _b0b) (ui_button (inout ctx) b0_id "Row0"))
+    (for (i 1..9)
+      (let (w _bi2) (ui_button (inout ctx) (ui_id_index sc_id i) "Row")))
+    (let (w _b9b) (ui_button (inout ctx) b9_id "Row9"))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+
+    (match (ui_find_rect (read ctx) b0_id)
+      (None (return false))
+      ((Some r)
+        (if (nei32 (get r y) (subi32 y0 40)) (then (return false)))))
+
+    ; Excessive scroll clamps to max_scroll, and negative scroll clamps to 0
+    (ui_push_event (inout ctx) (ui_event_scroll 50 40 0 99999))
+    (let (w max_y) (ui_scroll_offset (read ctx) sc_id))
+    (if (lei32 max_y 40) (then (return false)))
+    (ui_push_event (inout ctx) (ui_event_scroll 50 40 0 -99999))
+    (return (eqi32 (ui_scroll_offset (read ctx) sc_id) 0))))
+
+; 5. Software rasterizer (std/ui_sw.kn): RGBA8888 pixels, clipping, alpha blend, 8x8 bitmap font.
+(fn test_ui_sw_rasterizer (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 160 100))
+    (defer (ui_free ctx))
+    (let (1 fb) (ui_sw_fb_new 160 100))
+    (defer (ui_sw_fb_free fb))
+
+    (ui_set_root_bg (inout ctx) 0x102030FF)
+    (ui_begin_frame (inout ctx))
+
+    ; Red card at (10, 10) size 60x40 with white 2px border
+    (let (w bs0) (ui_style_col 4 10))
+    (let (w bs1) (setf bs0 width (UiSizeGrow 1)))
+    (let (w bs2) (setf bs1 height (UiSizeGrow 1)))
+    (let (w _pg) (ui_begin_column (inout ctx) bs2))
+
+    (let (w bx0) (ui_style_col 0 4))
+    (let (w bx1) (setf bx0 width (UiSizeFixed 60)))
+    (let (w bx2) (setf bx1 height (UiSizeFixed 36)))
+    (let (w bx3) (setf bx2 bg 0xFF0000FF))
+    (let (w bx4) (setf bx3 border_color 0xFFFFFFFF))
+    (let (w bx5) (setf bx4 border_width 2))
+    (let (w _box) (ui_begin_box (inout ctx) (ui_id "red_box") bx5))
+    ; Green text "Hi" inside red box (at x=14, y=14)
+    (let (w _txt) (ui_text_styled (inout ctx) "Hi" 0x00FF00FF 8))
+    (ui_end (inout ctx))
+
+    ; Scroll container of height 20 with a tall blue child (height 50) -> bottom must be clipped!
+    (let (w sc0) (ui_style_col 0 0))
+    (let (w sc1) (setf sc0 width (UiSizeFixed 40)))
+    (let (w sc2) (setf sc1 height (UiSizeFixed 20)))
+    (let (w _sc) (ui_begin_scroll (inout ctx) (ui_id "clip_sc") sc2))
+    (let (w tall0) (ui_style_default))
+    (let (w tall1) (setf tall0 width (UiSizeFixed 30)))
+    (let (w tall2) (setf tall1 height (UiSizeFixed 50)))
+    (let (w tall3) (setf tall2 bg 0x0000FFFF))
+    (let (w _tb) (ui_begin_box (inout ctx) 0 tall3))
+    (ui_end (inout ctx))
+    (ui_end (inout ctx))
+
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+
+    (ui_sw_render (read ctx) (inout fb))
+
+    ; 1. Corner background pixel (2, 2) == 0x102030FF
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 2 2) 0x102030FF) (then (return false)))
+    ; 2. Border pixel at (10, 10) == 0xFFFFFFFF
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 10 10) 0xFFFFFFFF) (then (return false)))
+    ; 3. Red interior pixel at (55, 30) == 0xFF0000FF
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 55 30) 0xFF0000FF) (then (return false)))
+    ; 4. Green text glyph pixels exist in (14..30, 14..22)
+    (var green_px U32 0)
+    (for (ty 14..22)
+      (for (tx 14..30)
+        (if (eq32 (ui_sw_fb_get_pixel (read fb) tx ty) 0x00FF00FF)
+          (then (assign green_px (add32 green_px 1))))))
+    (if (lt32 green_px 15) (then (return false)))
+
+    ; 5. Scroll box starts at y = 10 + 36 + 4 = 50, height = 20 (ends at y=70).
+    ;    Inside at (15, 55) must be blue (0x0000FFFF); clipped below at (15, 78) must remain root bg!
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 15 55) 0x0000FFFF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 15 78) 0x102030FF) (then (return false)))
+
+    ; 6. Alpha blending sanity check: 50% white over black (0x000000FF) -> ~0x808080FF
+    (ui_sw_fb_set_pixel (inout fb) 150 90 0x000000FF)
+    (ui_sw_fb_set_pixel (inout fb) 150 90 0xFFFFFF80)
+    (let (w blended) (ui_sw_fb_get_pixel (read fb) 150 90))
+    (let (w br) (ui_color_r blended))
+    (return (andb (ge8 br 126) (le8 br 130)))))
+
+; 6. RGB565 (BE/LE/U16), PPM (P6), and PNG (RFC 2083 + zlib roundtrip) export.
+(fn test_ui_sw_rgb565_ppm_png (params) (ret Bool)
+  (body
+    ; Exact RGB565 primaries
+    (if (ne16 (ui_sw_rgba_to_rgb565 0xFF0000FF) 0xF800) (then (return false)))
+    (if (ne16 (ui_sw_rgba_to_rgb565 0x00FF00FF) 0x07E0) (then (return false)))
+    (if (ne16 (ui_sw_rgba_to_rgb565 0x0000FFFF) 0x001F) (then (return false)))
+    (if (ne16 (ui_sw_rgba_to_rgb565 0xFFFFFFFF) 0xFFFF) (then (return false)))
+    (if (ne16 (ui_sw_rgba_to_rgb565 0x000000FF) 0x0000) (then (return false)))
+
+    ; 4x2 framebuffer with known RGBA colors
+    (let (1 fb) (ui_sw_fb_new 4 2))
+    (defer (ui_sw_fb_free fb))
+    (ui_sw_fb_clear (inout fb) 0x0000FFFF)
+    (ui_sw_fb_set_pixel (inout fb) 0 0 0xFF0000FF)
+    (ui_sw_fb_set_pixel (inout fb) 1 0 0x00FF00FF)
+
+    ; RGB565 big-endian (SPI LCD order) & little-endian & U16
+    (let (1 be565) (dbuf_new U8 16))
+    (let (1 le565) (dbuf_new U8 16))
+    (let (1 u16_565) (dbuf_new U16 8))
+    (defer (dbuf_free u16_565) (dbuf_free le565) (dbuf_free be565))
+    (ui_sw_fb_to_rgb565_be (read fb) (inout be565))
+    (ui_sw_fb_to_rgb565_le (read fb) (inout le565))
+    (ui_sw_fb_to_rgb565_u16 (read fb) (inout u16_565))
+
+    (if (ne32 (dbuf_len be565) 16) (then (return false)))
+    ; Pixel 0 = Red (0xF800): BE = [0xF8, 0x00], LE = [0x00, 0xF8]
+    (if (notb (andb (eq8 (dbuf_get be565 0) 0xF8) (eq8 (dbuf_get be565 1) 0x00))) (then (return false)))
+    (if (notb (andb (eq8 (dbuf_get le565 0) 0x00) (eq8 (dbuf_get le565 1) 0xF8))) (then (return false)))
+    ; Pixel 1 = Green (0x07E0): BE = [0x07, 0xE0], U16 = 0x07E0
+    (if (notb (andb (eq8 (dbuf_get be565 2) 0x07) (eq8 (dbuf_get be565 3) 0xE0))) (then (return false)))
+    (if (ne16 (dbuf_get u16_565 1) 0x07E0) (then (return false)))
+    ; Pixel 2 = Blue (0x001F): BE = [0x00, 0x1F]
+    (if (notb (andb (eq8 (dbuf_get be565 4) 0x00) (eq8 (dbuf_get be565 5) 0x1F))) (then (return false)))
+
+    ; PPM (P6) export: "P6\n4 2\n255\n" (11 bytes) + 4*2*3 (24 bytes) = 35 bytes
+    (let (1 ppm) (dbuf_new U8 64))
+    (defer (dbuf_free ppm))
+    (ui_sw_encode_ppm (read fb) (inout ppm))
+    (if (ne32 (dbuf_len ppm) 35) (then (return false)))
+    (if (notb (buf_starts_with_str (read ppm) "P6\n4 2\n255\n")) (then (return false)))
+    ; First pixel RGB in PPM = (255, 0, 0)
+    (if (notb (andb (eq8 (dbuf_get ppm 11) 255) (andb (eq8 (dbuf_get ppm 12) 0) (eq8 (dbuf_get ppm 13) 0))))
+      (then (return false)))
+
+    ; PNG export: check signature, IHDR, zlib-compressed IDAT roundtrip, IEND
+    (let (1 png) (dbuf_new U8 128))
+    (defer (dbuf_free png))
+    (ui_sw_encode_png (read fb) (inout png))
+    ; Minimum PNG size: 8 sig + 25 IHDR + >=12 IDAT + 12 IEND = 57
+    (if (lt32 (dbuf_len png) 57) (then (return false)))
+    (if (notb (andb (andb (eq8 (dbuf_get png 0) 137) (eq8 (dbuf_get png 1) 80))
+          (andb (eq8 (dbuf_get png 2) 78) (eq8 (dbuf_get png 3) 71))))
+      (then (return false)))
+    ; IHDR tag at offset 12..15
+    (if (notb (andb (andb (eq8 (dbuf_get png 12) 'I') (eq8 (dbuf_get png 13) 'H'))
+          (andb (eq8 (dbuf_get png 14) 'D') (eq8 (dbuf_get png 15) 'R'))))
+      (then (return false)))
+    ; IDAT chunk starts at offset 8 + 25 = 33: 4B len, 4B "IDAT", payload
+    (if (notb (andb (andb (eq8 (dbuf_get png 37) 'I') (eq8 (dbuf_get png 38) 'D'))
+          (andb (eq8 (dbuf_get png 39) 'A') (eq8 (dbuf_get png 40) 'T'))))
+      (then (return false)))
+    (let (w idat_len) (or32 (or32 (shl32 (u8_to_u32 (dbuf_get png 33)) 24)
+          (shl32 (u8_to_u32 (dbuf_get png 34)) 16))
+        (or32 (shl32 (u8_to_u32 (dbuf_get png 35)) 8)
+          (u8_to_u32 (dbuf_get png 36)))))
+    (let (1 zbuf) (dbuf_new U8 idat_len))
+    (defer (dbuf_free zbuf))
+    (for (k 0..idat_len)
+      (dbuf_push zbuf (dbuf_get png (add32 41 k))))
+    (let (1 raw_out) (dbuf_new U8 64))
+    (defer (dbuf_free raw_out))
+    (let (w dres) (zlib_decompress (read zbuf) 256 (inout raw_out)))
+    (if (notb (res_unit_is_ok dres)) (then (return false)))
+    ; 2 rows * (1 filter byte + 4*4 RGBA bytes) = 34 bytes
+    (if (ne32 (dbuf_len raw_out) 34) (then (return false)))
+    ; Row 0 filter=0, pixel 0 = (255, 0, 0, 255)
+    (return (andb (andb (eq8 (dbuf_get raw_out 0) 0) (eq8 (dbuf_get raw_out 1) 255))
+        (andb (eq8 (dbuf_get raw_out 2) 0) (eq8 (dbuf_get raw_out 4) 255))))))

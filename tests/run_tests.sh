@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=91
+TOTAL=92
 
 check_no_runtime() {
     local cfile="$1"
@@ -1586,7 +1586,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 30 modules)
+# 27. std_all_combined_and_diamond_import (all 32 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1621,6 +1621,8 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "std/chan.kn")
 (import "$REL_TO_ROOT/std/thread.kn")
 (import "std/math3d.kn")
+(import "$REL_TO_ROOT/std/ui.kn")
+(import "std/ui_sw.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1791,6 +1793,19 @@ cat << EOF > "$ALL_DIR/main.kn"
             (assign h_good tb)))
         (if h_good (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 100)))
 
+        ; Exercise std/ui + std/ui_sw across all 32 modules
+        (let (1 uictx) (ui_new 64 32))
+        (ui_begin_frame (inout uictx))
+        (let (w _uib) (ui_button (inout uictx) (ui_id "all_btn") "OK"))
+        (ui_end_frame (inout uictx))
+        (let (1 uifb) (ui_sw_fb_new 64 32))
+        (ui_sw_render (read uictx) (inout uifb))
+        (let (w ui_ok) (andb (gt32 (ui_cmd_count (read uictx)) 0)
+                             (eq16 (ui_sw_rgba_to_rgb565 0xFF0000FF) 0xF800)))
+        (ui_sw_fb_free uifb)
+        (ui_free uictx)
+        (if ui_ok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 104)))
+
         (let (w d1) (sha256_buf (read json_bytes)))
         (let (w wres) (fs_write_file_all_buf (read fpath) (read json_bytes)))
         (dbuf_free json_bytes)
@@ -1825,7 +1840,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (30 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (32 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -6361,6 +6376,21 @@ for bad in "kn_os_getpid" "<unistd.h>" "kn_time_mono_us" "kn_rename_file"; do
 done
 compile_c "$OUT_DIR/ce_pidalive.c" "$OUT_DIR/ce_pidalive" "-Wextra -Wconversion -Wsign-conversion"
 echo "  [91/$TOTAL] ok: phase0_conditional_emission (zero extra helpers/headers when unused; strict C99 clean)"
+
+# 92. ui_test: std/ui.kn (Flexbox, UiEvent, widgets, DrawCmd) + std/ui_sw.kn (RGBA8888, RGB565, 8x8 font, clipping, PPM/PNG)
+unit_suite 92 ui_test "6 passed, 0 failed" "std_ui + std_ui_sw (Flexbox Row/Column/Stack, hit-testing, widgets, scroll/clip, RGBA8888/RGB565, PPM/PNG)"
+for uimod in ui ui_sw; do
+    "$KERNC" build "$ROOT/std/${uimod}.kn" -o "$OUT_DIR/std_${uimod}_only.c"
+    if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/std_${uimod}_only.c" || grep -Fq "#include <stdio.h>" "$OUT_DIR/std_${uimod}_only.c"; then
+        echo "FAIL: std/${uimod}.kn leaked POSIX or <stdio.h>" >&2
+        exit 1
+    fi
+    compile_c "$OUT_DIR/std_${uimod}_only.c" "$OUT_DIR/std_${uimod}_only.o" "-c -Wextra -Wconversion -Wsign-conversion"
+done
+"$KERNC" check "$ROOT/examples/ui_demo/demo.kn" >/dev/null
+"$KERNC" fmt --check "$ROOT/examples/ui_demo/demo.kn" >/dev/null
+"$KERNC" build "$ROOT/examples/ui_demo/demo.kn" -o "$OUT_DIR/ui_demo_only.c"
+compile_c "$OUT_DIR/ui_demo_only.c" "$OUT_DIR/ui_demo_only.o" "-c -Wextra -Wconversion -Wsign-conversion"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

@@ -1,0 +1,235 @@
+; examples/ui_demo/demo.kn - Pure Kernite interactive UI demo application.
+; Depends ONLY on std/ui.kn and std/str.kn (0 backend dependencies, 0 extern).
+; Can be rendered identically by std/ui_sw.kn, the isolated Sokol Metal adapter,
+; or any future native Kernite GPU/WASM backend without modifying this file.
+
+(import "../../std/str.kn")
+(import "../../std/ui.kn")
+
+(struct DemoApp linear
+  (ctx UiContext)
+  (clicks U32)
+  (dark_mode Bool)
+  (show_badges Bool)
+  (auto_wrap Bool)
+  (progress U32)
+  (input_buf (DynBuf U8))
+  (tmp_buf (DynBuf U8)))
+
+; Initializes the demo application for a viewport of width x height pixels.
+(fn demo_init (params (w width I32) (w height I32)) (ret DemoApp)
+  (body
+    (let (1 ctx) (ui_new width height))
+    (let (1 ibuf) (buf_from_str "Kernite"))
+    (let (1 tbuf) (dbuf_new U8 128))
+    (return (DemoApp
+        :ctx ctx
+        :clicks 0
+        :dark_mode true
+        :show_badges true
+        :auto_wrap false
+        :progress 40
+        :input_buf ibuf
+        :tmp_buf tbuf))))
+
+; Deterministically frees all linear resources owned by DemoApp.
+(fn demo_free (params (1 app DemoApp)) (ret Unit)
+  (body
+    (unpack app (:ctx ctx :input_buf ibuf :tmp_buf tbuf))
+    (ui_free ctx)
+    (dbuf_free ibuf)
+    (dbuf_free tbuf)))
+
+; Forwards a normalized UiEvent from any platform adapter into std/ui.
+(fn demo_on_event (params (inout app DemoApp) (w evt UiEvent)) (ret Unit)
+  (body
+    (ui_push_event (inout (field app ctx)) evt)))
+
+; Builds one complete UI frame, runs 2-pass Flexbox layout, and emits DrawCmds.
+(fn demo_frame (params (inout app DemoApp)) (ret Unit)
+  (body
+    (if (get app dark_mode)
+      (then (ui_set_theme (inout (field app ctx)) (ui_theme_dark)))
+      (else (ui_set_theme (inout (field app ctx)) (ui_theme_light))))
+    (ui_begin_frame (inout (field app ctx)))
+    ; Outer vertical page container
+    (let (w page_s0) (ui_style_col 12 16))
+    (let (w page_s1) (setf page_s0 width (UiSizeGrow 1)))
+    (let (w page_s2) (setf page_s1 height (UiSizeGrow 1)))
+    (let (w page_s3) (setf page_s2 align UiAlignStretch))
+    (let (w _pg) (ui_begin_column (inout (field app ctx)) page_s3))
+
+    ; ---- Header bar (Row with Grow spacer) ----------------------------------
+    (let (w hdr_s0) (ui_style_row 12 12))
+    (let (w hdr_s1) (setf hdr_s0 width (UiSizeGrow 1)))
+    (let (w hdr_s2) (setf hdr_s1 align UiAlignCenter))
+    (let (w th) (get (field app ctx) theme))
+    (let (w hdr_s3) (setf hdr_s2 bg (get th surface)))
+    (let (w hdr_s4) (setf hdr_s3 border_color (get th border)))
+    (let (w hdr_s5) (setf hdr_s4 border_width 1))
+    (let (w hdr_s6) (setf hdr_s5 radius 8))
+    (let (w _hdr) (ui_begin_box (inout (field app ctx)) (ui_id "header") hdr_s6))
+    (let (w _t0) (ui_text_styled (inout (field app ctx)) "Kernite std/ui" (get th accent) 24))
+    (let (w _t1) (ui_text_styled (inout (field app ctx)) "Pure Kernite Flexbox + DrawCmd" (get th text_muted) 16))
+    (let (w _sp) (ui_spacer (inout (field app ctx)) 1))
+    (var theme_lbl Str "Light Mode")
+    (if (notb (get app dark_mode))
+      (then (assign theme_lbl "Dark Mode")))
+    (if (ui_button (inout (field app ctx)) (ui_id "btn_theme") theme_lbl)
+      (then (set! app dark_mode (notb (get app dark_mode)))))
+    (ui_end (inout (field app ctx)))
+
+    ; ---- Main 2-column content area -----------------------------------------
+    (let (w body_s0) (ui_style_row 14 0))
+    (let (w body_s1) (setf body_s0 width (UiSizeGrow 1)))
+    (let (w body_s2) (setf body_s1 height (UiSizeGrow 1)))
+    (let (w body_s3) (setf body_s2 align UiAlignStretch))
+    (let (w _body) (ui_begin_row (inout (field app ctx)) body_s3))
+
+    ; Left card: interactive widgets
+    (let (w _lc) (ui_begin_card (inout (field app ctx)) (ui_id "card_left") (UiSizeGrow 1) (UiSizeGrow 1) 12))
+    (let (w _lh) (ui_text_styled (inout (field app ctx)) "Interactive Controls" (get th accent) 16))
+
+    ; Click counter row
+    (let (w row_a0) (ui_style_row 10 0))
+    (let (w row_a1) (setf row_a0 align UiAlignCenter))
+    (let (w _ra) (ui_begin_row (inout (field app ctx)) row_a1))
+    (if (ui_button (inout (field app ctx)) (ui_id "btn_click") "Click Me")
+      (then (set! app clicks (add32 (get app clicks) 1))))
+    (if (ui_button (inout (field app ctx)) (ui_id "btn_reset") "Reset")
+      (then
+        (set! app clicks 0)
+        (set! app progress 0)))
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "Clicks: ")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app clicks))
+    (let (w _ct) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+    (ui_end (inout (field app ctx)))
+
+    ; Progress bar + controls
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "Progress: ")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app progress))
+    (buf_push_str (inout (field app tmp_buf)) "%")
+    (let (w _pl) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+    (let (w _pb) (ui_progress (inout (field app ctx)) (get app progress) 100 (UiSizeGrow 1) 18))
+    (let (w row_p0) (ui_style_row 10 0))
+    (let (w _rp) (ui_begin_row (inout (field app ctx)) row_p0))
+    (if (ui_button (inout (field app ctx)) (ui_id "btn_minus") "-10%")
+      (then
+        (if (ge32 (get app progress) 10)
+          (then (set! app progress (sub32 (get app progress) 10)))
+          (else (set! app progress 0)))))
+    (if (ui_button (inout (field app ctx)) (ui_id "btn_plus") "+10%")
+      (then
+        (let (w np) (add32 (get app progress) 10))
+        (if (gt32 np 100)
+          (then (set! app progress 100))
+          (else (set! app progress np)))))
+    (ui_end (inout (field app ctx)))
+
+    ; Checkboxes
+    (if (ui_checkbox (inout (field app ctx)) (ui_id "chk_dark") "Dark theme" (get app dark_mode))
+      (then (set! app dark_mode (notb (get app dark_mode)))))
+    (if (ui_checkbox (inout (field app ctx)) (ui_id "chk_badges") "Show status badge" (get app show_badges))
+      (then (set! app show_badges (notb (get app show_badges)))))
+    (if (ui_checkbox (inout (field app ctx)) (ui_id "chk_wrap") "Compact mode" (get app auto_wrap))
+      (then (set! app auto_wrap (notb (get app auto_wrap)))))
+
+    ; Text input + live echo
+    (let (w _il) (ui_text_styled (inout (field app ctx)) "Text Input (click to focus, type ASCII):" (get th text_muted) 16))
+    (let (w _ed) (ui_input (inout (field app ctx)) (ui_id "inp_name") (inout (field app input_buf)) "Type here..." (UiSizeGrow 1)))
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "Hello, ")
+    (buf_push_buf (inout (field app tmp_buf)) (read (field app input_buf)))
+    (buf_push_str (inout (field app tmp_buf)) "!")
+    (let (w _echo) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+
+    ; Stack container example (overlay badge)
+    (if (get app show_badges)
+      (then
+        (let (w stk_s0) (ui_style_stack 8))
+        (let (w stk_s1) (setf stk_s0 width (UiSizeGrow 1)))
+        (let (w stk_s2) (setf stk_s1 height (UiSizeFixed 52)))
+        (let (w stk_s3) (setf stk_s2 bg (get th input_bg)))
+        (let (w stk_s4) (setf stk_s3 border_color (get th border)))
+        (let (w stk_s5) (setf stk_s4 border_width 1))
+        (let (w stk_s6) (setf stk_s5 radius 6))
+        (let (w stk_s7) (setf stk_s6 align UiAlignCenter))
+        (let (w stk_s8) (setf stk_s7 justify UiJustifyCenter))
+        (let (w _sk) (ui_begin_stack (inout (field app ctx)) stk_s8))
+        (let (w _img) (ui_image (inout (field app ctx)) 1 280 28 0x1D4ED866))
+        (let (w _ov) (ui_text_styled (inout (field app ctx)) "STACK OVERLAY BADGE" (get th accent) 16))
+        (ui_end (inout (field app ctx)))))
+    (ui_end (inout (field app ctx)))
+
+    ; Right card: scrollable list with clipping
+    (let (w _rc) (ui_begin_card (inout (field app ctx)) (ui_id "card_right") (UiSizeGrow 1) (UiSizeGrow 1) 10))
+    (let (w _rh) (ui_text_styled (inout (field app ctx)) "Scrollable List (mouse wheel)" (get th accent) 16))
+    (let (w sc_s0) (ui_style_col 8 8))
+    (let (w sc_s1) (setf sc_s0 width (UiSizeGrow 1)))
+    (let (w sc_s2) (setf sc_s1 height (UiSizeGrow 1)))
+    (let (w sc_s3) (setf sc_s2 align UiAlignStretch))
+    (let (w sc_s4) (setf sc_s3 bg (get th input_bg)))
+    (let (w sc_s5) (setf sc_s4 border_color (get th border)))
+    (let (w sc_s6) (setf sc_s5 border_width 1))
+    (let (w sc_s7) (setf sc_s6 radius 6))
+    (let (w _sc) (ui_begin_scroll (inout (field app ctx)) (ui_id "scroll_items") sc_s7))
+    (for (i 0..16)
+      (let (w item_s0) (ui_style_row 8 8))
+      (let (w item_s1) (setf item_s0 align UiAlignCenter))
+      (let (w item_s2) (setf item_s1 bg (get th surface)))
+      (let (w item_s3) (setf item_s2 border_color (get th border)))
+      (let (w item_s4) (setf item_s3 border_width 1))
+      (let (w item_s5) (setf item_s4 radius 4))
+      (let (w _it) (ui_begin_box (inout (field app ctx)) 0 item_s5))
+      (dbuf_clear (field app tmp_buf))
+      (buf_push_str (inout (field app tmp_buf)) "Item #")
+      (buf_push_u32 (inout (field app tmp_buf)) (add32 i 1))
+      (let (w _ilbl) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+      (let (w _isp) (ui_spacer (inout (field app ctx)) 1))
+      (if (ui_button (inout (field app ctx)) (ui_id_index (ui_id "item_btn") i) "Ping")
+        (then (set! app clicks (add32 (get app clicks) 1))))
+      (ui_end (inout (field app ctx))))
+    (ui_end (inout (field app ctx)))
+    (ui_end (inout (field app ctx)))
+
+    ; Close main body row
+    (ui_end (inout (field app ctx)))
+
+    ; ---- Footer status bar --------------------------------------------------
+    (let (w ftr_s0) (ui_style_row 12 8))
+    (let (w ftr_s1) (setf ftr_s0 width (UiSizeGrow 1)))
+    (let (w ftr_s2) (setf ftr_s1 align UiAlignCenter))
+    (let (w ftr_s3) (setf ftr_s2 bg (get th surface)))
+    (let (w ftr_s4) (setf ftr_s3 border_color (get th border)))
+    (let (w ftr_s5) (setf ftr_s4 border_width 1))
+    (let (w ftr_s6) (setf ftr_s5 radius 6))
+    (let (w _ftr) (ui_begin_box (inout (field app ctx)) 0 ftr_s6))
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "Scroll Y: ")
+    (buf_push_u32 (inout (field app tmp_buf)) (cast U32 (ui_scroll_offset (read (field app ctx)) (ui_id "scroll_items"))))
+    (buf_push_str (inout (field app tmp_buf)) "px | Nodes: ")
+    (buf_push_u32 (inout (field app tmp_buf)) (ui_node_count (read (field app ctx))))
+    (let (w _ft) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+    (let (w _fsp) (ui_spacer (inout (field app ctx)) 1))
+    (let (w _fr) (ui_text_styled (inout (field app ctx)) "Metal + Sokol Adapter | 0 GC / 0 Leaks" (get th text_muted) 16))
+    (ui_end (inout (field app ctx)))
+
+    ; Close page container and finalize frame
+    (ui_end (inout (field app ctx)))
+    (ui_end_frame (inout (field app ctx)))))
+
+; ---- Thin read-only DrawCmd accessors for any external C/GPU adapter --------
+
+(fn demo_cmd_count (params (read app DemoApp)) (ret U32)
+  (body (return (ui_cmd_count (read (field app ctx))))))
+
+(fn demo_cmd_at (params (read app DemoApp) (w i U32)) (ret DrawCmd)
+  (body (return (ui_cmd_get (read (field app ctx)) i))))
+
+(fn demo_text_len (params (read app DemoApp)) (ret U32)
+  (body (return (ui_text_pool_len (read (field app ctx))))))
+
+(fn demo_text_byte (params (read app DemoApp) (w i U32)) (ret U8)
+  (body (return (ui_text_pool_get (read (field app ctx)) i))))

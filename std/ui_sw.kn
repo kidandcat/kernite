@@ -1,0 +1,489 @@
+; std/ui_sw.kn - Pure Kernite software rasterizer for std/ui.kn.
+; Consumes DrawCmd directly into an RGBA8888 framebuffer with real clipping,
+; rounded rectangles, alpha blending, built-in 8x8 ASCII bitmap font,
+; RGB565 conversion (for SPI embedded LCDs like ESP32/STM32 ST7789/ILI9341),
+; and pure Kernite PPM (P6) + PNG (RFC 2083) encoders.
+; Zero external dependencies, zero <stdio.h>, zero POSIX, zero GC/RC, 0 leaks.
+
+(import "result.kn")
+(import "str.kn")
+(import "deflate.kn")
+(import "ui.kn")
+
+; ---- Embedded 8x8 ASCII bitmap font (ASCII 32..126, MSB = left pixel) -------
+
+(const UI_SW_FONT_BANK0 Str "0000000000000000183C3C18180018006666240000000000367F36367F360000183E603C067C18006264081026460000384C3876CCCC760018183000000000000C18303030180C0030180C0C0C18300000663CFF3C6600000018187E1818000000000000001818300000007E00000000000000000018180002040810204000003C666E7666663C001838181818187E003C66061C30607E003C66061C06663C000C1C3C6C7E0C0C007E607C0606663C003C607C6666663C007E060C18303030003C66663C66663C003C66663E060C3800001818001818000000181800181830000C18306030180C0000007E007E00000030180C060C1830003C66061C18001800")
+
+(const UI_SW_FONT_BANK1 Str "3C666E6E60623C00183C66667E6666007C66667C66667C003C66606060663C00786C6666666C78007E60607860607E007E606078606060003C66606E66663E006666667E666666003C18181818183C001E0C0C0C6C6C3800666C7870786C66006060606060607E0063777F6B6363630066767E7E6E6666003C66666666663C007C66667C606060003C6666666A6C36007C66667C6C6666003C66603C06663C007E181818181818006666666666663C0066666666663C18006363636B7F77630066663C183C6666006666663C181818007E060C1830607E003C30303030303C0040201008040200003C0C0C0C0C0C3C00183C6600000000000000000000007E00")
+
+(const UI_SW_FONT_BANK2 Str "30180C000000000000003C063E663E0060607C6666667C0000003C6060603C0006063E6666663E0000003C667E603C001C307C303030300000003E66663E063C60607C66666666001800381818183C000C001C0C0C0C6C386060666C786C66003818181818183C000000767F6B63630000007C666666660000003C6666663C0000007C66667C606000003E66663E060600007C666060600000003E603C067C0030307C3030301C000000666666663E0000006666663C1800000063636B7F36000000663C183C660000006666663E063C00007E0C18307E000E18187018180E0018181818181818007018180E18187000324C000000000000")
+
+(fn ui_sw_hex_nibble (params (w ch U8)) (ret U8)
+  (body
+    (if (andb (ge8 ch '0') (le8 ch '9'))
+      (then (return (sub8 ch '0'))))
+    (if (andb (ge8 ch 'A') (le8 ch 'F'))
+      (then (return (add8 (sub8 ch 'A') 10))))
+    (if (andb (ge8 ch 'a') (le8 ch 'f'))
+      (then (return (add8 (sub8 ch 'a') 10))))
+    (return 0)))
+
+; Returns the 8-bit bitmap row (0..7, MSB = leftmost pixel) for ASCII character `ch`.
+(fn ui_sw_glyph_row (params (w ch U8) (w row U32)) (ret U8)
+  (body
+    (if (ge32 row 8) (then (return 0)))
+    (var c U32 (u8_to_u32 ch))
+    (if (orb (lt32 c 32) (gt32 c 126))
+      (then (assign c 63)))
+    (var bank Str UI_SW_FONT_BANK0)
+    (var local_idx U32 0)
+    (if (lt32 c 64)
+      (then
+        (assign bank UI_SW_FONT_BANK0)
+        (assign local_idx (sub32 c 32)))
+      (else
+        (if (lt32 c 96)
+          (then
+            (assign bank UI_SW_FONT_BANK1)
+            (assign local_idx (sub32 c 64)))
+          (else
+            (assign bank UI_SW_FONT_BANK2)
+            (assign local_idx (sub32 c 96))))))
+    (let (w off) (add32 (mul32 local_idx 16) (mul32 row 2)))
+    (let (w hi) (ui_sw_hex_nibble (str_get bank off)))
+    (let (w lo) (ui_sw_hex_nibble (str_get bank (add32 off 1))))
+    (return (or8 (shl8 hi 4) lo))))
+
+; ---- Software RGBA8888 framebuffer ------------------------------------------
+
+; Linear RGBA8888 pixel buffer (width * height * 4 bytes, [R, G, B, A] per pixel).
+(struct UiFramebuffer linear
+  (width U32)
+  (height U32)
+  (pixels (DynBuf U8)))
+
+; Allocates a zeroed RGBA8888 framebuffer of width x height pixels.
+(fn ui_sw_fb_new (params (w width U32) (w height U32)) (ret UiFramebuffer)
+  (body
+    (let (w total) (mul32 (mul32 width height) 4))
+    (let (1 pix) (dbuf_new U8 total))
+    (buf_push_repeat (inout pix) 0 total)
+    (return (UiFramebuffer width height pix))))
+
+; Releases framebuffer memory deterministically.
+(fn ui_sw_fb_free (params (1 fb UiFramebuffer)) (ret Unit)
+  (body
+    (unpack fb (:pixels pix))
+    (dbuf_free pix)))
+
+; Resizes and clears the framebuffer to transparent black.
+(fn ui_sw_fb_resize (params (inout fb UiFramebuffer) (w width U32) (w height U32)) (ret Unit)
+  (body
+    (set! fb width width)
+    (set! fb height height)
+    (dbuf_clear (field fb pixels))
+    (let (w total) (mul32 (mul32 width height) 4))
+    (buf_push_repeat (inout (field fb pixels)) 0 total)))
+
+; Fills every pixel with `color` (0xRRGGBBAA).
+(fn ui_sw_fb_clear (params (inout fb UiFramebuffer) (w color U32)) (ret Unit)
+  (body
+    (let (w r) (ui_color_r color))
+    (let (w g) (ui_color_g color))
+    (let (w b) (ui_color_b color))
+    (let (w a) (ui_color_a color))
+    (let (w count) (mul32 (get fb width) (get fb height)))
+    (for (i 0..count)
+      (let (w off) (mul32 i 4))
+      (dbuf_set (field fb pixels) off r)
+      (dbuf_set (field fb pixels) (add32 off 1) g)
+      (dbuf_set (field fb pixels) (add32 off 2) b)
+      (dbuf_set (field fb pixels) (add32 off 3) a))))
+
+; Reads a pixel as packed 0xRRGGBBAA (returns 0 if out of bounds).
+(fn ui_sw_fb_get_pixel (params (read fb UiFramebuffer) (w x U32) (w y U32)) (ret U32)
+  (body
+    (if (orb (ge32 x (get fb width)) (ge32 y (get fb height)))
+      (then (return 0)))
+    (let (w off) (mul32 (add32 (mul32 y (get fb width)) x) 4))
+    (let (w r) (dbuf_get (field fb pixels) off))
+    (let (w g) (dbuf_get (field fb pixels) (add32 off 1)))
+    (let (w b) (dbuf_get (field fb pixels) (add32 off 2)))
+    (let (w a) (dbuf_get (field fb pixels) (add32 off 3)))
+    (return (ui_rgba r g b a))))
+
+; Alpha-blends a single pixel into the framebuffer (bounds-checked).
+(fn ui_sw_fb_set_pixel (params (inout fb UiFramebuffer) (w x I32) (w y I32) (w color U32)) (ret Unit)
+  (body
+    (if (orb (lti32 x 0) (lti32 y 0)) (then (return)))
+    (let (w ux) (cast U32 x))
+    (let (w uy) (cast U32 y))
+    (if (orb (ge32 ux (get fb width)) (ge32 uy (get fb height)))
+      (then (return)))
+    (let (w sa) (ui_color_a color))
+    (if (eq8 sa 0) (then (return)))
+    (let (w sr) (ui_color_r color))
+    (let (w sg) (ui_color_g color))
+    (let (w sb) (ui_color_b color))
+    (let (w off) (mul32 (add32 (mul32 uy (get fb width)) ux) 4))
+    (if (eq8 sa 255)
+      (then
+        (dbuf_set (field fb pixels) off sr)
+        (dbuf_set (field fb pixels) (add32 off 1) sg)
+        (dbuf_set (field fb pixels) (add32 off 2) sb)
+        (dbuf_set (field fb pixels) (add32 off 3) 255)
+        (return)))
+    (let (w a32) (u8_to_u32 sa))
+    (let (w inv) (sub32 255 a32))
+    (let (w dr) (u8_to_u32 (dbuf_get (field fb pixels) off)))
+    (let (w dg) (u8_to_u32 (dbuf_get (field fb pixels) (add32 off 1))))
+    (let (w db) (u8_to_u32 (dbuf_get (field fb pixels) (add32 off 2))))
+    (let (w da) (u8_to_u32 (dbuf_get (field fb pixels) (add32 off 3))))
+    (let (w out_r) (div32 (add32 (add32 (mul32 (u8_to_u32 sr) a32) (mul32 dr inv)) 127) 255))
+    (let (w out_g) (div32 (add32 (add32 (mul32 (u8_to_u32 sg) a32) (mul32 dg inv)) 127) 255))
+    (let (w out_b) (div32 (add32 (add32 (mul32 (u8_to_u32 sb) a32) (mul32 db inv)) 127) 255))
+    (let (w out_a) (add32 a32 (div32 (add32 (mul32 da inv) 127) 255)))
+    (dbuf_set (field fb pixels) off (u32_to_u8 out_r))
+    (dbuf_set (field fb pixels) (add32 off 1) (u32_to_u8 out_g))
+    (dbuf_set (field fb pixels) (add32 off 2) (u32_to_u8 out_b))
+    (dbuf_set (field fb pixels) (add32 off 3) (u32_to_u8 out_a))))
+
+; Blits an RGBA8888 sprite buffer into the framebuffer at (dst_x, dst_y), clipped to `clip`.
+(fn ui_sw_blit_rgba (params (inout fb UiFramebuffer) (w dst_x I32) (w dst_y I32) (w src_w U32) (w src_h U32) (read src_rgba (DynBuf U8)) (w clip UiRect)) (ret Unit)
+  (body
+    (let (w need) (mul32 (mul32 src_w src_h) 4))
+    (if (lt32 (dbuf_len src_rgba) need) (then (return)))
+    (for (sy 0..src_h)
+      (let (w py) (addi32 dst_y (cast I32 sy)))
+      (if (andb (gei32 py (get clip y)) (lti32 py (addi32 (get clip y) (get clip height))))
+        (then
+          (for (sx 0..src_w)
+            (let (w px) (addi32 dst_x (cast I32 sx)))
+            (if (andb (gei32 px (get clip x)) (lti32 px (addi32 (get clip x) (get clip width))))
+              (then
+                (let (w off) (mul32 (add32 (mul32 sy src_w) sx) 4))
+                (let (w c) (ui_rgba
+                    (dbuf_get src_rgba off)
+                    (dbuf_get src_rgba (add32 off 1))
+                    (dbuf_get src_rgba (add32 off 2))
+                    (dbuf_get src_rgba (add32 off 3))))
+                (ui_sw_fb_set_pixel (inout fb) px py c)))))))))
+
+; ---- Software DrawCmd rasterizer --------------------------------------------
+
+; Tests whether pixel (px, py) lies inside rounded rect (rx, ry, rw, rh) with corner radius `rad`.
+(fn ui_sw_in_rounded_rect (params (w px I32) (w py I32) (w rx I32) (w ry I32) (w rw I32) (w rh I32) (w rad I32)) (ret Bool)
+  (body
+    (if (orb (lti32 px rx) (gei32 px (addi32 rx rw))) (then (return false)))
+    (if (orb (lti32 py ry) (gei32 py (addi32 ry rh))) (then (return false)))
+    (if (lei32 rad 0) (then (return true)))
+    (let (w max_r) (ui_i32_min (divi32 rw 2) (divi32 rh 2)))
+    (let (w r) (ui_i32_min rad max_r))
+    (if (lei32 r 0) (then (return true)))
+    (let (w lx) (subi32 px rx))
+    (let (w ly) (subi32 py ry))
+    (let (w rr) (subi32 rw 1))
+    (let (w rb) (subi32 rh 1))
+    (var dx I32 0)
+    (var dy I32 0)
+    (if (lti32 lx r)
+      (then (assign dx (subi32 r lx)))
+      (else
+        (if (gti32 lx (subi32 rr r))
+          (then (assign dx (subi32 lx (subi32 rr r)))))))
+    (if (lti32 ly r)
+      (then (assign dy (subi32 r ly)))
+      (else
+        (if (gti32 ly (subi32 rb r))
+          (then (assign dy (subi32 ly (subi32 rb r)))))))
+    (if (andb (gti32 dx 0) (gti32 dy 0))
+      (then
+        (return (lei32 (addi32 (muli32 dx dx) (muli32 dy dy)) (muli32 r r)))))
+    (return true)))
+
+(fn ui_sw_draw_rect (params (inout fb UiFramebuffer) (w cmd DrawCmd) (w clip UiRect)) (ret Unit)
+  (body
+    (if (eq8 (ui_color_a (get cmd color)) 0) (then (return)))
+    (let (w rx) (get cmd x))
+    (let (w ry) (get cmd y))
+    (let (w rw) (get cmd width))
+    (let (w rh) (get cmd height))
+    (let (w vis) (ui_rect_intersect (UiRect rx ry rw rh) clip))
+    (if (orb (lei32 (get vis width) 0) (lei32 (get vis height) 0)) (then (return)))
+    (let (w rad) (cast I32 (get cmd radius)))
+    (let (w col) (get cmd color))
+    (let (w x0) (get vis x))
+    (let (w y0) (get vis y))
+    (let (w x1) (addi32 x0 (get vis width)))
+    (let (w y1) (addi32 y0 (get vis height)))
+    (var py I32 y0)
+    (while (lti32 py y1)
+      (var px I32 x0)
+      (while (lti32 px x1)
+        (if (orb (lei32 rad 0) (ui_sw_in_rounded_rect px py rx ry rw rh rad))
+          (then (ui_sw_fb_set_pixel (inout fb) px py col)))
+        (assign px (addi32 px 1)))
+      (assign py (addi32 py 1)))))
+
+(fn ui_sw_draw_border (params (inout fb UiFramebuffer) (w cmd DrawCmd) (w clip UiRect)) (ret Unit)
+  (body
+    (if (orb (eq8 (ui_color_a (get cmd color)) 0) (eq32 (get cmd thickness) 0))
+      (then (return)))
+    (let (w rx) (get cmd x))
+    (let (w ry) (get cmd y))
+    (let (w rw) (get cmd width))
+    (let (w rh) (get cmd height))
+    (let (w vis) (ui_rect_intersect (UiRect rx ry rw rh) clip))
+    (if (orb (lei32 (get vis width) 0) (lei32 (get vis height) 0)) (then (return)))
+    (let (w rad) (cast I32 (get cmd radius)))
+    (let (w t) (cast I32 (get cmd thickness)))
+    (let (w irx) (addi32 rx t))
+    (let (w iry) (addi32 ry t))
+    (let (w irw) (subi32 rw (muli32 t 2)))
+    (let (w irh) (subi32 rh (muli32 t 2)))
+    (let (w irad) (ui_i32_max 0 (subi32 rad t)))
+    (let (w has_inner) (andb (gti32 irw 0) (gti32 irh 0)))
+    (let (w col) (get cmd color))
+    (let (w x0) (get vis x))
+    (let (w y0) (get vis y))
+    (let (w x1) (addi32 x0 (get vis width)))
+    (let (w y1) (addi32 y0 (get vis height)))
+    (var py I32 y0)
+    (while (lti32 py y1)
+      (var px I32 x0)
+      (while (lti32 px x1)
+        (if (ui_sw_in_rounded_rect px py rx ry rw rh rad)
+          (then
+            (var inside_hole Bool false)
+            (if has_inner
+              (then (assign inside_hole (ui_sw_in_rounded_rect px py irx iry irw irh irad))))
+            (if (notb inside_hole)
+              (then (ui_sw_fb_set_pixel (inout fb) px py col)))))
+        (assign px (addi32 px 1)))
+      (assign py (addi32 py 1)))))
+
+(fn ui_sw_draw_text (params (inout fb UiFramebuffer) (w cmd DrawCmd) (read text_pool (DynBuf U8)) (w clip UiRect)) (ret Unit)
+  (body
+    (if (eq8 (ui_color_a (get cmd color)) 0) (then (return)))
+    (let (w off) (get cmd data_off))
+    (let (w len) (get cmd data_len))
+    (if (gt32 (add32 off len) (dbuf_len text_pool)) (then (return)))
+    (let (w scale) (ui_font_scale (get cmd thickness)))
+    (let (w adv) (muli32 scale 8))
+    (let (w col) (get cmd color))
+    (let (w cx0) (get clip x))
+    (let (w cy0) (get clip y))
+    (let (w cx1) (addi32 cx0 (get clip width)))
+    (let (w cy1) (addi32 cy0 (get clip height)))
+    (for (ci 0..len)
+      (let (w ch) (dbuf_get text_pool (add32 off ci)))
+      (let (w gx) (addi32 (get cmd x) (muli32 (cast I32 ci) adv)))
+      (if (andb (lti32 gx cx1) (gti32 (addi32 gx adv) cx0))
+        (then
+          (for (row 0..8)
+            (let (w bits) (ui_sw_glyph_row ch row))
+            (if (ne8 bits 0)
+              (then
+                (for (col_bit 0..8)
+                  (let (w mask) (shl8 1 (u32_to_u8 (sub32 7 col_bit))))
+                  (if (ne8 (and8 bits mask) 0)
+                    (then
+                      (let (w bx) (addi32 gx (muli32 (cast I32 col_bit) scale)))
+                      (let (w by) (addi32 (get cmd y) (muli32 (cast I32 row) scale)))
+                      (var sy I32 0)
+                      (while (lti32 sy scale)
+                        (let (w py) (addi32 by sy))
+                        (if (andb (gei32 py cy0) (lti32 py cy1))
+                          (then
+                            (var sx I32 0)
+                            (while (lti32 sx scale)
+                              (let (w px) (addi32 bx sx))
+                              (if (andb (gei32 px cx0) (lti32 px cx1))
+                                (then (ui_sw_fb_set_pixel (inout fb) px py col)))
+                              (assign sx (addi32 sx 1)))))
+                        (assign sy (addi32 sy 1))))))))))))))
+
+(fn ui_sw_draw_image_placeholder (params (inout fb UiFramebuffer) (w cmd DrawCmd) (w clip UiRect)) (ret Unit)
+  (body
+    (let (w vis) (ui_rect_intersect (UiRect (get cmd x) (get cmd y) (get cmd width) (get cmd height)) clip))
+    (if (orb (lei32 (get vis width) 0) (lei32 (get vis height) 0)) (then (return)))
+    (let (w base) (get cmd color))
+    (let (w alt) (ui_rgba
+        (shr8 (ui_color_r base) 1)
+        (shr8 (ui_color_g base) 1)
+        (shr8 (ui_color_b base) 1)
+        (ui_color_a base)))
+    (let (w x0) (get vis x))
+    (let (w y0) (get vis y))
+    (let (w x1) (addi32 x0 (get vis width)))
+    (let (w y1) (addi32 y0 (get vis height)))
+    (var py I32 y0)
+    (while (lti32 py y1)
+      (var px I32 x0)
+      (while (lti32 px x1)
+        (let (w tx) (divi32 (subi32 px (get cmd x)) 8))
+        (let (w ty) (divi32 (subi32 py (get cmd y)) 8))
+        (if (eq32 (and32 (cast U32 (addi32 tx ty)) 1) 0)
+          (then (ui_sw_fb_set_pixel (inout fb) px py base))
+          (else (ui_sw_fb_set_pixel (inout fb) px py alt)))
+        (assign px (addi32 px 1)))
+      (assign py (addi32 py 1)))))
+
+; Rasterizes a decoupled DrawCmd list + text pool into an RGBA8888 framebuffer.
+(fn ui_sw_render_cmds (params (read cmds (DynBuf DrawCmd)) (read text_pool (DynBuf U8)) (inout fb UiFramebuffer)) (ret Unit)
+  (body
+    (let (1 clips) (dbuf_new UiRect 16))
+    (defer (dbuf_free clips))
+    (let (w full) (UiRect 0 0 (cast I32 (get fb width)) (cast I32 (get fb height))))
+    (dbuf_push clips full)
+    (let (w n) (dbuf_len cmds))
+    (for (i 0..n)
+      (let (w cmd) (dbuf_get cmds i))
+      (let (w cur_clip) (dbuf_get clips (sub32 (dbuf_len clips) 1)))
+      (match (get cmd kind)
+        (DrawCmdRect (ui_sw_draw_rect (inout fb) cmd cur_clip))
+        (DrawCmdBorder (ui_sw_draw_border (inout fb) cmd cur_clip))
+        (DrawCmdText (ui_sw_draw_text (inout fb) cmd (read text_pool) cur_clip))
+        (DrawCmdClipPush
+          (let (w nr) (UiRect (get cmd x) (get cmd y) (get cmd width) (get cmd height)))
+          (dbuf_push clips (ui_rect_intersect cur_clip nr)))
+        (DrawCmdClipPop
+          (if (gt32 (dbuf_len clips) 1)
+            (then (let (w _p) (dbuf_pop clips)))))
+        (DrawCmdImage (ui_sw_draw_image_placeholder (inout fb) cmd cur_clip))))))
+
+; Rasterizes the current UiContext DrawCmd list into `fb`.
+(fn ui_sw_render (params (read ctx UiContext) (inout fb UiFramebuffer)) (ret Unit)
+  (body
+    (ui_sw_render_cmds (read (field ctx cmds)) (read (field ctx text_pool)) (inout fb))))
+
+; ---- RGB565 conversion (for SPI embedded LCDs: ESP32 / STM32) ---------------
+
+; Converts 8-bit R, G, B to 16-bit RGB565 (R:5, G:6, B:5).
+(fn ui_sw_rgb_to_rgb565 (params (w r U8) (w g U8) (w b U8)) (ret U16)
+  (body
+    (let (w r5) (shl32 (and32 (u8_to_u32 r) 0xF8) 8))
+    (let (w g6) (shl32 (and32 (u8_to_u32 g) 0xFC) 3))
+    (let (w b5) (shr32 (u8_to_u32 b) 3))
+    (return (cast U16 (or32 (or32 r5 g6) b5)))))
+
+; Converts packed 0xRRGGBBAA color to RGB565.
+(fn ui_sw_rgba_to_rgb565 (params (w color U32)) (ret U16)
+  (body
+    (return (ui_sw_rgb_to_rgb565 (ui_color_r color) (ui_color_g color) (ui_color_b color)))))
+
+; Exports framebuffer as big-endian RGB565 bytes (standard SPI ST7789 / ILI9341 wire order).
+(fn ui_sw_fb_to_rgb565_be (params (read fb UiFramebuffer) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w count) (mul32 (get fb width) (get fb height)))
+    (for (i 0..count)
+      (let (w off) (mul32 i 4))
+      (let (w p565) (ui_sw_rgb_to_rgb565
+          (dbuf_get (field fb pixels) off)
+          (dbuf_get (field fb pixels) (add32 off 1))
+          (dbuf_get (field fb pixels) (add32 off 2))))
+      (dbuf_push out (cast U8 (shr16 p565 8)))
+      (dbuf_push out (cast U8 (and16 p565 0xFF))))))
+
+; Exports framebuffer as little-endian RGB565 bytes (DMA / memory-mapped LCD order).
+(fn ui_sw_fb_to_rgb565_le (params (read fb UiFramebuffer) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w count) (mul32 (get fb width) (get fb height)))
+    (for (i 0..count)
+      (let (w off) (mul32 i 4))
+      (let (w p565) (ui_sw_rgb_to_rgb565
+          (dbuf_get (field fb pixels) off)
+          (dbuf_get (field fb pixels) (add32 off 1))
+          (dbuf_get (field fb pixels) (add32 off 2))))
+      (dbuf_push out (cast U8 (and16 p565 0xFF)))
+      (dbuf_push out (cast U8 (shr16 p565 8))))))
+
+; Exports framebuffer as RGB565 U16 pixels.
+(fn ui_sw_fb_to_rgb565_u16 (params (read fb UiFramebuffer) (inout out (DynBuf U16))) (ret Unit)
+  (body
+    (let (w count) (mul32 (get fb width) (get fb height)))
+    (for (i 0..count)
+      (let (w off) (mul32 i 4))
+      (let (w p565) (ui_sw_rgb_to_rgb565
+          (dbuf_get (field fb pixels) off)
+          (dbuf_get (field fb pixels) (add32 off 1))
+          (dbuf_get (field fb pixels) (add32 off 2))))
+      (dbuf_push out p565))))
+
+; ---- PPM (P6) and PNG (RFC 2083) encoders (0 external deps) -----------------
+
+; Appends a binary PPM (P6) image of `fb` into `out`.
+(fn ui_sw_encode_ppm (params (read fb UiFramebuffer) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_str (inout out) "P6\n")
+    (buf_push_u32 (inout out) (get fb width))
+    (dbuf_push out ' ')
+    (buf_push_u32 (inout out) (get fb height))
+    (buf_push_str (inout out) "\n255\n")
+    (let (w count) (mul32 (get fb width) (get fb height)))
+    (for (i 0..count)
+      (let (w off) (mul32 i 4))
+      (dbuf_push out (dbuf_get (field fb pixels) off))
+      (dbuf_push out (dbuf_get (field fb pixels) (add32 off 1)))
+      (dbuf_push out (dbuf_get (field fb pixels) (add32 off 2))))))
+
+(fn ui_sw_push_be32 (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push out (u32_to_u8 (and32 (shr32 v 24) 255)))
+    (dbuf_push out (u32_to_u8 (and32 (shr32 v 16) 255)))
+    (dbuf_push out (u32_to_u8 (and32 (shr32 v 8) 255)))
+    (dbuf_push out (u32_to_u8 (and32 v 255)))))
+
+(fn ui_sw_png_write_chunk (params (inout out (DynBuf U8)) (w tag Str) (read payload (DynBuf U8))) (ret Unit)
+  (body
+    (let (w plen) (dbuf_len payload))
+    (ui_sw_push_be32 (inout out) plen)
+    (let (w tag_off) (dbuf_len out))
+    (buf_push_str (inout out) tag)
+    (buf_push_buf (inout out) (read payload))
+    (let (w crc) (gzip_crc32_update 0 (read out) tag_off (add32 4 plen)))
+    (ui_sw_push_be32 (inout out) crc)))
+
+; Appends a valid RFC 2083 8-bit RGBA PNG of `fb` into `out` (using std/deflate zlib).
+(fn ui_sw_encode_png (params (read fb UiFramebuffer) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    ; PNG 8-byte signature: 89 50 4E 47 0D 0A 1A 0A
+    (dbuf_push out 137)
+    (dbuf_push out 80)
+    (dbuf_push out 78)
+    (dbuf_push out 71)
+    (dbuf_push out 13)
+    (dbuf_push out 10)
+    (dbuf_push out 26)
+    (dbuf_push out 10)
+    ; IHDR chunk (13 bytes): width, height, bit_depth=8, color_type=6 (RGBA), comp=0, filter=0, interlace=0
+    (let (1 ihdr) (dbuf_new U8 13))
+    (defer (dbuf_free ihdr))
+    (ui_sw_push_be32 (inout ihdr) (get fb width))
+    (ui_sw_push_be32 (inout ihdr) (get fb height))
+    (dbuf_push ihdr 8)
+    (dbuf_push ihdr 6)
+    (dbuf_push ihdr 0)
+    (dbuf_push ihdr 0)
+    (dbuf_push ihdr 0)
+    (ui_sw_png_write_chunk (inout out) "IHDR" (read ihdr))
+    ; Build filtered scanlines (filter byte 0 per row)
+    (let (w row_bytes) (mul32 (get fb width) 4))
+    (let (w raw_len) (mul32 (get fb height) (add32 row_bytes 1)))
+    (let (1 raw) (dbuf_new U8 raw_len))
+    (defer (dbuf_free raw))
+    (let (w h) (get fb height))
+    (for (y 0..h)
+      (dbuf_push raw 0)
+      (let (w row_off) (mul32 y row_bytes))
+      (for (b 0..row_bytes)
+        (dbuf_push raw (dbuf_get (field fb pixels) (add32 row_off b)))))
+    ; Compress scanlines with pure Kernite zlib_compress (level 1 = fast, valid RFC 1950)
+    (let (1 idat) (dbuf_new U8 (add32 raw_len 32)))
+    (defer (dbuf_free idat))
+    (zlib_compress (read raw) 1 (inout idat))
+    (ui_sw_png_write_chunk (inout out) "IDAT" (read idat))
+    ; IEND chunk (0 bytes)
+    (let (1 iend) (dbuf_new U8 0))
+    (defer (dbuf_free iend))
+    (ui_sw_png_write_chunk (inout out) "IEND" (read iend))))
