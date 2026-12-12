@@ -6314,8 +6314,9 @@ compile_c "$OUT_DIR/ce_rename.c" "$OUT_DIR/ce_rename" "-Wextra -Wconversion -Wsi
 cat <<'KNEOF' > "$OUT_DIR/ce_monous.kn"
 (fn main (params) (ret U32)
   (body
-    (let (w t) (time_now_mono_us))
-    (if (ge64 t 0) (then (return 0)))
+    (let (w t0) (time_now_mono_us))
+    (let (w t1) (time_now_mono_us))
+    (if (ge64 t1 t0) (then (return 0)))
     (return 1)))
 KNEOF
 "$KERNC" build "$OUT_DIR/ce_monous.kn" -o "$OUT_DIR/ce_monous.c"
