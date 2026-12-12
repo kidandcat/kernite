@@ -42,6 +42,7 @@
 (const UI_FLAG_SCROLLABLE U32 8)
 (const UI_FLAG_CHECKED U32 16)
 (const UI_FLAG_PLACEHOLDER U32 32)
+(const UI_FLAG_CANVAS U32 64)
 
 ; ---- Color helpers (packed 0xRRGGBBAA) --------------------------------------
 
@@ -355,14 +356,18 @@
 
 ; Explicit tag order (ABI contract for C99 / native backends):
 ;   0 = DrawCmdRect, 1 = DrawCmdBorder, 2 = DrawCmdText,
-;   3 = DrawCmdClipPush, 4 = DrawCmdClipPop, 5 = DrawCmdImage.
+;   3 = DrawCmdClipPush, 4 = DrawCmdClipPop, 5 = DrawCmdImage,
+;   6 = DrawCmdLine, 7 = DrawCmdFillCircle, 8 = DrawCmdCircle.
 (enum DrawCmdKind
   (DrawCmdRect)
   (DrawCmdBorder)
   (DrawCmdText)
   (DrawCmdClipPush)
   (DrawCmdClipPop)
-  (DrawCmdImage))
+  (DrawCmdImage)
+  (DrawCmdLine)
+  (DrawCmdFillCircle)
+  (DrawCmdCircle))
 
 (fn draw_cmd_kind_id (params (w k DrawCmdKind)) (ret U32)
   (body
@@ -372,17 +377,23 @@
       (DrawCmdText (return 2))
       (DrawCmdClipPush (return 3))
       (DrawCmdClipPop (return 4))
-      (DrawCmdImage (return 5)))))
+      (DrawCmdImage (return 5))
+      (DrawCmdLine (return 6))
+      (DrawCmdFillCircle (return 7))
+      (DrawCmdCircle (return 8)))))
 
 ; Flat POD drawing command emitted by std/ui.kn and consumed by any backend
 ; (std/ui_sw.kn, Sokol Metal/GL/WASM, or future native Kernite GPU backends).
-;   - DrawCmdRect:     filled rect (x,y,w,h), color 0xRRGGBBAA, corner radius
-;   - DrawCmdBorder:   stroked rect (x,y,w,h), color, radius, stroke thickness
-;   - DrawCmdText:     ASCII/UTF-8 bytes text_pool[data_off .. data_off+data_len]
-;                      at (x,y), color, thickness = font_size in px
-;   - DrawCmdClipPush: push scissor rect (x,y,w,h) intersected with active clip
-;   - DrawCmdClipPop:  pop scissor rect
-;   - DrawCmdImage:    draw image_id = data_off (flags = data_len) in (x,y,w,h) with tint color
+;   - DrawCmdRect:       filled rect (x,y,w,h), color 0xRRGGBBAA, corner radius
+;   - DrawCmdBorder:     stroked rect (x,y,w,h), color, radius, stroke thickness
+;   - DrawCmdText:       ASCII/UTF-8 bytes text_pool[data_off .. data_off+data_len]
+;                        at (x,y), color, thickness = font_size in px
+;   - DrawCmdClipPush:   push scissor rect (x,y,w,h) intersected with active clip
+;   - DrawCmdClipPop:    pop scissor rect
+;   - DrawCmdImage:      draw image_id = data_off (flags = data_len) in (x,y,w,h) with tint color
+;   - DrawCmdLine:       thick line segment from (x,y) to (width,height), color, stroke thickness
+;   - DrawCmdFillCircle: filled circle centered at (x,y), radius in logical px, fill color
+;   - DrawCmdCircle:     stroked circle centered at (x,y), outer radius in px, stroke thickness, color
 (struct DrawCmd
   (kind DrawCmdKind)
   (x I32)
@@ -418,6 +429,22 @@
 (fn draw_cmd_image (params (w x I32) (w y I32) (w width I32) (w height I32) (w tint U32) (w image_id U32) (w flags U32)) (ret DrawCmd)
   (body
     (return (DrawCmd DrawCmdImage x y width height tint 0 0 image_id flags))))
+
+(fn draw_cmd_line (params (w x1 I32) (w y1 I32) (w x2 I32) (w y2 I32) (w color U32) (w thickness U32)) (ret DrawCmd)
+  (body
+    (var t U32 thickness)
+    (if (eq32 t 0) (then (assign t 1)))
+    (return (DrawCmd DrawCmdLine x1 y1 x2 y2 color 0 t 0 0))))
+
+(fn draw_cmd_fill_circle (params (w cx I32) (w cy I32) (w radius U32) (w color U32)) (ret DrawCmd)
+  (body
+    (return (DrawCmd DrawCmdFillCircle cx cy 0 0 color radius 0 0 0))))
+
+(fn draw_cmd_circle (params (w cx I32) (w cy I32) (w radius U32) (w color U32) (w thickness U32)) (ret DrawCmd)
+  (body
+    (var t U32 thickness)
+    (if (eq32 t 0) (then (assign t 1)))
+    (return (DrawCmd DrawCmdCircle cx cy 0 0 color radius t 0 0))))
 
 ; ---- Normalized input events (UiEvent contract) -----------------------------
 
@@ -484,7 +511,10 @@
   (UiNodeProgress)
   (UiNodeInput)
   (UiNodeScroll)
-  (UiNodeImage))
+  (UiNodeImage)
+  (UiNodeCanvas)
+  (UiNodeTab)
+  (UiNodeListItem))
 
 (struct UiNode
   (kind UiNodeKind)
@@ -529,11 +559,23 @@
   (pointer_x I32)
   (pointer_y I32)
   (pointer_down Bool)
+  (pointer_button U32)
+  (drag_dx I32)
+  (drag_dy I32)
+  (scroll_id U32)
+  (scroll_dx I32)
+  (scroll_dy I32)
+  (scroll_x I32)
+  (scroll_y I32)
   (hover_id U32)
   (active_id U32)
   (focus_id U32)
   (clicked_id U32)
   (frame_count U32)
+  (open_canvas_node U32)
+  (tooltip_active Bool)
+  (tooltip_x I32)
+  (tooltip_y I32)
   (nodes (DynBuf UiNode))
   (open_stack (DynBuf U32))
   (node_texts (DynBuf U8))
@@ -541,7 +583,10 @@
   (scroll_states (DynBuf UiScrollState))
   (pending_events (DynBuf UiEvent))
   (cmds (DynBuf DrawCmd))
-  (text_pool (DynBuf U8)))
+  (text_pool (DynBuf U8))
+  (canvas_cmds (DynBuf DrawCmd))
+  (canvas_texts (DynBuf U8))
+  (tooltip_text (DynBuf U8)))
 
 ; Creates a new UiContext for a viewport of width x height pixels.
 (fn ui_new (params (w width I32) (w height I32)) (ret UiContext)
@@ -555,11 +600,23 @@
         :pointer_x -1
         :pointer_y -1
         :pointer_down false
+        :pointer_button 0
+        :drag_dx 0
+        :drag_dy 0
+        :scroll_id 0
+        :scroll_dx 0
+        :scroll_dy 0
+        :scroll_x 0
+        :scroll_y 0
         :hover_id 0
         :active_id 0
         :focus_id 0
         :clicked_id 0
         :frame_count 0
+        :open_canvas_node UI_NONE
+        :tooltip_active false
+        :tooltip_x 0
+        :tooltip_y 0
         :nodes (dbuf_new UiNode 64)
         :open_stack (dbuf_new U32 16)
         :node_texts (dbuf_new U8 256)
@@ -567,12 +624,15 @@
         :scroll_states (dbuf_new UiScrollState 8)
         :pending_events (dbuf_new UiEvent 16)
         :cmds (dbuf_new DrawCmd 128)
-        :text_pool (dbuf_new U8 256)))))
+        :text_pool (dbuf_new U8 256)
+        :canvas_cmds (dbuf_new DrawCmd 256)
+        :canvas_texts (dbuf_new U8 256)
+        :tooltip_text (dbuf_new U8 64)))))
 
 ; Deterministically frees all heap buffers owned by UiContext.
 (fn ui_free (params (1 ctx UiContext)) (ret Unit)
   (body
-    (unpack ctx (:nodes nodes :open_stack open_stack :node_texts node_texts :hit_entries hit_entries :scroll_states scroll_states :pending_events pending_events :cmds cmds :text_pool text_pool))
+    (unpack ctx (:nodes nodes :open_stack open_stack :node_texts node_texts :hit_entries hit_entries :scroll_states scroll_states :pending_events pending_events :cmds cmds :text_pool text_pool :canvas_cmds canvas_cmds :canvas_texts canvas_texts :tooltip_text tooltip_text))
     (dbuf_free nodes)
     (dbuf_free open_stack)
     (dbuf_free node_texts)
@@ -580,7 +640,10 @@
     (dbuf_free scroll_states)
     (dbuf_free pending_events)
     (dbuf_free cmds)
-    (dbuf_free text_pool)))
+    (dbuf_free text_pool)
+    (dbuf_free canvas_cmds)
+    (dbuf_free canvas_texts)
+    (dbuf_free tooltip_text)))
 
 (fn ui_set_theme (params (inout ctx UiContext) (w theme UiTheme)) (ret Unit)
   (body
@@ -683,6 +746,10 @@
       (UiEvtPointerMove
         (let (w px) (get evt x))
         (let (w py) (get evt y))
+        (if (get ctx pointer_down)
+          (then
+            (set! ctx drag_dx (addi32 (get ctx drag_dx) (subi32 px (get ctx pointer_x))))
+            (set! ctx drag_dy (addi32 (get ctx drag_dy) (subi32 py (get ctx pointer_y))))))
         (set! ctx pointer_x px)
         (set! ctx pointer_y py)
         (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
@@ -694,12 +761,19 @@
       (UiEvtPointerDown
         (let (w px) (get evt x))
         (let (w py) (get evt y))
+        (let (w btn) (get evt button))
         (set! ctx pointer_x px)
         (set! ctx pointer_y py)
-        (if (eq32 (get evt button) UI_BUTTON_LEFT)
+        (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
+        (var is_canvas Bool false)
+        (if (ne32 hi UI_NONE)
+          (then
+            (let (w he0) (dbuf_get (field ctx hit_entries) hi))
+            (assign is_canvas (ne32 (and32 (get he0 flags) UI_FLAG_CANVAS) 0))))
+        (if (orb (eq32 btn UI_BUTTON_LEFT) (andb is_canvas (orb (eq32 btn UI_BUTTON_MIDDLE) (eq32 btn UI_BUTTON_RIGHT))))
           (then
             (set! ctx pointer_down true)
-            (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
+            (set! ctx pointer_button btn)
             (if (eq32 hi UI_NONE)
               (then
                 (set! ctx hover_id 0)
@@ -716,9 +790,10 @@
       (UiEvtPointerUp
         (let (w px) (get evt x))
         (let (w py) (get evt y))
+        (let (w btn) (get evt button))
         (set! ctx pointer_x px)
         (set! ctx pointer_y py)
-        (if (eq32 (get evt button) UI_BUTTON_LEFT)
+        (if (andb (get ctx pointer_down) (eq32 btn (get ctx pointer_button)))
           (then
             (set! ctx pointer_down false)
             (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
@@ -729,21 +804,30 @@
                 (assign hit_id (get he id))))
             (set! ctx hover_id hit_id)
             (let (w act) (get ctx active_id))
-            (if (andb (ne32 act 0) (eq32 act hit_id))
+            (if (andb (eq32 btn UI_BUTTON_LEFT) (andb (ne32 act 0) (eq32 act hit_id)))
               (then (set! ctx clicked_id act)))
             (set! ctx active_id 0))))
       (UiEvtScroll
         (let (w sx) (get evt x))
         (let (w sy) (get evt y))
-        (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) sx sy UI_FLAG_SCROLLABLE))
+        (let (w mask) (or32 UI_FLAG_SCROLLABLE UI_FLAG_CANVAS))
+        (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) sx sy mask))
         (if (ne32 hi UI_NONE)
           (then
             (let (w he) (dbuf_get (field ctx hit_entries) hi))
             (let (w sid) (get he id))
-            (let (w cur) (ui_scroll_offset (read ctx) sid))
-            (let (w next_y) (ui_i32_clamp (addi32 cur (get evt dy)) 0 (get he max_scroll)))
-            (let (w _u) (ui_scroll_update_bounds (inout ctx) sid (get he max_scroll)))
-            (ui_set_scroll_offset (inout ctx) sid next_y))))
+            (if (ne32 (and32 (get he flags) UI_FLAG_CANVAS) 0)
+              (then
+                (set! ctx scroll_id sid)
+                (set! ctx scroll_dx (addi32 (get ctx scroll_dx) (get evt dx)))
+                (set! ctx scroll_dy (addi32 (get ctx scroll_dy) (get evt dy)))
+                (set! ctx scroll_x sx)
+                (set! ctx scroll_y sy))
+              (else
+                (let (w cur) (ui_scroll_offset (read ctx) sid))
+                (let (w next_y) (ui_i32_clamp (addi32 cur (get evt dy)) 0 (get he max_scroll)))
+                (let (w _u) (ui_scroll_update_bounds (inout ctx) sid (get he max_scroll)))
+                (ui_set_scroll_offset (inout ctx) sid next_y))))))
       (UiEvtKeyDown
         (dbuf_push (field ctx pending_events) evt))
       (UiEvtKeyUp
@@ -773,6 +857,68 @@
 
 (fn ui_viewport_h (params (read ctx UiContext)) (ret I32)
   (body (return (get ctx viewport_h))))
+
+(fn ui_pointer_x (params (read ctx UiContext)) (ret I32)
+  (body (return (get ctx pointer_x))))
+
+(fn ui_pointer_y (params (read ctx UiContext)) (ret I32)
+  (body (return (get ctx pointer_y))))
+
+(fn ui_pointer_down (params (read ctx UiContext)) (ret Bool)
+  (body (return (get ctx pointer_down))))
+
+(fn ui_pointer_button (params (read ctx UiContext)) (ret U32)
+  (body (return (get ctx pointer_button))))
+
+(fn ui_is_dragging (params (read ctx UiContext) (w id U32)) (ret Bool)
+  (body (return (andb (get ctx pointer_down) (andb (ne32 id 0) (eq32 (get ctx active_id) id))))))
+
+(fn ui_drag_dx (params (read ctx UiContext)) (ret I32)
+  (body (return (get ctx drag_dx))))
+
+(fn ui_drag_dy (params (read ctx UiContext)) (ret I32)
+  (body (return (get ctx drag_dy))))
+
+(fn ui_scroll_delta_x (params (read ctx UiContext) (w id U32)) (ret I32)
+  (body
+    (if (andb (ne32 id 0) (eq32 (get ctx scroll_id) id))
+      (then (return (get ctx scroll_dx))))
+    (return 0)))
+
+(fn ui_scroll_delta_y (params (read ctx UiContext) (w id U32)) (ret I32)
+  (body
+    (if (andb (ne32 id 0) (eq32 (get ctx scroll_id) id))
+      (then (return (get ctx scroll_dy))))
+    (return 0)))
+
+(fn ui_scroll_pointer_x (params (read ctx UiContext)) (ret I32)
+  (body (return (get ctx scroll_x))))
+
+(fn ui_scroll_pointer_y (params (read ctx UiContext)) (ret I32)
+  (body (return (get ctx scroll_y))))
+
+; Returns the layout rect computed for `id` in the previous frame (from hit_entries).
+(fn ui_prev_rect (params (read ctx UiContext) (w id U32)) (ret (Opt UiRect))
+  (body
+    (if (eq32 id 0) (then (return None)))
+    (let (w n) (dbuf_len (field ctx hit_entries)))
+    (for (i 0..n)
+      (let (w he) (dbuf_get (field ctx hit_entries) i))
+      (if (eq32 (get he id) id)
+        (then (return (Some (get he rect))))))
+    (return None)))
+
+; Returns true if `key` had a UiEvtKeyDown event this frame.
+(fn ui_key_pressed (params (read ctx UiContext) (w key U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field ctx pending_events)))
+    (for (i 0..n)
+      (let (w ev) (dbuf_get (field ctx pending_events) i))
+      (match (get ev kind)
+        (UiEvtKeyDown
+          (if (eq32 (get ev key) key) (then (return true))))
+        (_)))
+    (return false)))
 
 ; ---- DrawCmd output inspection ----------------------------------------------
 
@@ -879,6 +1025,11 @@
     (dbuf_clear (field ctx node_texts))
     (dbuf_clear (field ctx cmds))
     (dbuf_clear (field ctx text_pool))
+    (dbuf_clear (field ctx canvas_cmds))
+    (dbuf_clear (field ctx canvas_texts))
+    (dbuf_clear (field ctx tooltip_text))
+    (set! ctx open_canvas_node UI_NONE)
+    (set! ctx tooltip_active false)
     (let (w s0) (ui_style_default))
     (let (w s1) (setf s0 width (UiSizeFixed (get ctx viewport_w))))
     (let (w s2) (setf s1 height (UiSizeFixed (get ctx viewport_h))))
@@ -1170,6 +1321,451 @@
     (let (w s3) (setf s2 bg tint))
     (return (ui_add_node (inout ctx) UiNodeImage 0 0 s3 (StrSpan 0 0) image_id 0))))
 
+; ---- Desktop application widgets (tabs, split, toolbars, tables, badges, tooltips) ----
+
+; Compact/custom styled interactive button.
+(fn ui_button_styled (params (inout ctx UiContext) (w id U32) (w label Str) (w bg U32) (w fg U32) (w pad_x I32) (w pad_y I32) (w font_size U32)) (ret Bool)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w hov) (ui_is_hovered (read ctx) id))
+    (let (w act) (ui_is_active (read ctx) id))
+    (let (w foc) (ui_is_focused (read ctx) id))
+    (var eff_bg U32 bg)
+    (if hov
+      (then
+        (let (w r) (cast U8 (ui_i32_min 255 (addi32 (cast I32 (u8_to_u32 (ui_color_r bg))) 18))))
+        (let (w g) (cast U8 (ui_i32_min 255 (addi32 (cast I32 (u8_to_u32 (ui_color_g bg))) 18))))
+        (let (w b) (cast U8 (ui_i32_min 255 (addi32 (cast I32 (u8_to_u32 (ui_color_b bg))) 18))))
+        (assign eff_bg (ui_rgba r g b (ui_color_a bg)))))
+    (if act
+      (then
+        (let (w r) (cast U8 (ui_i32_max 0 (subi32 (cast I32 (u8_to_u32 (ui_color_r bg))) 18))))
+        (let (w g) (cast U8 (ui_i32_max 0 (subi32 (cast I32 (u8_to_u32 (ui_color_g bg))) 18))))
+        (let (w b) (cast U8 (ui_i32_max 0 (subi32 (cast I32 (u8_to_u32 (ui_color_b bg))) 18))))
+        (assign eff_bg (ui_rgba r g b (ui_color_a bg)))))
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 pad (ui_edge_xy pad_x pad_y)))
+    (let (w s2) (setf s1 bg eff_bg))
+    (let (w s3) (setf s2 fg fg))
+    (let (w s4) (setf s3 font_size font_size))
+    (let (w s5) (setf s4 radius 4))
+    (var s6 UiStyle s5)
+    (if foc
+      (then
+        (assign s6 (setf s6 border_color (get th focus_ring)))
+        (assign s6 (setf s6 border_width 2)))
+      (else
+        (assign s6 (setf s6 border_color (get th border)))
+        (assign s6 (setf s6 border_width 1))))
+    (let (w sp) (ui_push_node_text_str (inout ctx) label))
+    (let (w flags) (or32 UI_FLAG_INTERACTIVE UI_FLAG_FOCUSABLE))
+    (let (w _idx) (ui_add_node (inout ctx) UiNodeButton id flags s6 sp 0 0))
+    (var clicked Bool false)
+    (if (ui_was_clicked (read ctx) id)
+      (then
+        (set! ctx clicked_id 0)
+        (assign clicked true)))
+    (if (ui_focused_activate_key (read ctx) id)
+      (then (assign clicked true)))
+    (return clicked)))
+
+; Interactive button with dynamic label from (DynBuf U8).
+(fn ui_button_buf (params (inout ctx UiContext) (w id U32) (read label (DynBuf U8))) (ret Bool)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w hov) (ui_is_hovered (read ctx) id))
+    (let (w act) (ui_is_active (read ctx) id))
+    (let (w foc) (ui_is_focused (read ctx) id))
+    (var bg U32 (get th btn_bg))
+    (if hov (then (assign bg (get th btn_hover))))
+    (if act (then (assign bg (get th btn_active))))
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 pad (ui_edge_xy 12 6)))
+    (let (w s2) (setf s1 bg bg))
+    (let (w s3) (setf s2 fg 0xFFFFFFFF))
+    (let (w s4) (setf s3 font_size (get th font_size)))
+    (let (w s5) (setf s4 radius 5))
+    (var s6 UiStyle s5)
+    (if foc
+      (then
+        (assign s6 (setf s6 border_color (get th focus_ring)))
+        (assign s6 (setf s6 border_width 2))))
+    (let (w sp) (ui_push_node_text_buf (inout ctx) (read label)))
+    (let (w flags) (or32 UI_FLAG_INTERACTIVE UI_FLAG_FOCUSABLE))
+    (let (w _idx) (ui_add_node (inout ctx) UiNodeButton id flags s6 sp 0 0))
+    (var clicked Bool false)
+    (if (ui_was_clicked (read ctx) id)
+      (then
+        (set! ctx clicked_id 0)
+        (assign clicked true)))
+    (if (ui_focused_activate_key (read ctx) id)
+      (then (assign clicked true)))
+    (return clicked)))
+
+; Begins a horizontal tab bar container; close with ui_end.
+(fn ui_begin_tab_bar (params (inout ctx UiContext) (w id U32)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_row 4 4))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 align UiAlignCenter))
+    (let (w s3) (setf s2 bg (get th surface)))
+    (let (w s4) (setf s3 border_color (get th border)))
+    (let (w s5) (setf s4 border_width 1))
+    (return (ui_begin_box (inout ctx) id s5))))
+
+(fn ui_tab_impl (params (inout ctx UiContext) (w id U32) (w sp StrSpan) (w active Bool)) (ret Bool)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w hov) (ui_is_hovered (read ctx) id))
+    (var bg U32 0)
+    (var fg U32 (get th text_muted))
+    (if hov (then (assign bg (get th border))))
+    (if active
+      (then
+        (assign bg (get th bg))
+        (assign fg (get th text))))
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 pad (ui_edge_xy 12 6)))
+    (let (w s2) (setf s1 bg bg))
+    (let (w s3) (setf s2 fg fg))
+    (let (w s4) (setf s3 font_size (get th font_size)))
+    (let (w s5) (setf s4 radius 4))
+    (var flags U32 (or32 UI_FLAG_INTERACTIVE UI_FLAG_FOCUSABLE))
+    (if active (then (assign flags (or32 flags UI_FLAG_CHECKED))))
+    (let (w _idx) (ui_add_node (inout ctx) UiNodeTab id flags s5 sp (get th accent) 0))
+    (var clicked Bool false)
+    (if (ui_was_clicked (read ctx) id)
+      (then
+        (set! ctx clicked_id 0)
+        (assign clicked true)))
+    (if (ui_focused_activate_key (read ctx) id)
+      (then (assign clicked true)))
+    (return clicked)))
+
+; Interactive tab button with bottom accent bar when active.
+(fn ui_tab (params (inout ctx UiContext) (w id U32) (w label Str) (w active Bool)) (ret Bool)
+  (body
+    (let (w sp) (ui_push_node_text_str (inout ctx) label))
+    (return (ui_tab_impl (inout ctx) id sp active))))
+
+; Interactive tab button with dynamic label from (DynBuf U8).
+(fn ui_tab_buf (params (inout ctx UiContext) (w id U32) (read label (DynBuf U8)) (w active Bool)) (ret Bool)
+  (body
+    (let (w sp) (ui_push_node_text_buf (inout ctx) (read label)))
+    (return (ui_tab_impl (inout ctx) id sp active))))
+
+; Begins a horizontal split layout filling available space; close with ui_end.
+(fn ui_begin_split_h (params (inout ctx UiContext) (w id U32) (w gap I32)) (ret U32)
+  (body
+    (let (w s0) (ui_style_row gap 0))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 height (UiSizeGrow 1)))
+    (let (w s3) (setf s2 align UiAlignStretch))
+    (return (ui_begin_box (inout ctx) id s3))))
+
+; Begins a vertical split layout filling available space; close with ui_end.
+(fn ui_begin_split_v (params (inout ctx UiContext) (w id U32) (w gap I32)) (ret U32)
+  (body
+    (let (w s0) (ui_style_col gap 0))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 height (UiSizeGrow 1)))
+    (let (w s3) (setf s2 align UiAlignStretch))
+    (return (ui_begin_box (inout ctx) id s3))))
+
+; Begins a docked side or inspector pane inside a split layout; close with ui_end.
+(fn ui_begin_pane (params (inout ctx UiContext) (w id U32) (w width UiSize) (w height UiSize) (w pad I32) (w gap I32)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_col gap pad))
+    (let (w s1) (setf s0 width width))
+    (let (w s2) (setf s1 height height))
+    (let (w s3) (setf s2 align UiAlignStretch))
+    (let (w s4) (setf s3 bg (get th surface)))
+    (let (w s5) (setf s4 border_color (get th border)))
+    (let (w s6) (setf s5 border_width 1))
+    (let (w idx) (ui_add_node (inout ctx) UiNodeBox id UI_FLAG_CLIP s6 (StrSpan 0 0) 0 0))
+    (dbuf_push (field ctx open_stack) idx)
+    (return idx)))
+
+; Begins a full-width top toolbar bar; close with ui_end.
+(fn ui_begin_toolbar (params (inout ctx UiContext) (w id U32)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_row 8 8))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 align UiAlignCenter))
+    (let (w s3) (setf s2 bg (get th surface)))
+    (let (w s4) (setf s3 border_color (get th border)))
+    (let (w s5) (setf s4 border_width 1))
+    (return (ui_begin_box (inout ctx) id s5))))
+
+; Begins a full-width compact bottom status bar; close with ui_end.
+(fn ui_begin_statusbar (params (inout ctx UiContext) (w id U32)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_row 12 6))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 pad (ui_edge_xy 10 5)))
+    (let (w s3) (setf s2 align UiAlignCenter))
+    (let (w s4) (setf s3 bg (get th surface)))
+    (let (w s5) (setf s4 border_color (get th border)))
+    (let (w s6) (setf s5 border_width 1))
+    (return (ui_begin_box (inout ctx) id s6))))
+
+; 1px horizontal divider line spanning parent width.
+(fn ui_divider_h (params (inout ctx UiContext)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 height (UiSizeFixed 1)))
+    (let (w s3) (setf s2 bg (get th border)))
+    (return (ui_add_node (inout ctx) UiNodeBox 0 0 s3 (StrSpan 0 0) 0 0))))
+
+; 1px vertical divider line spanning parent height.
+(fn ui_divider_v (params (inout ctx UiContext)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 width (UiSizeFixed 1)))
+    (let (w s2) (setf s1 height (UiSizeGrow 1)))
+    (let (w s3) (setf s2 bg (get th border)))
+    (return (ui_add_node (inout ctx) UiNodeBox 0 0 s3 (StrSpan 0 0) 0 0))))
+
+; Compact pill badge with custom background and foreground colors.
+(fn ui_badge_span (params (inout ctx UiContext) (w sp StrSpan) (w bg U32) (w fg U32)) (ret U32)
+  (body
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 pad (ui_edge_xy 6 3)))
+    (let (w s2) (setf s1 bg bg))
+    (let (w s3) (setf s2 fg fg))
+    (let (w s4) (setf s3 font_size 8))
+    (let (w s5) (setf s4 radius 4))
+    (return (ui_add_node (inout ctx) UiNodeButton 0 0 s5 sp 0 0))))
+
+(fn ui_badge (params (inout ctx UiContext) (w label Str) (w bg U32) (w fg U32)) (ret U32)
+  (body
+    (let (w sp) (ui_push_node_text_str (inout ctx) label))
+    (return (ui_badge_span (inout ctx) sp bg fg))))
+
+(fn ui_badge_buf (params (inout ctx UiContext) (read label (DynBuf U8)) (w bg U32) (w fg U32)) (ret U32)
+  (body
+    (let (w sp) (ui_push_node_text_buf (inout ctx) (read label)))
+    (return (ui_badge_span (inout ctx) sp bg fg))))
+
+; Clickable full-width list item (component/net/tree entry) with selection highlight.
+(fn ui_list_item_impl (params (inout ctx UiContext) (w id U32) (w sp StrSpan) (w selected Bool)) (ret Bool)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w hov) (ui_is_hovered (read ctx) id))
+    (var bg U32 0)
+    (var fg U32 (get th text))
+    (if hov (then (assign bg (get th border))))
+    (if selected
+      (then
+        (assign bg (get th btn_bg))
+        (assign fg 0xFFFFFFFF)))
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 pad (ui_edge_xy 8 4)))
+    (let (w s3) (setf s2 bg bg))
+    (let (w s4) (setf s3 fg fg))
+    (let (w s5) (setf s4 font_size 8))
+    (let (w s6) (setf s5 radius 3))
+    (var flags U32 UI_FLAG_INTERACTIVE)
+    (if selected (then (assign flags (or32 flags UI_FLAG_CHECKED))))
+    (let (w _idx) (ui_add_node (inout ctx) UiNodeListItem id flags s6 sp (get th accent) 0))
+    (if (ui_was_clicked (read ctx) id)
+      (then
+        (set! ctx clicked_id 0)
+        (return true)))
+    (return false)))
+
+(fn ui_list_item (params (inout ctx UiContext) (w id U32) (w label Str) (w selected Bool)) (ret Bool)
+  (body
+    (let (w sp) (ui_push_node_text_str (inout ctx) label))
+    (return (ui_list_item_impl (inout ctx) id sp selected))))
+
+(fn ui_list_item_buf (params (inout ctx UiContext) (w id U32) (read label (DynBuf U8)) (w selected Bool)) (ret Bool)
+  (body
+    (let (w sp) (ui_push_node_text_buf (inout ctx) (read label)))
+    (return (ui_list_item_impl (inout ctx) id sp selected))))
+
+; Begins a styled table header row; close with ui_end.
+(fn ui_begin_table_header (params (inout ctx UiContext) (w id U32)) (ret U32)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w s0) (ui_style_row 8 4))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 pad (ui_edge_xy 8 4)))
+    (let (w s3) (setf s2 align UiAlignCenter))
+    (let (w s4) (setf s3 bg (get th bg)))
+    (let (w s5) (setf s4 border_color (get th border)))
+    (let (w s6) (setf s5 border_width 1))
+    (return (ui_begin_box (inout ctx) id s6))))
+
+; Begins a clickable interactive table row (for DRC error lists, BOM/net tables).
+; Returns true on click; close with ui_end.
+(fn ui_begin_table_row (params (inout ctx UiContext) (w id U32) (w selected Bool) (w stripe Bool)) (ret Bool)
+  (body
+    (let (w th) (get ctx theme))
+    (let (w hov) (ui_is_hovered (read ctx) id))
+    (var bg U32 0)
+    (if stripe (then (assign bg (get th input_bg))))
+    (if hov (then (assign bg (get th border))))
+    (if selected (then (assign bg (get th btn_bg))))
+    (let (w s0) (ui_style_row 6 4))
+    (let (w s1) (setf s0 width (UiSizeGrow 1)))
+    (let (w s2) (setf s1 pad (ui_edge_xy 6 4)))
+    (let (w s3) (setf s2 align UiAlignCenter))
+    (let (w s4) (setf s3 bg bg))
+    (let (w s5) (setf s4 radius 3))
+    (let (w idx) (ui_add_node (inout ctx) UiNodeBox id UI_FLAG_INTERACTIVE s5 (StrSpan 0 0) 0 0))
+    (dbuf_push (field ctx open_stack) idx)
+    (if (ui_was_clicked (read ctx) id)
+      (then
+        (set! ctx clicked_id 0)
+        (return true)))
+    (return false)))
+
+; Schedules a floating tooltip overlay painted on top of all panels at end of frame.
+(fn ui_tooltip (params (inout ctx UiContext) (w x I32) (w y I32) (w text Str)) (ret Unit)
+  (body
+    (dbuf_clear (field ctx tooltip_text))
+    (buf_push_str (inout (field ctx tooltip_text)) text)
+    (set! ctx tooltip_x x)
+    (set! ctx tooltip_y y)
+    (set! ctx tooltip_active true)))
+
+(fn ui_tooltip_buf (params (inout ctx UiContext) (w x I32) (w y I32) (read text (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear (field ctx tooltip_text))
+    (buf_push_buf (inout (field ctx tooltip_text)) (read text))
+    (set! ctx tooltip_x x)
+    (set! ctx tooltip_y y)
+    (set! ctx tooltip_active true)))
+
+; ---- Interactive 2D CAD Canvas widget & canvas-local draw commands ----------
+
+; Begins a clipped interactive 2D drawing canvas container.
+; Returns its previous-frame layout rect (or 0x0 on frame 0). Close with ui_end_canvas.
+(fn ui_begin_canvas (params (inout ctx UiContext) (w id U32) (w style UiStyle)) (ret UiRect)
+  (body
+    (let (w start) (dbuf_len (field ctx canvas_cmds)))
+    (let (w flags) (or32 (or32 UI_FLAG_CLIP UI_FLAG_INTERACTIVE) UI_FLAG_CANVAS))
+    (let (w idx) (ui_add_node (inout ctx) UiNodeCanvas id flags style (StrSpan 0 0) start 0))
+    (dbuf_push (field ctx open_stack) idx)
+    (set! ctx open_canvas_node idx)
+    (match (ui_prev_rect (read ctx) id)
+      ((Some r) (return r))
+      (None (return (UiRect 0 0 0 0))))))
+
+; Closes the currently open 2D canvas and records its emitted DrawCmd count.
+(fn ui_end_canvas (params (inout ctx UiContext)) (ret Unit)
+  (body
+    (let (w cidx) (get ctx open_canvas_node))
+    (if (ne32 cidx UI_NONE)
+      (then
+        (let (w nd) (dbuf_get (field ctx nodes) cidx))
+        (let (w count) (sub32 (dbuf_len (field ctx canvas_cmds)) (get nd val_a)))
+        (dbuf_set (field ctx nodes) cidx (setf nd val_b count))
+        (set! ctx open_canvas_node UI_NONE)))
+    (ui_end (inout ctx))))
+
+; Appends a canvas-local DrawCmd (offset by canvas top-left during paint).
+(fn ui_canvas_push_cmd (params (inout ctx UiContext) (w cmd DrawCmd)) (ret Unit)
+  (body
+    (dbuf_push (field ctx canvas_cmds) cmd)))
+
+(fn ui_canvas_rect (params (inout ctx UiContext) (w x I32) (w y I32) (w width I32) (w height I32) (w color U32) (w radius U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_rect x y width height color radius))))
+
+(fn ui_canvas_border (params (inout ctx UiContext) (w x I32) (w y I32) (w width I32) (w height I32) (w color U32) (w radius U32) (w thickness U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_border x y width height color radius thickness))))
+
+(fn ui_canvas_line (params (inout ctx UiContext) (w x1 I32) (w y1 I32) (w x2 I32) (w y2 I32) (w color U32) (w thickness U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_line x1 y1 x2 y2 color thickness))))
+
+(fn ui_canvas_fill_circle (params (inout ctx UiContext) (w cx I32) (w cy I32) (w radius U32) (w color U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_fill_circle cx cy radius color))))
+
+(fn ui_canvas_circle (params (inout ctx UiContext) (w cx I32) (w cy I32) (w radius U32) (w color U32) (w thickness U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_circle cx cy radius color thickness))))
+
+(fn ui_canvas_text (params (inout ctx UiContext) (w x I32) (w y I32) (w s Str) (w color U32) (w font_size U32)) (ret Unit)
+  (body
+    (let (w off) (dbuf_len (field ctx canvas_texts)))
+    (buf_push_str (inout (field ctx canvas_texts)) s)
+    (let (w len) (sub32 (dbuf_len (field ctx canvas_texts)) off))
+    (let (w tw) (ui_measure_text_w len font_size))
+    (let (w th) (ui_char_height font_size))
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_text x y tw th color font_size off len))))
+
+(fn ui_canvas_text_buf (params (inout ctx UiContext) (w x I32) (w y I32) (read b (DynBuf U8)) (w color U32) (w font_size U32)) (ret Unit)
+  (body
+    (let (w off) (dbuf_len (field ctx canvas_texts)))
+    (buf_push_buf (inout (field ctx canvas_texts)) (read b))
+    (let (w len) (sub32 (dbuf_len (field ctx canvas_texts)) off))
+    (let (w tw) (ui_measure_text_w len font_size))
+    (let (w th) (ui_char_height font_size))
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_text x y tw th color font_size off len))))
+
+; Camera state for pan + zoom inside a 2D CAD canvas.
+(struct UiCanvasCamera
+  (pan_x F64)
+  (pan_y F64)
+  (zoom F64))
+
+; Updates a 2D canvas camera from drag (pan) and scroll wheel (zoom toward cursor).
+; Returns true if pan or zoom changed this frame.
+(fn ui_canvas_pan_zoom (params (read ctx UiContext) (w id U32) (inout cam UiCanvasCamera) (w min_zoom F64) (w max_zoom F64)) (ret Bool)
+  (body
+    (var changed Bool false)
+    (if (ui_is_dragging (read ctx) id)
+      (then
+        (let (w dx) (ui_drag_dx (read ctx)))
+        (let (w dy) (ui_drag_dy (read ctx)))
+        (if (orb (nei32 dx 0) (nei32 dy 0))
+          (then
+            (set! cam pan_x (addf64 (get cam pan_x) (cast F64 dx)))
+            (set! cam pan_y (addf64 (get cam pan_y) (cast F64 dy)))
+            (assign changed true)))))
+    (let (w wdy) (ui_scroll_delta_y (read ctx) id))
+    (if (nei32 wdy 0)
+      (then
+        (let (w old_z) (get cam zoom))
+        (var factor F64 1.12)
+        (if (gti32 wdy 0) (then (assign factor 0.89)))
+        (var new_z F64 (mulf64 old_z factor))
+        (if (ltf64 new_z min_zoom) (then (assign new_z min_zoom)))
+        (if (gtf64 new_z max_zoom) (then (assign new_z max_zoom)))
+        (if (andb (gtf64 old_z 0.0) (nef64 new_z old_z))
+          (then
+            (var lx F64 0.0)
+            (var ly F64 0.0)
+            (match (ui_prev_rect (read ctx) id)
+              ((Some r)
+                (assign lx (cast F64 (subi32 (ui_scroll_pointer_x (read ctx)) (get r x))))
+                (assign ly (cast F64 (subi32 (ui_scroll_pointer_y (read ctx)) (get r y)))))
+              (None))
+            (let (w ratio) (divf64 new_z old_z))
+            (set! cam pan_x (subf64 lx (mulf64 (subf64 lx (get cam pan_x)) ratio)))
+            (set! cam pan_y (subf64 ly (mulf64 (subf64 ly (get cam pan_y)) ratio)))
+            (set! cam zoom new_z)
+            (assign changed true)))))
+    (return changed)))
+
+; Directly appends a raw DrawCmd to the output command stream (for custom overlays/tests).
+(fn ui_push_cmd (params (inout ctx UiContext) (w cmd DrawCmd)) (ret Unit)
+  (body
+    (dbuf_push (field ctx cmds) cmd)))
+
 ; ---- 2-Pass Deterministic Flexbox Layout Engine -----------------------------
 
 (fn ui_apply_constraints (params (w v I32) (w min_v I32) (w max_v I32)) (ret I32)
@@ -1215,6 +1811,15 @@
         (UiNodeImage
           (assign cw 0)
           (assign ch 0))
+        (UiNodeTab
+          (assign cw (ui_measure_text_w (get nd text_len) (get st font_size)))
+          (assign ch (ui_char_height (get st font_size))))
+        (UiNodeListItem
+          (assign cw (ui_measure_text_w (get nd text_len) (get st font_size)))
+          (assign ch (ui_char_height (get st font_size))))
+        (UiNodeCanvas
+          (assign cw 160)
+          (assign ch 120))
         (_
           ; Container: UiNodeBox or UiNodeScroll
           (var child U32 (get nd first_child))
@@ -1471,7 +2076,7 @@
     (let (w rh) (get r height))
     (let (w pad) (get st pad))
     ; Collect hit-test entry intersected with active clip rect
-    (let (w hit_mask) (or32 UI_FLAG_INTERACTIVE UI_FLAG_SCROLLABLE))
+    (let (w hit_mask) (or32 (or32 UI_FLAG_INTERACTIVE UI_FLAG_SCROLLABLE) UI_FLAG_CANVAS))
     (if (ne32 (and32 (get nd flags) hit_mask) 0)
       (then
         (let (w eff) (ui_rect_intersect r active_clip))
@@ -1547,7 +2152,122 @@
             (dbuf_push (field ctx cmds) (draw_cmd_rect (addi32 caret_x 1) ty 2 lh (get nd val_a) 0))))
         (dbuf_push (field ctx cmds) (draw_cmd_clip_pop)))
       (UiNodeImage
-        (dbuf_push (field ctx cmds) (draw_cmd_image rx ry rw rh (get st bg) (get nd val_a) (get nd val_b)))))))
+        (dbuf_push (field ctx cmds) (draw_cmd_image rx ry rw rh (get st bg) (get nd val_a) (get nd val_b))))
+      (UiNodeTab
+        (if (ne8 (ui_color_a (get st bg)) 0)
+          (then (dbuf_push (field ctx cmds) (draw_cmd_rect rx ry rw rh (get st bg) (get st radius)))))
+        (let (w tw) (ui_measure_text_w (get nd text_len) (get st font_size)))
+        (let (w th_px) (ui_char_height (get st font_size)))
+        (let (w tx) (addi32 rx (divi32 (ui_i32_max 0 (subi32 rw tw)) 2)))
+        (let (w ty) (addi32 ry (divi32 (ui_i32_max 0 (subi32 rh th_px)) 2)))
+        (ui_emit_text_span (inout ctx) tx ty tw th_px (get st fg) (get st font_size) (get nd text_off) (get nd text_len))
+        (if (ne32 (and32 (get nd flags) UI_FLAG_CHECKED) 0)
+          (then (dbuf_push (field ctx cmds) (draw_cmd_rect rx (subi32 (addi32 ry rh) 2) rw 2 (get nd val_a) 0)))))
+      (UiNodeListItem
+        (if (ne8 (ui_color_a (get st bg)) 0)
+          (then (dbuf_push (field ctx cmds) (draw_cmd_rect rx ry rw rh (get st bg) (get st radius)))))
+        (if (ne32 (and32 (get nd flags) UI_FLAG_CHECKED) 0)
+          (then (dbuf_push (field ctx cmds) (draw_cmd_rect rx ry 3 rh (get nd val_a) 0))))
+        (let (w lh) (ui_char_height (get st font_size)))
+        (let (w tw) (ui_measure_text_w (get nd text_len) (get st font_size)))
+        (let (w tx) (addi32 rx (get pad left)))
+        (let (w ty) (addi32 ry (divi32 (ui_i32_max 0 (subi32 rh lh)) 2)))
+        (ui_emit_text_span (inout ctx) tx ty tw lh (get st fg) (get st font_size) (get nd text_off) (get nd text_len)))
+      (UiNodeCanvas
+        (if (ne8 (ui_color_a (get st bg)) 0)
+          (then (dbuf_push (field ctx cmds) (draw_cmd_rect rx ry rw rh (get st bg) (get st radius)))))))))
+
+; Emits canvas-local DrawCmds translated by (rx, ry) inside the canvas clip rect.
+(fn ui_paint_canvas_cmds (params (inout ctx UiContext) (w idx U32)) (ret Unit)
+  (body
+    (let (w nd) (dbuf_get (field ctx nodes) idx))
+    (let (w r) (get nd rect))
+    (let (w rx) (get r x))
+    (let (w ry) (get r y))
+    (let (w start) (get nd val_a))
+    (let (w count) (get nd val_b))
+    (for (ci 0..count)
+      (let (w cmd) (dbuf_get (field ctx canvas_cmds) (add32 start ci)))
+      (match (get cmd kind)
+        (DrawCmdLine
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_line
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (addi32 rx (get cmd width))
+              (addi32 ry (get cmd height))
+              (get cmd color)
+              (get cmd thickness))))
+        (DrawCmdFillCircle
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_fill_circle
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd radius)
+              (get cmd color))))
+        (DrawCmdCircle
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_circle
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd radius)
+              (get cmd color)
+              (get cmd thickness))))
+        (DrawCmdText
+          (let (w out_off) (dbuf_len (field ctx text_pool)))
+          (let (w src_off) (get cmd data_off))
+          (let (w src_len) (get cmd data_len))
+          (for (ti 0..src_len)
+            (let (w ch) (dbuf_get (field ctx canvas_texts) (add32 src_off ti)))
+            (dbuf_push (field ctx text_pool) ch))
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_text
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd width)
+              (get cmd height)
+              (get cmd color)
+              (get cmd thickness)
+              out_off
+              src_len)))
+        (DrawCmdRect
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_rect
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd width)
+              (get cmd height)
+              (get cmd color)
+              (get cmd radius))))
+        (DrawCmdBorder
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_border
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd width)
+              (get cmd height)
+              (get cmd color)
+              (get cmd radius)
+              (get cmd thickness))))
+        (DrawCmdClipPush
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_clip_push
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd width)
+              (get cmd height))))
+        (DrawCmdClipPop
+          (dbuf_push (field ctx cmds) (draw_cmd_clip_pop)))
+        (DrawCmdImage
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_image
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd width)
+              (get cmd height)
+              (get cmd color)
+              (get cmd data_off)
+              (get cmd data_len))))))))
 
 (fn ui_paint_node_exit (params (inout ctx UiContext) (w idx U32)) (ret Unit)
   (body
@@ -1571,6 +2291,9 @@
             (let (w thumb_y) (addi32 sb_y (divi32 (muli32 travel (get nd scroll_y)) max_s)))
             (dbuf_push (field ctx cmds) (draw_cmd_rect sb_x thumb_y sb_w thumb_h (get th scrollbar_thumb) 3))))
         ; Draw scroll container border over clipped content
+        (if (andb (gt32 (get st border_width) 0) (ne8 (ui_color_a (get st border_color)) 0))
+          (then (dbuf_push (field ctx cmds) (draw_cmd_border (get r x) (get r y) (get r width) (get r height) (get st border_color) (get st radius) (get st border_width))))))
+      (UiNodeCanvas
         (if (andb (gt32 (get st border_width) 0) (ne8 (ui_color_a (get st border_color)) 0))
           (then (dbuf_push (field ctx cmds) (draw_cmd_border (get r x) (get r y) (get r width) (get r height) (get st border_color) (get st radius) (get st border_width))))))
       (_))))
@@ -1599,6 +2322,9 @@
               (let (w next_clip) (ui_rect_intersect cur_clip nr))
               (dbuf_push clips next_clip)
               (dbuf_push (field ctx cmds) (draw_cmd_clip_push (get nr x) (get nr y) (get nr width) (get nr height)))))
+          (match (get nd kind)
+            (UiNodeCanvas (ui_paint_canvas_cmds (inout ctx) idx))
+            (_))
           ; Push exit marker first, then children in reverse so first_child runs first
           (dbuf_push stack (or32 (shl32 idx 1) 1))
           (var ch U32 (get nd last_child))
@@ -1621,6 +2347,24 @@
     (ui_layout_measure (inout ctx))
     (ui_layout_arrange (inout ctx))
     (ui_paint_tree (inout ctx))
+    ; Paint floating tooltip overlay on top of all panels, clamped to viewport
+    (if (andb (get ctx tooltip_active) (gt32 (dbuf_len (field ctx tooltip_text)) 0))
+      (then
+        (let (w th) (get ctx theme))
+        (let (w tlen) (dbuf_len (field ctx tooltip_text)))
+        (let (w fs U32) 8)
+        (let (w tw) (ui_measure_text_w tlen fs))
+        (let (w th_px) (ui_char_height fs))
+        (let (w bw) (addi32 tw 12))
+        (let (w bh) (addi32 th_px 8))
+        (let (w bx) (ui_i32_clamp (addi32 (get ctx tooltip_x) 10) 4 (ui_i32_max 4 (subi32 (get ctx viewport_w) (addi32 bw 4)))))
+        (let (w by) (ui_i32_clamp (addi32 (get ctx tooltip_y) 14) 4 (ui_i32_max 4 (subi32 (get ctx viewport_h) (addi32 bh 4)))))
+        (dbuf_push (field ctx cmds) (draw_cmd_rect bx by bw bh (get th surface) 4))
+        (dbuf_push (field ctx cmds) (draw_cmd_border bx by bw bh (get th accent) 4 1))
+        (let (w out_off) (dbuf_len (field ctx text_pool)))
+        (for (ti 0..tlen)
+          (dbuf_push (field ctx text_pool) (dbuf_get (field ctx tooltip_text) ti)))
+        (dbuf_push (field ctx cmds) (draw_cmd_text (addi32 bx 6) (addi32 by 4) tw th_px (get th text) fs out_off tlen))))
     ; Re-sync hover against newly computed geometry
     (let (w px) (get ctx pointer_x))
     (let (w py) (get ctx pointer_y))
@@ -1634,4 +2378,9 @@
             (set! ctx hover_id (get he id))))))
     (dbuf_clear (field ctx pending_events))
     (set! ctx clicked_id 0)
+    (set! ctx drag_dx 0)
+    (set! ctx drag_dy 0)
+    (set! ctx scroll_id 0)
+    (set! ctx scroll_dx 0)
+    (set! ctx scroll_dy 0)
     (set! ctx frame_count (add32 (get ctx frame_count) 1))))

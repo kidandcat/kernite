@@ -13,8 +13,10 @@ Kernite's UI stack follows a strict **1 Pure Kernite Core + Thin Swappable Backe
   |                std/ui.kn (Pure Kernite Core)                |
   |  - Deterministic 2-pass Flexbox (Row, Column, Stack)        |
   |  - Hit-testing & interaction state (hover, active, focus)   |
-  |  - Base widgets: box/panel, card, text, button, checkbox,   |
-  |                  progress, input, scroll, image, spacer     |
+  |  - Widgets: box/panel, card, text, button, checkbox,        |
+  |             progress, input, scroll, image, spacer, tabs,   |
+  |             split/pane, toolbar, statusbar, list/table,     |
+  |             badge, tooltip, interactive 2D CAD canvas       |
   |  - 0 external deps, 0 <stdio.h>, 0 POSIX, 0 GC/RC, 0 leaks  |
   +---------------+---------------------------------------------+
                   |                             ^
@@ -77,12 +79,15 @@ Every backend drives the UI core through the same deterministic loop:
 | `3` | `DrawCmdClipPush` | `DrawCmdKind_DrawCmdClipPush` | Intersect `(x, y, width, height)` with the top of the backend clip stack and push the intersection as the active scissor rect. |
 | `4` | `DrawCmdClipPop` | `DrawCmdKind_DrawCmdClipPop` | Pop the top scissor rect from the backend clip stack (always paired 1:1 with `DrawCmdClipPush`). |
 | `5` | `DrawCmdImage` | `DrawCmdKind_DrawCmdImage` | Textured quad `(x, y, width, height)` tinted by `color`, with backend texture handle `image_id = data_off` and `flags = data_len`. |
+| `6` | `DrawCmdLine` | `DrawCmdKind_DrawCmdLine` | Thick 2D line segment from `(x, y)` to `(width, height)` with stroke `color` and `thickness` (px, >= 1, round caps). |
+| `7` | `DrawCmdFillCircle` | `DrawCmdKind_DrawCmdFillCircle` | Filled circle centered at `(x, y)` with `radius` (px) and fill `color`. |
+| `8` | `DrawCmdCircle` | `DrawCmdKind_DrawCmdCircle` | Stroked circle outline centered at `(x, y)` with outer `radius` (px), stroke `thickness` (px), and `color`. |
 
 ### `DrawCmd` Struct Layout
 
 ```lisp
 (struct DrawCmd
-  (kind DrawCmdKind) ; 0..5 (C99: cmd.kind.tag)
+  (kind DrawCmdKind) ; 0..8 (C99: cmd.kind.tag)
   (x I32)            ; left coordinate in logical px
   (y I32)            ; top coordinate in logical px
   (width I32)        ; width in logical px (>= 0)

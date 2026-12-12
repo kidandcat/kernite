@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**32 modules, 31,269 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**32 modules, 32,138 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -16,7 +16,7 @@ Pure Kernite standard library (**32 modules, 31,269 lines**) with no `extern` ca
 
 ---
 
-## Modules (32 modules, 31,269 lines)
+## Modules (32 modules, 32,138 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -50,8 +50,8 @@ Pure Kernite standard library (**32 modules, 31,269 lines**) with no `extern` ca
 | [`db.kn`](db.kn) | 4,988 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `CREATE/DROP INDEX`, `PRAGMA`, `VACUUM`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) with >4 KB overflow pages (rows & KV), freelist reuse, crash-safe `db_vacuum`, automatic PK & secondary indexes, in-place `UPDATE`, and `DbStats` |
 | [`chan.kn`](chan.kn) | 162 | `result.kn` (+ POSIX `pthread`) | Linear bounded channels (`(Sender T)`, `(Receiver T)`, `(ChanPair T)`, `(ChanMsg T)`, `(ChanSend T)`, `(ChanTryRecv T)`, `(ChanTrySend T)`) and typed `U32`/`U64`/linear-bytes (`(DynBuf U8)`) helpers with zero-copy ownership transfer |
 | [`thread.kn`](thread.kn) | 370 | `chan.kn` (+ POSIX `pthread`) | Verified POSIX multithreading: `cpu_count`, `sleep_ms`, `thread_yield_now`, `thread_id`, `ChunkRange`, zero-copy structured parallel reducers (`par_reduce_u64`, `par_reduce_bytes_u64`, `par_reduce_u32_buf`, `par_for_ranges`), and linear worker pools (`ThreadPool`, `ComputePool`) |
-| [`ui.kn`](ui.kn) | 1,637 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | Pure Kernite UI core: deterministic 2-pass Flexbox (`Row`/`Column`/`Stack`), normalized `UiEvent`, hit-testing (`hover`/`active`/`focus`), widgets (`box`/`panel`/`card`/`text`/`button`/`checkbox`/`progress`/`input`/`scroll`/`image`), and backend-agnostic `DrawCmd` output |
-| [`ui_sw.kn`](ui_sw.kn) | 489 | `ui.kn`, `deflate.kn` *(zero-stdio/POSIX)* | Pure Kernite software rasterizer for `DrawCmd`: `RGBA8888` `UiFramebuffer`, 8×8 ASCII bitmap font, real clipping, rounded rects, `RGB565` (SPI BE/LE/`U16`), and PPM/PNG encoders |
+| [`ui.kn`](ui.kn) | 2,386 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | Pure Kernite UI core: 2-pass Flexbox (`Row`/`Column`/`Stack`), `UiEvent`, hit-testing, desktop widgets (tabs, split/panes, toolbar, statusbar, lists/tables, badges, tooltips, 2D pan+zoom CAD canvas), and `DrawCmd` (rects, borders, text, lines, circles, clips) |
+| [`ui_sw.kn`](ui_sw.kn) | 609 | `result.kn`, `str.kn`, `deflate.kn`, `ui.kn` *(zero-stdio/POSIX)* | Pure Kernite software rasterizer over `DrawCmd`: RGBA8888, rounded rects, thick lines, filled/stroked circles, 8×8 ASCII font, clipping, `RGB565` SPI export, and `PPM`/`PNG` encoders |
 
 ---
 

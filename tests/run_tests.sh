@@ -6378,7 +6378,7 @@ compile_c "$OUT_DIR/ce_pidalive.c" "$OUT_DIR/ce_pidalive" "-Wextra -Wconversion 
 echo "  [91/$TOTAL] ok: phase0_conditional_emission (zero extra helpers/headers when unused; strict C99 clean)"
 
 # 92. ui_test: std/ui.kn (Flexbox, UiEvent, widgets, DrawCmd) + std/ui_sw.kn (RGBA8888, RGB565, 8x8 font, clipping, PPM/PNG)
-unit_suite 92 ui_test "6 passed, 0 failed" "std_ui + std_ui_sw (Flexbox Row/Column/Stack, hit-testing, widgets, scroll/clip, RGBA8888/RGB565, PPM/PNG)"
+unit_suite 92 ui_test "8 passed, 0 failed" "std_ui + std_ui_sw (Flexbox, tabs/split/tables/badges/tooltips, 2D canvas pan/zoom, lines/circles, RGBA8888/RGB565, PPM/PNG)"
 for uimod in ui ui_sw; do
     "$KERNC" build "$ROOT/std/${uimod}.kn" -o "$OUT_DIR/std_${uimod}_only.c"
     if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/std_${uimod}_only.c" || grep -Fq "#include <stdio.h>" "$OUT_DIR/std_${uimod}_only.c"; then

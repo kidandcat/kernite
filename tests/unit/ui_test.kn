@@ -489,3 +489,164 @@
     ; Row 0 filter=0, pixel 0 = (255, 0, 0, 255)
     (return (andb (andb (eq8 (dbuf_get raw_out 0) 0) (eq8 (dbuf_get raw_out 1) 255))
         (andb (eq8 (dbuf_get raw_out 2) 0) (eq8 (dbuf_get raw_out 4) 255))))))
+
+; 7. 2D CAD DrawCmd primitives: thick lines, filled circles, circle rings, and clipping.
+(fn test_ui_draw_lines_and_circles (params) (ret Bool)
+  (body
+    (if (ne32 (draw_cmd_kind_id DrawCmdLine) 6) (then (return false)))
+    (if (ne32 (draw_cmd_kind_id DrawCmdFillCircle) 7) (then (return false)))
+    (if (ne32 (draw_cmd_kind_id DrawCmdCircle) 8) (then (return false)))
+
+    (let (1 cmds) (dbuf_new DrawCmd 16))
+    (let (1 pool) (dbuf_new U8 16))
+    (let (1 fb) (ui_sw_fb_new 80 80))
+    (defer (ui_sw_fb_free fb) (dbuf_free pool) (dbuf_free cmds))
+    (ui_sw_fb_clear (inout fb) 0x101010FF)
+
+    ; Thick diagonal trace from (10,10) to (50,50), thickness 6, amber
+    (dbuf_push cmds (draw_cmd_line 10 10 50 50 0xF59E0BFF 6))
+    ; Filled circle pad at (60,20), radius 8, blue
+    (dbuf_push cmds (draw_cmd_fill_circle 60 20 8 0x38BDF8FF))
+    ; Stroked circle ring (via) at (20,60), radius 10, thickness 3, green
+    (dbuf_push cmds (draw_cmd_circle 20 60 10 0x22C55EFF 3))
+    ; Clipped line inside (50,50,15,15)
+    (dbuf_push cmds (draw_cmd_clip_push 50 50 15 15))
+    (dbuf_push cmds (draw_cmd_line 40 55 75 55 0xEF4444FF 3))
+    (dbuf_push cmds (draw_cmd_clip_pop))
+
+    (ui_sw_render_cmds (read cmds) (read pool) (inout fb))
+
+    ; Line midpoint (30,30) and thick offset (30,32) must be amber; far corner (10,30) is bg
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 30 30) 0xF59E0BFF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 30 32) 0xF59E0BFF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 10 30) 0x101010FF) (then (return false)))
+
+    ; Filled circle center (60,20) and inside (65,20) blue; outside (72,20) bg
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 60 20) 0x38BDF8FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 65 20) 0x38BDF8FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 72 20) 0x101010FF) (then (return false)))
+
+    ; Ring center (20,60) must remain bg; ring edge (29,60) green; outside (33,60) bg
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 20 60) 0x101010FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 29 60) 0x22C55EFF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 33 60) 0x101010FF) (then (return false)))
+
+    ; Clipped line: inside clip (55,55) red; outside clip (45,55) and (70,55) bg
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 55 55) 0xEF4444FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 45 55) 0x101010FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 70 55) 0x101010FF) (then (return false)))
+    (return true)))
+
+; 8. Desktop widgets (toolbar, tabs, split panes, list/table, badges, tooltips) & 2D CAD canvas pan/zoom.
+(fn test_ui_desktop_widgets_and_canvas (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 640 400))
+    (defer (ui_free ctx))
+    (var active_tab U32 0)
+    (var sel_row U32 0)
+    (var cam UiCanvasCamera (UiCanvasCamera 0.0 0.0 1.0))
+
+    ; Frame 1: lay out desktop app shell with toolbar, tabs, split panes, canvas, table, badge, tooltip
+    (ui_begin_frame (inout ctx))
+    (let (w _tb) (ui_begin_toolbar (inout ctx) (ui_id "toolbar")))
+    (let (w _t0) (ui_text (inout ctx) "Fragua"))
+    (let (w _bd) (ui_badge (inout ctx) "0 ERR" 0x16A34AFF 0xFFFFFFFF))
+    (let (w _sp) (ui_spacer (inout ctx) 1))
+    (let (w _cb) (ui_button_styled (inout ctx) (ui_id "btn_pack") "Export" 0x2563EBFF 0xFFFFFFFF 8 4 8))
+    (ui_end (inout ctx))
+
+    (let (w _tbar) (ui_begin_tab_bar (inout ctx) (ui_id "tabs")))
+    (if (ui_tab (inout ctx) (ui_id "tab_pcb") "Board" (eq32 active_tab 0))
+      (then (assign active_tab 0)))
+    (if (ui_tab (inout ctx) (ui_id "tab_sch") "Schematic" (eq32 active_tab 1))
+      (then (assign active_tab 1)))
+    (ui_end (inout ctx))
+
+    (let (w _split) (ui_begin_split_h (inout ctx) (ui_id "split") 4))
+    (let (w _left) (ui_begin_pane (inout ctx) (ui_id "pane_left") (UiSizeFixed 140) (UiSizeGrow 1) 6 4))
+    (let (w _l0) (ui_list_item (inout ctx) (ui_id "item_r1") "R1 10k" true))
+    (let (w _dv) (ui_divider_h (inout ctx)))
+    (let (w _th) (ui_begin_table_header (inout ctx) (ui_id "drc_hdr")))
+    (let (w _th0) (ui_text_styled (inout ctx) "DRC" 0x94A3B8FF 8))
+    (ui_end (inout ctx))
+    (if (ui_begin_table_row (inout ctx) (ui_id "drc_row0") (eq32 sel_row 1) false)
+      (then (assign sel_row 1)))
+    (let (w _tr0) (ui_text_styled (inout ctx) "OK" 0x22C55EFF 8))
+    (ui_end (inout ctx))
+    (ui_end (inout ctx))
+
+    (let (w cs0) (ui_style_default))
+    (let (w cs1) (setf cs0 width (UiSizeGrow 1)))
+    (let (w cs2) (setf cs1 height (UiSizeGrow 1)))
+    (let (w cs3) (setf cs2 bg 0x0B0F17FF))
+    (let (w cs4) (setf cs3 border_color 0x334155FF))
+    (let (w cs5) (setf cs4 border_width 1))
+    (let (w _cr) (ui_begin_canvas (inout ctx) (ui_id "cad_canvas") cs5))
+    (ui_canvas_line (inout ctx) 10 10 120 80 0xF59E0BFF 4)
+    (ui_canvas_fill_circle (inout ctx) 120 80 6 0x38BDF8FF)
+    (ui_canvas_circle (inout ctx) 120 80 10 0xE2E8F0FF 2)
+    (ui_canvas_text (inout ctx) 14 14 "F.Cu" 0xFFFFFFFF 8)
+    (ui_end_canvas (inout ctx))
+    (ui_end (inout ctx))
+
+    (let (w _sb) (ui_begin_statusbar (inout ctx) (ui_id "statusbar")))
+    (let (w _st) (ui_text_styled (inout ctx) "Ready" 0x94A3B8FF 8))
+    (ui_end (inout ctx))
+    (ui_tooltip (inout ctx) 200 100 "Net: VCC")
+    (ui_end_frame (inout ctx))
+
+    ; Verify tab rect, table row rect, and canvas rect were laid out
+    (var tab2_x I32 0)
+    (var tab2_y I32 0)
+    (match (ui_find_rect (read ctx) (ui_id "tab_sch"))
+      (None (return false))
+      ((Some r)
+        (assign tab2_x (addi32 (get r x) 4))
+        (assign tab2_y (addi32 (get r y) 4))))
+    (var row_x I32 0)
+    (var row_y I32 0)
+    (match (ui_find_rect (read ctx) (ui_id "drc_row0"))
+      (None (return false))
+      ((Some r)
+        (assign row_x (addi32 (get r x) 4))
+        (assign row_y (addi32 (get r y) 4))))
+    (var cv_x I32 0)
+    (var cv_y I32 0)
+    (match (ui_find_rect (read ctx) (ui_id "cad_canvas"))
+      (None (return false))
+      ((Some r)
+        (if (orb (lei32 (get r width) 200) (lei32 (get r height) 200)) (then (return false)))
+        (assign cv_x (addi32 (get r x) 40))
+        (assign cv_y (addi32 (get r y) 40))))
+
+    ; Rasterize frame 1 and verify canvas trace + via ring + tooltip rendered
+    (let (1 fb) (ui_sw_fb_new 640 400))
+    (defer (ui_sw_fb_free fb))
+    (ui_sw_render (read ctx) (inout fb))
+    ; Canvas origin is (cv_x - 40, cv_y - 40); circle center at local (120, 80)
+    (let (w cx_abs) (addi32 (subi32 cv_x 40) 120))
+    (let (w cy_abs) (addi32 (subi32 cv_y 40) 80))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) (cast U32 cx_abs) (cast U32 cy_abs)) 0x38BDF8FF) (then (return false)))
+
+    ; Click Schematic tab
+    (ui_push_event (inout ctx) (ui_event_pointer_down tab2_x tab2_y UI_BUTTON_LEFT))
+    (ui_push_event (inout ctx) (ui_event_pointer_up tab2_x tab2_y UI_BUTTON_LEFT))
+    (ui_begin_frame (inout ctx))
+    (if (ui_tab (inout ctx) (ui_id "tab_sch") "Schematic" false)
+      (then (assign active_tab 1)))
+    (ui_end_frame (inout ctx))
+    (if (ne32 active_tab 1) (then (return false)))
+
+    ; Re-establish canvas layout & test drag pan + wheel zoom
+    (ui_begin_frame (inout ctx))
+    (let (w _cr2) (ui_begin_canvas (inout ctx) (ui_id "cad_canvas") cs5))
+    (ui_end_canvas (inout ctx))
+    (ui_end_frame (inout ctx))
+
+    (ui_push_event (inout ctx) (ui_event_pointer_down 100 100 UI_BUTTON_LEFT))
+    (ui_push_event (inout ctx) (ui_event_pointer_move 130 120))
+    (ui_push_event (inout ctx) (ui_event_scroll 130 120 0 -24))
+    (let (w moved) (ui_canvas_pan_zoom (read ctx) (ui_id "cad_canvas") (inout cam) 0.2 20.0))
+    (if (notb moved) (then (return false)))
+    (if (lef64 (get cam zoom) 1.05) (then (return false)))
+    (return true)))

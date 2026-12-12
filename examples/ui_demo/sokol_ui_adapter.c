@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <math.h>
 #include <string.h>
 
 #define SOKOL_METAL
@@ -16,7 +17,7 @@
 /* Pure Kernite app compiled by kernc (0 backend deps, 0 extern). */
 #include "ui_demo_kn.c"
 
-#define UI_MAX_VERTS 65536u
+#define UI_MAX_VERTS 262144u
 #define UI_MAX_RUNS  512u
 #define UI_CLIP_CAP  32u
 
@@ -96,6 +97,65 @@ static void push_quad(float x, float y, float w, float h,
 
 static void push_solid(float x, float y, float w, float h, uint32_t rgba) {
     push_quad(x, y, w, h, 122.0f / 128.0f, 42.0f / 64.0f, 126.0f / 128.0f, 46.0f / 64.0f, rgba);
+}
+
+static void push_tri_solid(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgba) {
+    if ((rgba & 0xFFu) == 0u || g.nverts + 3u > UI_MAX_VERTS) return;
+    float u = 124.0f / 128.0f, v = 44.0f / 64.0f;
+    uint32_t c = pack_abgr(rgba);
+    UiVertex* vt = &g.verts[g.nverts];
+    vt[0] = (UiVertex){ x0, y0, u, v, c };
+    vt[1] = (UiVertex){ x1, y1, u, v, c };
+    vt[2] = (UiVertex){ x2, y2, u, v, c };
+    g.nverts += 3u;
+}
+
+static void push_fill_circle(float cx, float cy, float r, uint32_t rgba) {
+    if (r < 0.5f || (rgba & 0xFFu) == 0u) return;
+    const int segs = 20;
+    for (int i = 0; i < segs; i++) {
+        float a0 = (float)i * (6.28318530718f / (float)segs);
+        float a1 = (float)(i + 1) * (6.28318530718f / (float)segs);
+        push_tri_solid(cx, cy,
+                       cx + cosf(a0) * r, cy + sinf(a0) * r,
+                       cx + cosf(a1) * r, cy + sinf(a1) * r, rgba);
+    }
+}
+
+static void push_circle_ring(float cx, float cy, float r_out, float thick, uint32_t rgba) {
+    if (r_out < 0.5f || (rgba & 0xFFu) == 0u) return;
+    float r_in = r_out - (thick > 1.0f ? thick : 1.0f);
+    if (r_in <= 0.5f) { push_fill_circle(cx, cy, r_out, rgba); return; }
+    const int segs = 24;
+    for (int i = 0; i < segs; i++) {
+        float a0 = (float)i * (6.28318530718f / (float)segs);
+        float a1 = (float)(i + 1) * (6.28318530718f / (float)segs);
+        float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+        float ox0 = cx + c0 * r_out, oy0 = cy + s0 * r_out;
+        float ox1 = cx + c1 * r_out, oy1 = cy + s1 * r_out;
+        float ix0 = cx + c0 * r_in,  iy0 = cy + s0 * r_in;
+        float ix1 = cx + c1 * r_in,  iy1 = cy + s1 * r_in;
+        push_tri_solid(ix0, iy0, ox0, oy0, ox1, oy1, rgba);
+        push_tri_solid(ix0, iy0, ox1, oy1, ix1, iy1, rgba);
+    }
+}
+
+static void push_line(float x1, float y1, float x2, float y2, float thick, uint32_t rgba) {
+    if ((rgba & 0xFFu) == 0u) return;
+    float hw = (thick > 1.0f ? thick : 1.0f) * 0.5f;
+    float dx = x2 - x1, dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) {
+        push_fill_circle(x1, y1, hw, rgba);
+        return;
+    }
+    float nx = (-dy / len) * hw, ny = (dx / len) * hw;
+    push_tri_solid(x1 + nx, y1 + ny, x1 - nx, y1 - ny, x2 - nx, y2 - ny, rgba);
+    push_tri_solid(x1 + nx, y1 + ny, x2 - nx, y2 - ny, x2 + nx, y2 + ny, rgba);
+    if (hw >= 1.5f) {
+        push_fill_circle(x1, y1, hw, rgba);
+        push_fill_circle(x2, y2, hw, rgba);
+    }
 }
 
 static void begin_run(UiClip clip) {
@@ -278,6 +338,15 @@ static void on_frame(void) {
                 break;
             case DrawCmdKind_DrawCmdImage:
                 push_solid((float)c.x, (float)c.y, (float)c.width, (float)c.height, c.color);
+                break;
+            case DrawCmdKind_DrawCmdLine:
+                push_line((float)c.x, (float)c.y, (float)c.width, (float)c.height, (float)c.thickness, c.color);
+                break;
+            case DrawCmdKind_DrawCmdFillCircle:
+                push_fill_circle((float)c.x, (float)c.y, (float)c.radius, c.color);
+                break;
+            case DrawCmdKind_DrawCmdCircle:
+                push_circle_ring((float)c.x, (float)c.y, (float)c.radius, (float)c.thickness, c.color);
                 break;
         }
     }
