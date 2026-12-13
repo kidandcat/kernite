@@ -308,6 +308,14 @@
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlDynBuf av 0 0 0))
         (return v))
+      (TmSlice
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlSlice av 0 0 0))
+        (return v))
+      (TmSliceMut
+        (let (w av) (core_eval (inout c) env a))
+        (let (w v) (mk_val (inout c) VlSliceMut av 0 0 0))
+        (return v))
       (TmHandle
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlHandle av 0 0 0))
@@ -330,6 +338,9 @@
         (return v))
       (TmInt
         (let (w v) (mk_val (inout c) VlInt a 0 0 0))
+        (return v))
+      (TmF32
+        (let (w v) (mk_val (inout c) VlF32 0 0 0 0))
         (return v))
       (TmF64
         (let (w v) (mk_val (inout c) VlF64 0 0 0 0))
@@ -712,6 +723,8 @@
         (return (core_sol_bad (inout c) m lo hi (add32 d 1) bv)))
       (VlSucc (return (core_sol_bad (inout c) m lo hi d a)))
       (VlDynBuf (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlSlice (return (core_sol_bad (inout c) m lo hi d a)))
+      (VlSliceMut (return (core_sol_bad (inout c) m lo hi d a)))
       (VlHandle (return (core_sol_bad (inout c) m lo hi d a)))
       (VlScopedHandle (return (core_sol_bad (inout c) m lo hi d a)))
       (VlSender (return (core_sol_bad (inout c) m lo hi d a)))
@@ -983,6 +996,14 @@
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
         (return t))
+      (VlSlice
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmSlice qa 0 0 0))
+        (return t))
+      (VlSliceMut
+        (let (w qa) (core_quote (inout c) d a))
+        (let (w t) (mk_term (inout c) TmSliceMut qa 0 0 0))
+        (return t))
       (VlHandle
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmHandle qa 0 0 0))
@@ -1004,6 +1025,7 @@
         (let (w t) (mk_term (inout c) TmSecret qa 0 0 0))
         (return t))
       (VlInt (let (w t) (mk_term (inout c) TmInt a 0 0 0)) (return t))
+      (VlF32 (let (w t) (mk_term (inout c) TmF32 0 0 0 0)) (return t))
       (VlF64 (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return t))
       (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
       (VlBoolLit (let (w t) (mk_term (inout c) TmBoolLit a 0 0 0)) (return t))
@@ -1266,6 +1288,14 @@
         (match tb
           (VlDynBuf (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
           (_ (return false))))
+      (VlSlice
+        (match tb
+          (VlSlice (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
+      (VlSliceMut
+        (match tb
+          (VlSliceMut (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
+          (_ (return false))))
       (VlHandle
         (match tb
           (VlHandle (let (w ok) (core_conv (inout c) d aa ab)) (return ok))
@@ -1370,6 +1400,7 @@
       (VlU32 (match tb (VlU32 (return true)) (_ (return false))))
       (VlU8 (match tb (VlU8 (return true)) (_ (return false))))
       (VlInt (match tb (VlInt (return (eq32 aa ab))) (_ (return false))))
+      (VlF32 (match tb (VlF32 (return true)) (_ (return false))))
       (VlF64 (match tb (VlF64 (return true)) (_ (return false))))
       (VlBool (match tb (VlBool (return true)) (_ (return false))))
       (VlUnit (match tb (VlUnit (return true)) (_ (return false))))
@@ -1548,6 +1579,8 @@
       (TmSucc (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmFin (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmDynBuf (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmSlice (let (w m) (core_mentions_var (read c) a idx)) (return m))
+      (TmSliceMut (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmHandle (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmScopedHandle (let (w m) (core_mentions_var (read c) a idx)) (return m))
       (TmSender (let (w m) (core_mentions_var (read c) a idx)) (return m))
@@ -1777,6 +1810,14 @@
         (buf_push_str (inout dst) "(DynBuf ")
         (show_term_to_buf (read c) a (inout names) (inout dst))
         (dbuf_push dst ')'))
+      (TmSlice
+        (buf_push_str (inout dst) "(Slice ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
+      (TmSliceMut
+        (buf_push_str (inout dst) "(SliceMut ")
+        (show_term_to_buf (read c) a (inout names) (inout dst))
+        (dbuf_push dst ')'))
       (TmHandle
         (buf_push_str (inout dst) "(Handle ")
         (show_term_to_buf (read c) a (inout names) (inout dst))
@@ -1798,6 +1839,7 @@
         (show_term_to_buf (read c) a (inout names) (inout dst))
         (dbuf_push dst ')'))
       (TmInt (buf_push_str (inout dst) (int_kind_name a)))
+      (TmF32 (buf_push_str (inout dst) "F32"))
       (TmF64 (buf_push_str (inout dst) "F64"))
       (TmLit
         (if (ne32 cc 0) (then (dbuf_push dst '-')))

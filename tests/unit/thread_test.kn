@@ -459,3 +459,51 @@
             (tcp_close s2)
             (tcp_close s1)
             (return (andb served cli_ok))))))))
+
+; ---- P0.6 tests: Persistent ScopedPool (reuse, nested scopes, par_for_chunks)
+
+(fn w_nested_inner (params (read data (DynBuf U32)) (w i U32)) (ret U64)
+  (body
+    (return (cast U64 (dbuf_get data i)))))
+
+(fn w_nested_outer (params (read data (DynBuf U32)) (w lo U32) (w hi U32)) (ret U64)
+  (body
+    (var sum U64 0)
+    (thread_scope ((read data))
+      (let (w mid) (add32 lo (div32 (sub32 hi lo) 2)))
+      (let (1 h1) (scope_spawn w_nested_inner (read data) lo))
+      (let (1 h2) (scope_spawn w_nested_inner (read data) mid))
+      (assign sum (add64 (thread_join h1) (thread_join h2))))
+    (return sum)))
+
+(fn w_par_chunk_noop (params (read data (DynBuf U32)) (w lo U32) (w hi U32)) (ret Unit)
+  (body
+    (var acc U64 0)
+    (var i U32 lo)
+    (while (lt32 i hi)
+      (assign acc (add64 acc (cast U64 (dbuf_get data i))))
+      (assign i (add32 i 1)))))
+
+(fn test_scoped_pool_reuse_nested_and_par_for_chunks (params) (ret Bool)
+  (body
+    (let (1 data) (dbuf_new U32 256))
+    (var i U32 0)
+    (while (lt32 i 256)
+      (dbuf_push data (add32 i 1))
+      (assign i (add32 i 1)))
+    ; 1. Run 100 consecutive frames of thread_scope + par_for_chunks reusing persistent ScopedPool
+    (var frame U32 0)
+    (while (lt32 frame 100)
+      (par_for_chunks 256 4 (read data) w_par_chunk_noop)
+      (assign frame (add32 frame 1)))
+    ; 2. Nested thread_scope inside pooled workers (work-helping prevents deadlock!)
+    (var total U64 0)
+    (thread_scope ((read data))
+      (let (1 h0) (scope_spawn w_nested_outer (read data) 0 64))
+      (let (1 h1) (scope_spawn w_nested_outer (read data) 64 128))
+      (let (1 h2) (scope_spawn w_nested_outer (read data) 128 192))
+      (let (1 h3) (scope_spawn w_nested_outer (read data) 192 256))
+      (assign total (add64 (add64 (thread_join h0) (thread_join h1)) (add64 (thread_join h2) (thread_join h3)))))
+    (dbuf_free data)
+    ; Expected: (1+33) + (65+97) + (129+161) + (193+225) = 34 + 162 + 290 + 418 = 904
+    (return (eq64 total 904))))

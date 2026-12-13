@@ -207,6 +207,30 @@
       (thread_join h))
     (dbuf_free hs)))
 
+; Generic zero-copy parallel chunked loop over an immutable (read C) context using
+; `thread_scope` + `scope_spawn` (backed by the persistent ScopedPool, no per-frame pthread_create).
+(fn (par_for_chunks_worker C) (params (read ctx C) (w fn_chunk (Fn ((read C) U32 U32) Unit)) (w start U32) (w end U32)) (ret Unit)
+  (body
+    (fn_chunk (read ctx) start end)))
+
+(fn (par_for_chunks C) (params (w total U32) (w n_workers U32) (read ctx C) (w fn_chunk (Fn ((read C) U32 U32) Unit))) (ret Unit)
+  (body
+    (if (eq32 total 0) (then (return)))
+    (let (w nw) (worker_count_for total n_workers))
+    (if (eq32 nw 1) (then (fn_chunk (read ctx) 0 total) (return)))
+    (thread_scope ((read ctx))
+      (let (1 hs) (dbuf_new (ScopedHandle Unit) nw))
+      (var i U32 0)
+      (while (lt32 i nw)
+        (let (w r) (chunk_range total nw i))
+        (let (1 h) (scope_spawn par_for_chunks_worker (read ctx) fn_chunk (get r start) (get r end)))
+        (dbuf_push hs h)
+        (assign i (add32 i 1)))
+      (while (gt32 (dbuf_len hs) 0)
+        (let (1 h) (dbuf_pop hs))
+        (thread_join h))
+      (dbuf_free hs))))
+
 ; ---- Linear ThreadPool (Fire-and-Forget Tasks, Verified Shutdown) ----------
 
 (struct PoolTask

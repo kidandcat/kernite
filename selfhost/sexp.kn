@@ -897,7 +897,11 @@
                   (span_push_to (read c) (inout imp_raw) rel_sp)
                   (let (1 mod_cand) (dbuf_new U8 256))
                   (let (1 mod_err) (dbuf_new U8 256))
-                  (let (w mres) (comp_mod_resolve_import (inout c) (read base_dir) (read imp_raw) (inout mod_cand) (inout mod_err)))
+                  (var mres U32 (comp_mod_resolve_import (inout c) (read base_dir) (read imp_raw) (inout mod_cand) (inout mod_err)))
+                  (if (eq32 mres 0)
+                    (then
+                      (if (mod_resolve_std_import (read imp_raw) (inout mod_cand))
+                        (then (assign mres 1)))))
                   (dbuf_free imp_raw)
                   (if (eq32 mres 2)
                     (then

@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=93
+TOTAL=97
 
 check_no_runtime() {
     local cfile="$1"
@@ -4831,7 +4831,7 @@ $(int_main '')" "a runtime Fn value cannot be applied in a type or proof"
 assert_fails fn_linear_env_leak "$FCLO
 $(int_main '(let (1 b) (dbuf_new U32 4)) (let (1 cl) (Clo b pl))')" "Linear variable 'cl'"
 assert_fails fn_linear_env_var "$FCLO
-$(int_main '(let (1 b) (dbuf_new U32 4)) (var cl (Clo (DynBuf U32)) (Clo b pl))')" "var holds a number (U8 U16 U32 U64 I32 I64 F64), Bool, Str, a Fn, or a non-linear struct/enum"
+$(int_main '(let (1 b) (dbuf_new U32 4)) (var cl (Clo (DynBuf U32)) (Clo b pl))')" "var holds a number (U8 U16 U32 U64 I32 I64 F32 F64), Bool, Str, a Fn, or a non-linear struct/enum"
 assert_fails fn_unknown_value "$(int_main '(let (w f) incc)')" "incc"
 echo "  [53/$TOTAL] ok: first_class_fns (Fn pointers, fn names as values, indirect calls with modes and exclusivity, closures with explicit (linear) environment, logic rejects Fn application)"
 
@@ -5552,7 +5552,7 @@ assert_ok "thr_consume_plain_token" \
 echo "  [67/$TOTAL] ok: thread_safety_negatives (26/26 concurrency safety violations rejected: use-after-spawn/send, handle/channel leaks, unscoped read, inout spawn, scope mutation/free/escape/return/break, consume of handles/endpoints/resource owners)"
 
 # 68. thread_test: verified multithreading (spawn/join, thread_scope zero-copy read, bounded SPSC/MPSC/pipeline channels, ThreadPool, ComputePool, SO_REUSEPORT).
-unit_suite 68 thread_test "10 passed, 0 failed" "std_thread_chan (spawn/join linear+values, thread_scope zero-copy read borrows, SPSC/MPSC/linear-bytes pipeline, try ops & linear rejection, par_reduce, ThreadPool, ComputePool, SO_REUSEPORT)"
+unit_suite 68 thread_test "11 passed, 0 failed" "std_thread_chan (spawn/join linear+values, persistent ScopedPool + par_for_chunks, thread_scope zero-copy read borrows, SPSC/MPSC/linear-bytes pipeline, try ops & linear rejection, par_reduce, ThreadPool, ComputePool, SO_REUSEPORT)"
 
 # 69. parallel_bench_example: multi-core speedup benchmark builds cleanly with strict warnings.
 "$KERNC" build "$ROOT/examples/parallel_bench.kn" -o "$OUT_DIR/parallel_bench.c"
@@ -6297,7 +6297,7 @@ echo "  [88/$TOTAL] ok: kern_generate_explicit (dry-run, no execution on build, 
 unit_suite 89 server_prims_test "6 passed, 0 failed" "server_prims (io_rename/fs_rename, time_now_mono_us, asin/acos/tan, os_getpid/os_pid_alive, std/json f64 + pair/elem iterators)"
 
 # 90. math3d_test: std/math3d.kn IEEE 754 f32/f16 exact round-to-nearest-even, LE pack/unpack, Vec2, Vec3, segment-sphere, Quat + slerp
-unit_suite 90 math3d_test "5 passed, 0 failed" "std_math3d (IEEE 754 f32/f16 exact, LE binary pack/unpack, Vec2, Vec3, segment/sphere collision, Quat + slerp)"
+unit_suite 90 math3d_test "8 passed, 0 failed" "std_math3d (IEEE 754 f32/f16 exact, LE binary pack/unpack, Vec2..Vec4f, Quat/Quatf, Mat3f/Mat4f, Reverse-Z, CSM, Frustum, Ray, deterministic trig)"
 "$KERNC" build "$ROOT/std/math3d.kn" -o "$OUT_DIR/std_math3d_only.c"
 if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/std_math3d_only.c" || grep -Fq "#include <stdio.h>" "$OUT_DIR/std_math3d_only.c"; then
     echo "FAIL: std/math3d.kn leaked POSIX or <stdio.h>" >&2
@@ -6412,6 +6412,215 @@ if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/rp2040_app_only.c"; then
     exit 1
 fi
 compile_c "$OUT_DIR/rp2040_app_only.c" "$OUT_DIR/rp2040_app_only.o" "-c -ffreestanding -Wextra -Wconversion -Wsign-conversion"
+
+# 94. f32_test: P0.1 (native F32 scalar, literals, math, casts, bitcasts, the) + P0.4 (align, size_of, offset_of, static_assert_size)
+unit_suite 94 f32_test "5 passed, 0 failed" "P0.1+P0.4 (F32 scalar, math, casts/bitcasts, the, struct align, size_of, offset_of, static_assert_size)"
+cat <<'KNEOF' > "$OUT_DIR/ce_no_f32.kn"
+(fn main (params) (ret U32)
+  (body (return 0)))
+KNEOF
+"$KERNC" build "$OUT_DIR/ce_no_f32.kn" -o "$OUT_DIR/ce_no_f32.c"
+for bad in "<math.h>" "KN_ALIGN_ATTR" "KN_ALIGN_MEMBER" "FP_CONTRACT"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/ce_no_f32.c"; then
+        echo "FAIL: ce_no_f32.c unexpectedly emitted '$bad'" >&2
+        exit 1
+    fi
+done
+assert_fails align_not_pow2 '(struct BadA (align 3) (x U32))
+(fn main (params) (ret U32) (body (return 0)))' "power of 2"
+assert_fails offset_of_bad_field '(struct S1 (x U32))
+(fn main (params) (ret U32) (body (return (offset_of S1 nope))))' "unknown struct field in offset_of"
+cat <<'KNEOF' > "$OUT_DIR/bad_static_assert.kn"
+(struct S1 (x U32))
+(static_assert_size S1 8)
+(fn main (params) (ret U32) (body (return 0)))
+KNEOF
+"$KERNC" build "$OUT_DIR/bad_static_assert.kn" -o "$OUT_DIR/bad_static_assert.c"
+if $CC -std=c99 -c "$OUT_DIR/bad_static_assert.c" -o "$OUT_DIR/bad_static_assert.o" 2>/dev/null; then
+    echo "FAIL: bad_static_assert.c should have failed C static assertion" >&2
+    exit 1
+fi
+
+# 95. slice_bulk_test: P0.3 (Slice/SliceMut zero-copy views, slice_split_mut parallel, slice_as_bytes POD, dbuf_reserve/resize/extend_slice, fs_read_file_into)
+unit_suite 95 slice_bulk_test "5 passed, 0 failed" "P0.3 (Slice/SliceMut zero-copy views, slice_split_mut parallel, slice_as_bytes POD, dbuf_reserve/resize/extend_slice, fs_read_file_into)"
+
+# 96. slice_mvs_neg: P0.3 negative MVS soundness tests for non-escaping Slice/SliceMut
+assert_fails slice_in_struct '(struct BadS (s (Slice U32)))
+(fn main (params) (ret U32) (body (return 0)))' "cannot be stored in struct or enum fields"
+assert_fails slice_after_push '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 1)
+  (let (w s) (dbuf_as_slice b))
+  (dbuf_push b 2)
+  (let (w v) (slice_get s 0))
+  (dbuf_free b)
+  (return v)))' "invalidated or moved"
+assert_fails slice_after_free '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 1)
+  (let (w s) (dbuf_as_slice b))
+  (dbuf_free b)
+  (let (w v) (slice_get s 0))
+  (return v)))' "invalidated or moved"
+assert_fails slice_as_bytes_nonpod '(struct NonPod linear (b (DynBuf U8)))
+(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new NonPod 2))
+  (let (w s) (dbuf_as_slice b))
+  (let (w bs) (slice_as_bytes s))
+  (let (w n) (slice_len bs))
+  (dbuf_free b)
+  (return n)))' "Plain Old Data"
+assert_fails slice_unscoped_spawn '(fn worker (params (w s (Slice U32))) (ret U32) (body (return (slice_len s))))
+(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 1)
+  (let (w s) (dbuf_as_slice b))
+  (let (1 t) (thread_spawn worker s))
+  (let (w r) (thread_join t))
+  (dbuf_free b)
+  (return r)))' "unscoped thread"
+assert_fails slice_return_local '(fn bad_ret (params) (ret (Slice U32)) (body
+  (let (1 b) (dbuf_new U32 4))
+  (let (w s) (dbuf_as_slice b))
+  (dbuf_free b)
+  (return s)))
+(fn main (params) (ret U32) (body (return 0)))' "cannot return Slice/SliceMut"
+assert_fails slice_dup_mut_spawn '(fn touch (params (1 s (SliceMut U32))) (ret U32) (body (return (slice_len s))))
+(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 1)
+  (let (1 s) (dbuf_as_slice_mut b))
+  (thread_scope
+    (let (1 t1) (scope_spawn touch s))
+    (let (1 t2) (scope_spawn touch s))
+    (let (w r1) (scope_join t1))
+    (let (w r2) (scope_join t2)))
+  (dbuf_free b)
+  (return 0)))' "invalidated or moved"
+assert_fails slice_parent_inside_split '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 1)
+  (dbuf_push b 2)
+  (let (1 s) (dbuf_as_slice_mut b))
+  (slice_split_mut s 1 l r
+    (let (w n) (slice_len s)))
+  (dbuf_free b)
+  (return 0)))' "mutably borrowed"
+echo "  [96/$TOTAL] ok: slice_mvs_neg (8/8 negative MVS Slice/SliceMut escape, aliasing, invalidation, POD checks)"
+
+# 97. kern_native_build: P0.2 (c_source .c/.m + .o cache, c_framework, c_lib, auto std/ resolution, symlink rejection, -ffp-contract=off/--fast-math)
+P02_DIR="$OUT_DIR/p02_native"
+P02_KPATH="$OUT_DIR/p02_kernpath"
+rm -rf "$P02_DIR" "$P02_KPATH"
+mkdir -p "$P02_DIR/native" "$P02_KPATH"
+cat <<'CEOF' > "$P02_DIR/native/helper.c"
+#include <stdint.h>
+uint32_t p02_add_native(uint32_t a, uint32_t b) {
+    return a + b + 1u;
+}
+CEOF
+if [ "$(uname -s)" = "Darwin" ]; then
+    cat <<'MEOF' > "$P02_DIR/native/mac_helper.m"
+#import <Foundation/Foundation.h>
+#include <stdint.h>
+uint32_t p02_mac_len(void) {
+    NSString *s = @"kernite";
+    return (uint32_t)[s length];
+}
+MEOF
+    cat <<'MODEOF' > "$P02_DIR/kern.mod"
+module example.com/p02test
+
+kern 0.10
+
+c_source all native/helper.c
+c_source darwin native/mac_helper.m
+c_framework darwin Foundation
+c_lib linux m
+MODEOF
+    cat <<'KNEOF' > "$P02_DIR/main.kn"
+(import "std/result.kn")
+(extern p02_add_native (params (w a U32) (w b U32)) (ret U32))
+(extern p02_mac_len (params) (ret U32))
+(fn main (params) (ret U32)
+  (body
+    (let (w r) (the (Res U32) (Ok (add32 (p02_add_native 20 14) (p02_mac_len)))))
+    (match r
+      ((Ok v) (if (eq32 v 42) (then (return 0))) (return 2))
+      ((Err _e) (return 3)))))
+KNEOF
+else
+    cat <<'MODEOF' > "$P02_DIR/kern.mod"
+module example.com/p02test
+
+kern 0.10
+
+c_source all native/helper.c
+c_framework darwin Foundation
+c_lib linux m
+MODEOF
+    cat <<'KNEOF' > "$P02_DIR/main.kn"
+(import "std/result.kn")
+(extern p02_add_native (params (w a U32) (w b U32)) (ret U32))
+(fn main (params) (ret U32)
+  (body
+    (let (w r) (the (Res U32) (Ok (p02_add_native 20 21))))
+    (match r
+      ((Ok v) (if (eq32 v 42) (then (return 0))) (return 2))
+      ((Err _e) (return 3)))))
+KNEOF
+fi
+(
+    cd "$P02_DIR"
+    unset KERNROOT
+    export CC="$CC"
+    export KERNPATH="$P02_KPATH"
+    # Test auto std/ resolution via <exe_dir>/../std using build/kern (no KERNROOT, no std symlink)
+    if [ -x "$ROOT/build/kern" ]; then
+        "$ROOT/build/kern" build -o app_exedir
+        [ -x "$P02_DIR/app_exedir" ]
+        "$P02_DIR/app_exedir"
+    fi
+    # Test auto std/ resolution via $KERNROOT/std using $KERN_CLI
+    export KERNROOT="$ROOT"
+    "$KERN_CLI" build -o app_default
+    [ -x "$P02_DIR/app_default" ]
+    "$P02_DIR/app_default"
+    obj_count="$(ls -1 "$P02_KPATH/cache/obj"/*.o 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "$obj_count" -lt 1 ]; then
+        echo "FAIL: P0.2 expected cached .o files in $P02_KPATH/cache/obj" >&2
+        exit 1
+    fi
+    "$KERN_CLI" build -o app_cached
+    "$P02_DIR/app_cached"
+    "$KERN_CLI" build --fast-math -o app_fast
+    "$P02_DIR/app_fast"
+    "$KERN_CLI" run main.kn
+)
+# Symlink rejection test for c_source
+P02_SYM="$OUT_DIR/p02_sym"
+rm -rf "$P02_SYM"
+mkdir -p "$P02_SYM"
+ln -s "$P02_DIR/native/helper.c" "$P02_SYM/evil.c"
+cat <<'MODEOF' > "$P02_SYM/kern.mod"
+module example.com/p02sym
+
+kern 0.10
+
+c_source all evil.c
+MODEOF
+cat <<'KNEOF' > "$P02_SYM/main.kn"
+(fn main (params) (ret U32) (body (return 0)))
+KNEOF
+set +e
+(cd "$P02_SYM" && CC="$CC" KERNPATH="$P02_KPATH" "$KERN_CLI" build -o sym_app >/dev/null 2>&1)
+sym_rc=$?
+set -e
+if [ "$sym_rc" -eq 0 ]; then
+    echo "FAIL: P0.2 should reject symlink in c_source" >&2
+    exit 1
+fi
+echo "  [97/$TOTAL] ok: kern_native_build (P0.2: c_source .c/.m + .o cache, c_framework, c_lib, auto std/ resolve, symlink reject, -ffp-contract=off/--fast-math)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

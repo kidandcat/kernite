@@ -54,6 +54,7 @@
   (TmU32)
   (TmU8)
   (TmInt)
+  (TmF32)
   (TmF64)
   (TmBool)
   (TmUnit)
@@ -61,6 +62,8 @@
   (TmFile)
   (TmSocket)
   (TmDynBuf)
+  (TmSlice)
+  (TmSliceMut)
   (TmHandle)
   (TmScopedHandle)
   (TmSender)
@@ -108,6 +111,7 @@
   (VlU32)
   (VlU8)
   (VlInt)
+  (VlF32)
   (VlF64)
   (VlBool)
   (VlUnit)
@@ -115,6 +119,8 @@
   (VlFile)
   (VlSocket)
   (VlDynBuf)
+  (VlSlice)
+  (VlSliceMut)
   (VlHandle)
   (VlScopedHandle)
   (VlSender)
@@ -237,7 +243,8 @@
   (flen U32)
   (linear Bool)
   (generic U32) ; template index for a generic instance, else none_id
-  (gen_args_start U32))
+  (gen_args_start U32)
+  (align U32))
 
 (struct VariantDefNode
   (name U32)
@@ -264,7 +271,8 @@
   (nparams U32)
   (is_enum Bool)
   (linear Bool)
-  (start U32))
+  (start U32)
+  (align U32))
 
 (struct GenFnDef
   (name U32)
@@ -306,7 +314,9 @@
   (loop_depth U32)
   (uses U32)
   (ptr Bool)
-  (trap_id U32))
+  (trap_id U32)
+  (borrow_root U32)
+  (last_use_stmt U32))
 
 (struct PlaceRes
   (root_idx U32)
@@ -488,8 +498,15 @@
   (label_ctr U32)
   ; Signed integer helpers needed by the program (see int_helper_idx).
   (int_used U32)
-  ; F64 helpers/headers needed by the program (bitmask).
+  ; F32 and F64 helpers/headers needed by the program (bitmasks).
+  (f32_used U32)
   (f64_used U32)
+  (used_stddef Bool)
+  (used_align Bool)
+  (used_string_h Bool)
+  (static_assert_ctr U32)
+  (last_slice_root U32)
+  (loop_start_stmt U32)
   ; Constant-time / (Secret T) typedefs and helpers needed (bitmask).
   (ct_used U32)
   ; Generic templates, instances being declared (recursion guard), template
@@ -638,7 +655,7 @@
         false false false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 0 false false false 0 4294967295 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
         inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows borrow_frozen
         defers loop_defers false 4294967295 0 4294967295
         false 0 loop_trap_marks 0 0 0 mod_pool (Span 0 0) (Span 0 0) mod_entries))
@@ -663,7 +680,7 @@
         _ _ _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ _ _ _ _ _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
         inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows borrow_frozen
         defers loop_defers _ _ _ _
         _ _ loop_trap_marks _ _ _ mod_pool _ _ mod_entries))

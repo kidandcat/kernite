@@ -97,6 +97,8 @@
     (match tg
       (VlNeu (return true))
       (VlDynBuf (return (val_has_neu (read c) a)))
+      (VlSlice (return (val_has_neu (read c) a)))
+      (VlSliceMut (return (val_has_neu (read c) a)))
       (VlHandle (return (val_has_neu (read c) a)))
       (VlScopedHandle (return (val_has_neu (read c) a)))
       (VlSender (return (val_has_neu (read c) a)))
@@ -162,7 +164,7 @@
     (var ok Bool false)
     (if is_enum
       (then (assign ok (decl_enum (inout c) d nsp start lin ctx gi gas)))
-      (else (assign ok (decl_struct (inout c) d nsp start lin ctx gi gas))))
+      (else (assign ok (decl_struct (inout c) d nsp start lin (get g align) ctx gi gas))))
     (let (w _) (dbuf_pop (field c gen_stack)))
     (if ok (then (return nsp)) (else (return none)))))
 
@@ -516,8 +518,19 @@
       (assign j (add32 j 1)))
     (var start U32 2)
     (var linear Bool false)
-    (if (sexp_atom_is (read c) (sexp_list_get (read c) d 2) "linear")
-      (then (assign linear true) (assign start 3)))
+    (var align_n U32 0)
+    (while (lt32 start len)
+      (let (w opt_s) (sexp_list_get (read c) d start))
+      (if (andb (notb linear) (sexp_atom_is (read c) opt_s "linear"))
+        (then (assign linear true) (assign start (add32 start 1)))
+        (else
+          (if (andb (notb is_enum) (andb (eq32 align_n 0) (sexp_head_is (read c) opt_s "align")))
+            (then
+              (let (w av) (parse_struct_align (inout c) opt_s))
+              (if (get c has_err) (then (return false)))
+              (assign align_n av)
+              (assign start (add32 start 1)))
+            (else (break))))))
     (if (ge32 start len)
       (then
         (if is_enum
@@ -558,7 +571,7 @@
     ; Recorded before its fields are checked, so (List T) inside List is
     ; reported at instantiation as an infinite type.
     (let (w gi) (dbuf_len (field c generics)))
-    (let (w gd) (GenericDef name d (sub32 n1 1) is_enum linear start))
+    (let (w gd) (GenericDef name d (sub32 n1 1) is_enum linear start align_n))
     (dbuf_push (field c generics) gd)
     (var ctx Ctx (ctx_empty))
     (let (w vtype) (mk_val (inout c) VlType 0 0 0 0))
@@ -688,6 +701,18 @@
       (then
         (match tg
           (VlDynBuf (gfn_unify (inout c) gfi (sexp_list_get (read c) pat 1) (get nd a) (inout bound)))
+          (_))
+        (return)))
+    (if (andb (span_eq_str (read c) hsp "Slice") (eq32 plen 2))
+      (then
+        (match tg
+          (VlSlice (gfn_unify (inout c) gfi (sexp_list_get (read c) pat 1) (get nd a) (inout bound)))
+          (_))
+        (return)))
+    (if (andb (span_eq_str (read c) hsp "SliceMut") (eq32 plen 2))
+      (then
+        (match tg
+          (VlSliceMut (gfn_unify (inout c) gfi (sexp_list_get (read c) pat 1) (get nd a) (inout bound)))
           (_))
         (return)))
     (if (andb (span_eq_str (read c) hsp "Handle") (eq32 plen 2))
@@ -914,6 +939,7 @@
       (match ak
         (SkNum (assign is_num_lit true))
         (SkNeg (assign is_num_lit true))
+        (SkFloat (assign is_num_lit true))
         (_))
       (if (notb is_num_lit)
         (then

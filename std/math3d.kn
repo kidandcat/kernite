@@ -606,3 +606,824 @@
     (let (w ok0) (andb (f64_approx_eq (get a x) (get b x) eps) (f64_approx_eq (get a y) (get b y) eps)))
     (let (w ok1) (andb (f64_approx_eq (get a z) (get b z) eps) (f64_approx_eq (get a qw) (get b qw) eps)))
     (return (andb ok0 ok1))))
+
+; ============================================================================
+; P0.5 — Engine F32 3D Algebra, Reverse-Z Projections, Geometry & Deterministic
+; Transcendentals (100% pure Kernite, zero stdio, zero POSIX, zero GC/RC).
+; ============================================================================
+
+(const MATH_PI_F32 F32 3.14159265)
+(const MATH_TAU_F32 F32 6.28318531)
+(const MATH_HALF_PI_F32 F32 1.57079633)
+(const MATH_DEG2RAD_F32 F32 0.0174532925)
+(const MATH_RAD2DEG_F32 F32 57.2957795)
+
+(fn f32_clamp (params (w x F32) (w lo F32) (w hi F32)) (ret F32)
+  (body
+    (if (ltf32 x lo) (then (return lo)))
+    (if (gtf32 x hi) (then (return hi)))
+    (return x)))
+
+(fn f32_lerp (params (w a F32) (w b F32) (w t F32)) (ret F32)
+  (body
+    (return (addf32 a (mulf32 (subf32 b a) t)))))
+
+(fn f32_approx_eq (params (w a F32) (w b F32) (w eps F32)) (ret Bool)
+  (body
+    (return (lef32 (absf32 (subf32 a b)) eps))))
+
+; ---- Deterministic Cross-Platform Transcendentals (Pure IEEE 754 F64/F32) ---
+; Cody-Waite 3-part range reduction + fdlibm minimax polynomials (< 2 ULP,
+; bit-identical across ARM64, x86_64, and WASM under -ffp-contract=off).
+
+(const CW_INV_PIO2 F64 0.63661977236758138243)
+(const CW_PIO2_1 F64 1.57079632673412561417)
+(const CW_PIO2_2 F64 6.07710050650619224932e-11)
+(const CW_PIO2_3 F64 2.02226624879595063154e-21)
+
+(const DET_S1 F64 -1.66666666666666324348e-01)
+(const DET_S2 F64 8.33333333332248946124e-03)
+(const DET_S3 F64 -1.98412698298579493134e-04)
+(const DET_S4 F64 2.75573137070700676789e-06)
+(const DET_S5 F64 -2.50507602534068634195e-08)
+(const DET_S6 F64 1.58969099521155010221e-10)
+
+(const DET_C1 F64 4.16666666666666019037e-02)
+(const DET_C2 F64 -1.38888888888741095749e-03)
+(const DET_C3 F64 2.48015872894767294178e-05)
+(const DET_C4 F64 -2.75573143513906633035e-07)
+(const DET_C5 F64 2.08757232129817482790e-09)
+(const DET_C6 F64 -1.13596475577881948265e-11)
+
+(fn det_kernel_sin (params (w x F64)) (ret F64)
+  (body
+    (let (w z) (mulf64 x x))
+    (let (w v) (mulf64 z x))
+    (let (w p) (addf64 DET_S2 (mulf64 z (addf64 DET_S3 (mulf64 z (addf64 DET_S4 (mulf64 z (addf64 DET_S5 (mulf64 z DET_S6)))))))))
+    (return (addf64 x (mulf64 v (addf64 DET_S1 (mulf64 z p)))))))
+
+(fn det_kernel_cos (params (w x F64)) (ret F64)
+  (body
+    (let (w z) (mulf64 x x))
+    (let (w p) (addf64 DET_C1 (mulf64 z (addf64 DET_C2 (mulf64 z (addf64 DET_C3 (mulf64 z (addf64 DET_C4 (mulf64 z (addf64 DET_C5 (mulf64 z DET_C6)))))))))))
+    (let (w hz) (mulf64 0.5 z))
+    (let (w q) (subf64 1.0 hz))
+    (return (addf64 q (addf64 (subf64 (subf64 1.0 q) hz) (mulf64 (mulf64 z z) p))))))
+
+(fn det_round_i64 (params (w x F64)) (ret I64)
+  (body
+    (if (gef64 x 0.0)
+      (then (return (cast I64 (addf64 x 0.5))))
+      (else (return (cast I64 (subf64 x 0.5)))))))
+
+; Deterministic IEEE 754 sin(x) in pure Kernite (< 2 ULP on |x| < 1e7).
+(fn sin_det_f64 (params (w x F64)) (ret F64)
+  (body
+    (if (notb (f64_is_finite x)) (then (return (divf64 0.0 0.0))))
+    (if (eqf64 x 0.0) (then (return x)))
+    (let (w k) (det_round_i64 (mulf64 x CW_INV_PIO2)))
+    (let (w kf) (cast F64 k))
+    (let (w r) (subf64 (subf64 (subf64 x (mulf64 kf CW_PIO2_1)) (mulf64 kf CW_PIO2_2)) (mulf64 kf CW_PIO2_3)))
+    (let (w q) (cast U32 (and64 (cast U64 k) 3)))
+    (if (eq32 q 0) (then (return (det_kernel_sin r))))
+    (if (eq32 q 1) (then (return (det_kernel_cos r))))
+    (if (eq32 q 2) (then (return (negf64 (det_kernel_sin r)))))
+    (return (negf64 (det_kernel_cos r)))))
+
+; Deterministic IEEE 754 cos(x) in pure Kernite (< 2 ULP on |x| < 1e7).
+(fn cos_det_f64 (params (w x F64)) (ret F64)
+  (body
+    (if (notb (f64_is_finite x)) (then (return (divf64 0.0 0.0))))
+    (if (eqf64 x 0.0) (then (return 1.0)))
+    (let (w k) (det_round_i64 (mulf64 x CW_INV_PIO2)))
+    (let (w kf) (cast F64 k))
+    (let (w r) (subf64 (subf64 (subf64 x (mulf64 kf CW_PIO2_1)) (mulf64 kf CW_PIO2_2)) (mulf64 kf CW_PIO2_3)))
+    (let (w q) (cast U32 (and64 (cast U64 k) 3)))
+    (if (eq32 q 0) (then (return (det_kernel_cos r))))
+    (if (eq32 q 1) (then (return (negf64 (det_kernel_sin r)))))
+    (if (eq32 q 2) (then (return (negf64 (det_kernel_cos r)))))
+    (return (det_kernel_sin r))))
+
+; fdlibm minimax atan(x) constants
+(const ATANHI_0 F64 4.63647609000806093515e-01)
+(const ATANHI_1 F64 7.85398163397448278999e-01)
+(const ATANHI_2 F64 9.82793723247329054082e-01)
+(const ATANHI_3 F64 1.57079632679489655800e+00)
+
+(const ATANLO_0 F64 2.26987774529616870924e-17)
+(const ATANLO_1 F64 3.06161699786838301793e-17)
+(const ATANLO_2 F64 1.39033110312309984516e-17)
+(const ATANLO_3 F64 6.12323399573676603587e-17)
+
+(const AT_0 F64 3.33333333333329318027e-01)
+(const AT_1 F64 -1.99999999998764832476e-01)
+(const AT_2 F64 1.42857142725034663711e-01)
+(const AT_3 F64 -1.11111104054623557880e-01)
+(const AT_4 F64 9.09088713343650656196e-02)
+(const AT_5 F64 -7.69187620504482999495e-02)
+(const AT_6 F64 6.66107313738753120669e-02)
+(const AT_7 F64 -5.83357013379057348645e-02)
+(const AT_8 F64 4.97687799461593236017e-02)
+(const AT_9 F64 -3.65315727442169155270e-02)
+(const AT_10 F64 1.62858201153657823623e-02)
+
+(fn atan_det_f64 (params (w x0 F64)) (ret F64)
+  (body
+    (if (f64_is_nan x0) (then (return x0)))
+    (if (eqf64 x0 0.0) (then (return x0)))
+    (var neg Bool false)
+    (var x F64 x0)
+    (if (ltf64 x 0.0)
+      (then
+        (assign neg true)
+        (assign x (negf64 x))))
+    (if (f64_is_inf x)
+      (then
+        (if neg (then (return (negf64 ATANHI_3))) (else (return ATANHI_3)))))
+    (var id U32 0)
+    (var ax F64 x)
+    (if (ltf64 x 0.4375)
+      (then (assign id 0))
+      (else
+        (if (ltf64 x 0.6875)
+          (then
+            (assign id 1)
+            (assign ax (divf64 (subf64 (mulf64 2.0 x) 1.0) (addf64 2.0 x))))
+          (else
+            (if (ltf64 x 1.1875)
+              (then
+                (assign id 2)
+                (assign ax (divf64 (subf64 x 1.0) (addf64 x 1.0))))
+              (else
+                (if (ltf64 x 2.4375)
+                  (then
+                    (assign id 3)
+                    (assign ax (divf64 (subf64 x 1.5) (addf64 1.0 (mulf64 1.5 x)))))
+                  (else
+                    (assign id 4)
+                    (assign ax (divf64 -1.0 x))))))))))
+    (let (w z) (mulf64 ax ax))
+    (let (w w2) (mulf64 z z))
+    (let (w s1) (mulf64 z (addf64 AT_0 (mulf64 w2 (addf64 AT_2 (mulf64 w2 (addf64 AT_4 (mulf64 w2 (addf64 AT_6 (mulf64 w2 (addf64 AT_8 (mulf64 w2 AT_10))))))))))))
+    (let (w s2) (mulf64 w2 (addf64 AT_1 (mulf64 w2 (addf64 AT_3 (mulf64 w2 (addf64 AT_5 (mulf64 w2 (addf64 AT_7 (mulf64 w2 AT_9))))))))))
+    (var r F64 0.0)
+    (if (eq32 id 0)
+      (then (assign r (subf64 ax (mulf64 ax (addf64 s1 s2)))))
+      (else
+        (var hi F64 ATANHI_0)
+        (var lo F64 ATANLO_0)
+        (if (eq32 id 2) (then (assign hi ATANHI_1) (assign lo ATANLO_1)))
+        (if (eq32 id 3) (then (assign hi ATANHI_2) (assign lo ATANLO_2)))
+        (if (eq32 id 4) (then (assign hi ATANHI_3) (assign lo ATANLO_3)))
+        (assign r (subf64 hi (subf64 (subf64 (mulf64 ax (addf64 s1 s2)) lo) ax)))))
+    (if neg (then (return (negf64 r))) (else (return r)))))
+
+; Deterministic IEEE 754 atan2(y, x) in pure Kernite (< 2 ULP).
+(fn atan2_det_f64 (params (w y F64) (w x F64)) (ret F64)
+  (body
+    (if (orb (f64_is_nan y) (f64_is_nan x)) (then (return (divf64 0.0 0.0))))
+    (let (w y_neg) (ne64 (and64 (f64_to_bits y) 0x8000_0000_0000_0000) 0))
+    (let (w x_neg) (ne64 (and64 (f64_to_bits x) 0x8000_0000_0000_0000) 0))
+    (if (eqf64 x 0.0)
+      (then
+        (if (eqf64 y 0.0)
+          (then
+            (if x_neg
+              (then (if y_neg (then (return (negf64 MATH_PI))) (else (return MATH_PI))))
+              (else (return y))))
+          (else
+            (if y_neg (then (return (negf64 ATANHI_3))) (else (return ATANHI_3)))))))
+    (if (eqf64 y 0.0)
+      (then
+        (if x_neg
+          (then (if y_neg (then (return (negf64 MATH_PI))) (else (return MATH_PI))))
+          (else (return y)))))
+    (let (w a) (atan_det_f64 (divf64 y x)))
+    (if (gtf64 x 0.0) (then (return a)))
+    (if (gef64 y 0.0)
+      (then (return (addf64 a MATH_PI)))
+      (else (return (subf64 a MATH_PI))))))
+
+(fn sin_det_f32 (params (w x F32)) (ret F32)
+  (body (return (f64_to_f32 (sin_det_f64 (f32_to_f64 x))))))
+
+(fn cos_det_f32 (params (w x F32)) (ret F32)
+  (body (return (f64_to_f32 (cos_det_f64 (f32_to_f64 x))))))
+
+(fn atan2_det_f32 (params (w y F32) (w x F32)) (ret F32)
+  (body (return (f64_to_f32 (atan2_det_f64 (f32_to_f64 y) (f32_to_f64 x))))))
+
+; ---- GPU-Layout F32 Vectors & Quaternions ----------------------------------
+
+(struct Vec2f
+  (x F32)
+  (y F32))
+
+(struct Vec3f
+  (x F32)
+  (y F32)
+  (z F32))
+
+; 4th component named `vw` because `w` is Kernite's multiplicity keyword.
+(struct Vec4f (align 16)
+  (x F32)
+  (y F32)
+  (z F32)
+  (vw F32))
+
+(struct Quatf (align 16)
+  (x F32)
+  (y F32)
+  (z F32)
+  (qw F32))
+
+(static_assert_size Vec2f 8)
+(static_assert_size Vec3f 12)
+(static_assert_size Vec4f 16)
+(static_assert_size Quatf 16)
+
+; Vec2f operations
+(fn vec2f_zero (params) (ret Vec2f) (body (return (Vec2f 0.0 0.0))))
+(fn vec2f_new (params (w x F32) (w y F32)) (ret Vec2f) (body (return (Vec2f x y))))
+(fn vec2f_add (params (w a Vec2f) (w b Vec2f)) (ret Vec2f) (body (return (Vec2f (addf32 (get a x) (get b x)) (addf32 (get a y) (get b y))))))
+(fn vec2f_sub (params (w a Vec2f) (w b Vec2f)) (ret Vec2f) (body (return (Vec2f (subf32 (get a x) (get b x)) (subf32 (get a y) (get b y))))))
+(fn vec2f_scale (params (w v Vec2f) (w s F32)) (ret Vec2f) (body (return (Vec2f (mulf32 (get v x) s) (mulf32 (get v y) s)))))
+(fn vec2f_dot (params (w a Vec2f) (w b Vec2f)) (ret F32) (body (return (addf32 (mulf32 (get a x) (get b x)) (mulf32 (get a y) (get b y))))))
+(fn vec2f_len_sq (params (w v Vec2f)) (ret F32) (body (return (vec2f_dot v v))))
+(fn vec2f_len (params (w v Vec2f)) (ret F32) (body (return (sqrtf32 (vec2f_len_sq v)))))
+(fn vec2f_norm (params (w v Vec2f)) (ret Vec2f)
+  (body
+    (let (w l) (vec2f_len v))
+    (if (lef32 l 1e-6) (then (return (vec2f_zero))))
+    (return (vec2f_scale v (divf32 1.0 l)))))
+(fn vec2f_lerp (params (w a Vec2f) (w b Vec2f) (w t F32)) (ret Vec2f)
+  (body (return (Vec2f (f32_lerp (get a x) (get b x) t) (f32_lerp (get a y) (get b y) t)))))
+
+; Vec3f operations & F64 <-> F32 conversions
+(fn vec3f_zero (params) (ret Vec3f) (body (return (Vec3f 0.0 0.0 0.0))))
+(fn vec3f_one (params) (ret Vec3f) (body (return (Vec3f 1.0 1.0 1.0))))
+(fn vec3f_new (params (w x F32) (w y F32) (w z F32)) (ret Vec3f) (body (return (Vec3f x y z))))
+(fn vec3_to_f32 (params (w v Vec3)) (ret Vec3f) (body (return (Vec3f (f64_to_f32 (get v x)) (f64_to_f32 (get v y)) (f64_to_f32 (get v z))))))
+(fn vec3f_to_f64 (params (w v Vec3f)) (ret Vec3) (body (return (Vec3 (f32_to_f64 (get v x)) (f32_to_f64 (get v y)) (f32_to_f64 (get v z))))))
+
+; Camera-relative F32 position computed in F64 to eliminate jitter in large worlds.
+(fn vec3_camera_relative (params (w world_pos Vec3) (w cam_origin Vec3)) (ret Vec3f)
+  (body
+    (return (Vec3f
+        (f64_to_f32 (subf64 (get world_pos x) (get cam_origin x)))
+        (f64_to_f32 (subf64 (get world_pos y) (get cam_origin y)))
+        (f64_to_f32 (subf64 (get world_pos z) (get cam_origin z)))))))
+
+(fn vec3f_add (params (w a Vec3f) (w b Vec3f)) (ret Vec3f)
+  (body (return (Vec3f (addf32 (get a x) (get b x)) (addf32 (get a y) (get b y)) (addf32 (get a z) (get b z))))))
+(fn vec3f_sub (params (w a Vec3f) (w b Vec3f)) (ret Vec3f)
+  (body (return (Vec3f (subf32 (get a x) (get b x)) (subf32 (get a y) (get b y)) (subf32 (get a z) (get b z))))))
+(fn vec3f_scale (params (w v Vec3f) (w s F32)) (ret Vec3f)
+  (body (return (Vec3f (mulf32 (get v x) s) (mulf32 (get v y) s) (mulf32 (get v z) s)))))
+(fn vec3f_mul (params (w a Vec3f) (w b Vec3f)) (ret Vec3f)
+  (body (return (Vec3f (mulf32 (get a x) (get b x)) (mulf32 (get a y) (get b y)) (mulf32 (get a z) (get b z))))))
+(fn vec3f_neg (params (w v Vec3f)) (ret Vec3f)
+  (body (return (Vec3f (negf32 (get v x)) (negf32 (get v y)) (negf32 (get v z))))))
+(fn vec3f_dot (params (w a Vec3f) (w b Vec3f)) (ret F32)
+  (body (return (addf32 (addf32 (mulf32 (get a x) (get b x)) (mulf32 (get a y) (get b y))) (mulf32 (get a z) (get b z))))))
+(fn vec3f_cross (params (w a Vec3f) (w b Vec3f)) (ret Vec3f)
+  (body
+    (return (Vec3f
+        (subf32 (mulf32 (get a y) (get b z)) (mulf32 (get a z) (get b y)))
+        (subf32 (mulf32 (get a z) (get b x)) (mulf32 (get a x) (get b z)))
+        (subf32 (mulf32 (get a x) (get b y)) (mulf32 (get a y) (get b x)))))))
+(fn vec3f_len_sq (params (w v Vec3f)) (ret F32) (body (return (vec3f_dot v v))))
+(fn vec3f_len (params (w v Vec3f)) (ret F32) (body (return (sqrtf32 (vec3f_len_sq v)))))
+(fn vec3f_norm (params (w v Vec3f)) (ret Vec3f)
+  (body
+    (let (w l) (vec3f_len v))
+    (if (lef32 l 1e-6) (then (return (vec3f_zero))))
+    (return (vec3f_scale v (divf32 1.0 l)))))
+(fn vec3f_lerp (params (w a Vec3f) (w b Vec3f) (w t F32)) (ret Vec3f)
+  (body (return (Vec3f (f32_lerp (get a x) (get b x) t) (f32_lerp (get a y) (get b y) t) (f32_lerp (get a z) (get b z) t)))))
+(fn vec3f_min (params (w a Vec3f) (w b Vec3f)) (ret Vec3f)
+  (body (return (Vec3f (minf32 (get a x) (get b x)) (minf32 (get a y) (get b y)) (minf32 (get a z) (get b z))))))
+(fn vec3f_max (params (w a Vec3f) (w b Vec3f)) (ret Vec3f)
+  (body (return (Vec3f (maxf32 (get a x) (get b x)) (maxf32 (get a y) (get b y)) (maxf32 (get a z) (get b z))))))
+(fn vec3f_approx_eq (params (w a Vec3f) (w b Vec3f) (w eps F32)) (ret Bool)
+  (body
+    (return (andb (f32_approx_eq (get a x) (get b x) eps)
+        (andb (f32_approx_eq (get a y) (get b y) eps)
+          (f32_approx_eq (get a z) (get b z) eps))))))
+
+; Vec4f operations
+(fn vec4f_zero (params) (ret Vec4f) (body (return (Vec4f 0.0 0.0 0.0 0.0))))
+(fn vec4f_new (params (w x F32) (w y F32) (w z F32) (w vw F32)) (ret Vec4f) (body (return (Vec4f x y z vw))))
+(fn vec4f_from_vec3 (params (w v Vec3f) (w vw F32)) (ret Vec4f) (body (return (Vec4f (get v x) (get v y) (get v z) vw))))
+(fn vec4f_xyz (params (w v Vec4f)) (ret Vec3f) (body (return (Vec3f (get v x) (get v y) (get v z)))))
+(fn vec4f_add (params (w a Vec4f) (w b Vec4f)) (ret Vec4f)
+  (body (return (Vec4f (addf32 (get a x) (get b x)) (addf32 (get a y) (get b y)) (addf32 (get a z) (get b z)) (addf32 (get a vw) (get b vw))))))
+(fn vec4f_sub (params (w a Vec4f) (w b Vec4f)) (ret Vec4f)
+  (body (return (Vec4f (subf32 (get a x) (get b x)) (subf32 (get a y) (get b y)) (subf32 (get a z) (get b z)) (subf32 (get a vw) (get b vw))))))
+(fn vec4f_scale (params (w v Vec4f) (w s F32)) (ret Vec4f)
+  (body (return (Vec4f (mulf32 (get v x) s) (mulf32 (get v y) s) (mulf32 (get v z) s) (mulf32 (get v vw) s)))))
+(fn vec4f_dot (params (w a Vec4f) (w b Vec4f)) (ret F32)
+  (body
+    (let (w p0) (addf32 (mulf32 (get a x) (get b x)) (mulf32 (get a y) (get b y))))
+    (let (w p1) (addf32 (mulf32 (get a z) (get b z)) (mulf32 (get a vw) (get b vw))))
+    (return (addf32 p0 p1))))
+(fn vec4f_approx_eq (params (w a Vec4f) (w b Vec4f) (w eps F32)) (ret Bool)
+  (body
+    (return (andb (andb (f32_approx_eq (get a x) (get b x) eps) (f32_approx_eq (get a y) (get b y) eps))
+        (andb (f32_approx_eq (get a z) (get b z) eps) (f32_approx_eq (get a vw) (get b vw) eps))))))
+
+; Quatf operations
+(fn quatf_identity (params) (ret Quatf) (body (return (Quatf 0.0 0.0 0.0 1.0))))
+(fn quatf_new (params (w x F32) (w y F32) (w z F32) (w qw F32)) (ret Quatf) (body (return (Quatf x y z qw))))
+(fn quat_to_f32 (params (w q Quat)) (ret Quatf) (body (return (Quatf (f64_to_f32 (get q x)) (f64_to_f32 (get q y)) (f64_to_f32 (get q z)) (f64_to_f32 (get q qw))))))
+(fn quatf_to_f64 (params (w q Quatf)) (ret Quat) (body (return (Quat (f32_to_f64 (get q x)) (f32_to_f64 (get q y)) (f32_to_f64 (get q z)) (f32_to_f64 (get q qw))))))
+(fn quatf_dot (params (w a Quatf) (w b Quatf)) (ret F32)
+  (body
+    (let (w p0) (addf32 (mulf32 (get a x) (get b x)) (mulf32 (get a y) (get b y))))
+    (let (w p1) (addf32 (mulf32 (get a z) (get b z)) (mulf32 (get a qw) (get b qw))))
+    (return (addf32 p0 p1))))
+(fn quatf_norm (params (w q Quatf)) (ret Quatf)
+  (body
+    (let (w l) (sqrtf32 (quatf_dot q q)))
+    (if (lef32 l 1e-6) (then (return (quatf_identity))))
+    (let (w inv) (divf32 1.0 l))
+    (return (Quatf (mulf32 (get q x) inv) (mulf32 (get q y) inv) (mulf32 (get q z) inv) (mulf32 (get q qw) inv)))))
+(fn quatf_conj (params (w q Quatf)) (ret Quatf)
+  (body (return (Quatf (negf32 (get q x)) (negf32 (get q y)) (negf32 (get q z)) (get q qw)))))
+(fn quatf_mul (params (w a Quatf) (w b Quatf)) (ret Quatf)
+  (body
+    (let (w ax) (get a x)) (let (w ay) (get a y)) (let (w az) (get a z)) (let (w aw) (get a qw))
+    (let (w bx) (get b x)) (let (w by) (get b y)) (let (w bz) (get b z)) (let (w bw) (get b qw))
+    (let (w rx) (subf32 (addf32 (addf32 (mulf32 aw bx) (mulf32 ax bw)) (mulf32 ay bz)) (mulf32 az by)))
+    (let (w ry) (addf32 (subf32 (addf32 (mulf32 aw by) (mulf32 ay bw)) (mulf32 ax bz)) (mulf32 az bx)))
+    (let (w rz) (addf32 (addf32 (subf32 (mulf32 aw bz) (mulf32 ay bx)) (mulf32 ax by)) (mulf32 az bw)))
+    (let (w rw) (subf32 (subf32 (subf32 (mulf32 aw bw) (mulf32 ax bx)) (mulf32 ay by)) (mulf32 az bz)))
+    (return (Quatf rx ry rz rw))))
+(fn quatf_rotate_vec3f (params (w q Quatf) (w v Vec3f)) (ret Vec3f)
+  (body
+    (let (w qv) (Vec3f (get q x) (get q y) (get q z)))
+    (let (w t) (vec3f_scale (vec3f_cross qv v) 2.0))
+    (return (vec3f_add (vec3f_add v (vec3f_scale t (get q qw))) (vec3f_cross qv t)))))
+(fn quatf_from_axis_angle (params (w axis Vec3f) (w angle_rad F32)) (ret Quatf)
+  (body
+    (let (w u) (vec3f_norm axis))
+    (if (lef32 (vec3f_len_sq u) 1e-12) (then (return (quatf_identity))))
+    (let (w half) (mulf32 angle_rad 0.5))
+    (let (w s) (sin_det_f32 half))
+    (let (w c) (cos_det_f32 half))
+    (return (Quatf (mulf32 (get u x) s) (mulf32 (get u y) s) (mulf32 (get u z) s) c))))
+(fn quatf_slerp (params (w a Quatf) (w b Quatf) (w t F32)) (ret Quatf)
+  (body
+    (var d F32 (quatf_dot a b))
+    (var b2 Quatf b)
+    (if (ltf32 d 0.0)
+      (then
+        (assign d (negf32 d))
+        (assign b2 (Quatf (negf32 (get b x)) (negf32 (get b y)) (negf32 (get b z)) (negf32 (get b qw))))))
+    (if (gtf32 d 0.9995)
+      (then
+        (return (quatf_norm (Quatf
+              (f32_lerp (get a x) (get b2 x) t)
+              (f32_lerp (get a y) (get b2 y) t)
+              (f32_lerp (get a z) (get b2 z) t)
+              (f32_lerp (get a qw) (get b2 qw) t))))))
+    (let (w theta) (acosf32 (f32_clamp d -1.0 1.0)))
+    (let (w sin_t) (sin_det_f32 theta))
+    (let (w w0) (divf32 (sin_det_f32 (mulf32 (subf32 1.0 t) theta)) sin_t))
+    (let (w w1) (divf32 (sin_det_f32 (mulf32 t theta)) sin_t))
+    (return (quatf_norm (Quatf
+          (addf32 (mulf32 (get a x) w0) (mulf32 (get b2 x) w1))
+          (addf32 (mulf32 (get a y) w0) (mulf32 (get b2 y) w1))
+          (addf32 (mulf32 (get a z) w0) (mulf32 (get b2 z) w1))
+          (addf32 (mulf32 (get a qw) w0) (mulf32 (get b2 qw) w1)))))))
+
+; ---- Column-Major Mat3f & Mat4f (Right-Handed +Y Up, -Z Forward, NDC Z [0,1])
+
+(struct Mat3f
+  (c0 Vec3f)
+  (c1 Vec3f)
+  (c2 Vec3f))
+
+(struct Mat4f (align 16)
+  (c0 Vec4f)
+  (c1 Vec4f)
+  (c2 Vec4f)
+  (c3 Vec4f))
+
+(static_assert_size Mat3f 36)
+(static_assert_size Mat4f 64)
+
+(fn mat3f_identity (params) (ret Mat3f)
+  (body (return (Mat3f (Vec3f 1.0 0.0 0.0) (Vec3f 0.0 1.0 0.0) (Vec3f 0.0 0.0 1.0)))))
+
+(fn mat3f_mul_vec3 (params (w m Mat3f) (w v Vec3f)) (ret Vec3f)
+  (body
+    (let (w t0) (vec3f_scale (get m c0) (get v x)))
+    (let (w t1) (vec3f_scale (get m c1) (get v y)))
+    (let (w t2) (vec3f_scale (get m c2) (get v z)))
+    (return (vec3f_add (vec3f_add t0 t1) t2))))
+
+(fn mat3f_mul (params (w a Mat3f) (w b Mat3f)) (ret Mat3f)
+  (body
+    (return (Mat3f (mat3f_mul_vec3 a (get b c0)) (mat3f_mul_vec3 a (get b c1)) (mat3f_mul_vec3 a (get b c2))))))
+
+(fn mat3f_transpose (params (w m Mat3f)) (ret Mat3f)
+  (body
+    (let (w a) (get m c0)) (let (w b) (get m c1)) (let (w c) (get m c2))
+    (return (Mat3f
+        (Vec3f (get a x) (get b x) (get c x))
+        (Vec3f (get a y) (get b y) (get c y))
+        (Vec3f (get a z) (get b z) (get c z))))))
+
+(fn mat3f_from_quat (params (w q0 Quatf)) (ret Mat3f)
+  (body
+    (let (w q) (quatf_norm q0))
+    (let (w x) (get q x)) (let (w y) (get q y)) (let (w z) (get q z)) (let (w qw) (get q qw))
+    (let (w xx) (mulf32 x x)) (let (w yy) (mulf32 y y)) (let (w zz) (mulf32 z z))
+    (let (w xy) (mulf32 x y)) (let (w xz) (mulf32 x z)) (let (w yz) (mulf32 y z))
+    (let (w wx) (mulf32 qw x)) (let (w wy) (mulf32 qw y)) (let (w wz) (mulf32 qw z))
+    (let (w c0) (Vec3f (subf32 1.0 (mulf32 2.0 (addf32 yy zz))) (mulf32 2.0 (addf32 xy wz)) (mulf32 2.0 (subf32 xz wy))))
+    (let (w c1) (Vec3f (mulf32 2.0 (subf32 xy wz)) (subf32 1.0 (mulf32 2.0 (addf32 xx zz))) (mulf32 2.0 (addf32 yz wx))))
+    (let (w c2) (Vec3f (mulf32 2.0 (addf32 xz wy)) (mulf32 2.0 (subf32 yz wx)) (subf32 1.0 (mulf32 2.0 (addf32 xx yy)))))
+    (return (Mat3f c0 c1 c2))))
+
+(fn mat4f_identity (params) (ret Mat4f)
+  (body
+    (return (Mat4f
+        (Vec4f 1.0 0.0 0.0 0.0)
+        (Vec4f 0.0 1.0 0.0 0.0)
+        (Vec4f 0.0 0.0 1.0 0.0)
+        (Vec4f 0.0 0.0 0.0 1.0)))))
+
+(fn mat4f_mul_vec4 (params (w m Mat4f) (w v Vec4f)) (ret Vec4f)
+  (body
+    (let (w t0) (vec4f_scale (get m c0) (get v x)))
+    (let (w t1) (vec4f_scale (get m c1) (get v y)))
+    (let (w t2) (vec4f_scale (get m c2) (get v z)))
+    (let (w t3) (vec4f_scale (get m c3) (get v vw)))
+    (return (vec4f_add (vec4f_add t0 t1) (vec4f_add t2 t3)))))
+
+(fn mat4f_mul (params (w a Mat4f) (w b Mat4f)) (ret Mat4f)
+  (body
+    (return (Mat4f
+        (mat4f_mul_vec4 a (get b c0))
+        (mat4f_mul_vec4 a (get b c1))
+        (mat4f_mul_vec4 a (get b c2))
+        (mat4f_mul_vec4 a (get b c3))))))
+
+(fn mat4f_mul_point3 (params (w m Mat4f) (w p Vec3f)) (ret Vec3f)
+  (body
+    (let (w r) (mat4f_mul_vec4 m (Vec4f (get p x) (get p y) (get p z) 1.0)))
+    (if (gtf32 (absf32 (get r vw)) 1e-6)
+      (then
+        (let (w inv) (divf32 1.0 (get r vw)))
+        (return (Vec3f (mulf32 (get r x) inv) (mulf32 (get r y) inv) (mulf32 (get r z) inv)))))
+    (return (Vec3f (get r x) (get r y) (get r z)))))
+
+(fn mat4f_mul_dir3 (params (w m Mat4f) (w d Vec3f)) (ret Vec3f)
+  (body
+    (let (w r) (mat4f_mul_vec4 m (Vec4f (get d x) (get d y) (get d z) 0.0)))
+    (return (Vec3f (get r x) (get r y) (get r z)))))
+
+(fn mat4f_transpose (params (w m Mat4f)) (ret Mat4f)
+  (body
+    (let (w a) (get m c0)) (let (w b) (get m c1)) (let (w c) (get m c2)) (let (w d) (get m c3))
+    (return (Mat4f
+        (Vec4f (get a x) (get b x) (get c x) (get d x))
+        (Vec4f (get a y) (get b y) (get c y) (get d y))
+        (Vec4f (get a z) (get b z) (get c z) (get d z))
+        (Vec4f (get a vw) (get b vw) (get c vw) (get d vw))))))
+
+; Full 4x4 matrix inverse (cofactor expansion). Returns identity if singular.
+(fn mat4f_inverse (params (w m Mat4f)) (ret Mat4f)
+  (body
+    (let (w a00) (get (get m c0) x)) (let (w a10) (get (get m c0) y)) (let (w a20) (get (get m c0) z)) (let (w a30) (get (get m c0) vw))
+    (let (w a01) (get (get m c1) x)) (let (w a11) (get (get m c1) y)) (let (w a21) (get (get m c1) z)) (let (w a31) (get (get m c1) vw))
+    (let (w a02) (get (get m c2) x)) (let (w a12) (get (get m c2) y)) (let (w a22) (get (get m c2) z)) (let (w a32) (get (get m c2) vw))
+    (let (w a03) (get (get m c3) x)) (let (w a13) (get (get m c3) y)) (let (w a23) (get (get m c3) z)) (let (w a33) (get (get m c3) vw))
+    (let (w s0) (subf32 (mulf32 a00 a11) (mulf32 a10 a01)))
+    (let (w s1) (subf32 (mulf32 a00 a21) (mulf32 a20 a01)))
+    (let (w s2) (subf32 (mulf32 a00 a31) (mulf32 a30 a01)))
+    (let (w s3) (subf32 (mulf32 a10 a21) (mulf32 a20 a11)))
+    (let (w s4) (subf32 (mulf32 a10 a31) (mulf32 a30 a11)))
+    (let (w s5) (subf32 (mulf32 a20 a31) (mulf32 a30 a21)))
+    (let (w c5) (subf32 (mulf32 a22 a33) (mulf32 a32 a23)))
+    (let (w c4) (subf32 (mulf32 a12 a33) (mulf32 a32 a13)))
+    (let (w c3) (subf32 (mulf32 a12 a23) (mulf32 a22 a13)))
+    (let (w c2) (subf32 (mulf32 a02 a33) (mulf32 a32 a03)))
+    (let (w c1) (subf32 (mulf32 a02 a23) (mulf32 a22 a03)))
+    (let (w c0) (subf32 (mulf32 a02 a13) (mulf32 a12 a03)))
+    (let (w det) (addf32 (addf32 (subf32 (mulf32 s0 c5) (mulf32 s1 c4)) (addf32 (mulf32 s2 c3) (mulf32 s3 c2))) (subf32 (mulf32 s5 c0) (mulf32 s4 c1))))
+    (if (lef32 (absf32 det) 1e-12) (then (return (mat4f_identity))))
+    (let (w inv) (divf32 1.0 det))
+    (let (w o00) (mulf32 (addf32 (subf32 (mulf32 a11 c5) (mulf32 a21 c4)) (mulf32 a31 c3)) inv))
+    (let (w o10) (mulf32 (subf32 (subf32 (mulf32 a20 c4) (mulf32 a10 c5)) (mulf32 a30 c3)) inv))
+    (let (w o20) (mulf32 (addf32 (subf32 (mulf32 a13 s5) (mulf32 a23 s4)) (mulf32 a33 s3)) inv))
+    (let (w o30) (mulf32 (subf32 (subf32 (mulf32 a22 s4) (mulf32 a12 s5)) (mulf32 a32 s3)) inv))
+    (let (w o01) (mulf32 (subf32 (subf32 (mulf32 a21 c2) (mulf32 a01 c5)) (mulf32 a31 c1)) inv))
+    (let (w o11) (mulf32 (addf32 (subf32 (mulf32 a00 c5) (mulf32 a20 c2)) (mulf32 a30 c1)) inv))
+    (let (w o21) (mulf32 (subf32 (subf32 (mulf32 a23 s2) (mulf32 a03 s5)) (mulf32 a33 s1)) inv))
+    (let (w o31) (mulf32 (addf32 (subf32 (mulf32 a02 s5) (mulf32 a22 s2)) (mulf32 a32 s1)) inv))
+    (let (w o02) (mulf32 (addf32 (subf32 (mulf32 a01 c4) (mulf32 a11 c2)) (mulf32 a31 c0)) inv))
+    (let (w o12) (mulf32 (subf32 (subf32 (mulf32 a10 c2) (mulf32 a00 c4)) (mulf32 a30 c0)) inv))
+    (let (w o22) (mulf32 (addf32 (subf32 (mulf32 a03 s4) (mulf32 a13 s2)) (mulf32 a33 s0)) inv))
+    (let (w o32) (mulf32 (subf32 (subf32 (mulf32 a12 s2) (mulf32 a02 s4)) (mulf32 a32 s0)) inv))
+    (let (w o03) (mulf32 (subf32 (subf32 (mulf32 a11 c1) (mulf32 a01 c3)) (mulf32 a21 c0)) inv))
+    (let (w o13) (mulf32 (addf32 (subf32 (mulf32 a00 c3) (mulf32 a10 c1)) (mulf32 a20 c0)) inv))
+    (let (w o23) (mulf32 (subf32 (subf32 (mulf32 a13 s1) (mulf32 a03 s3)) (mulf32 a23 s0)) inv))
+    (let (w o33) (mulf32 (addf32 (subf32 (mulf32 a02 s3) (mulf32 a12 s1)) (mulf32 a22 s0)) inv))
+    (return (Mat4f
+        (Vec4f o00 o10 o20 o30)
+        (Vec4f o01 o11 o21 o31)
+        (Vec4f o02 o12 o22 o32)
+        (Vec4f o03 o13 o23 o33)))))
+
+(fn mat4f_from_trs (params (w pos Vec3f) (w rot Quatf) (w scale Vec3f)) (ret Mat4f)
+  (body
+    (let (w r) (mat3f_from_quat rot))
+    (let (w sc0) (vec3f_scale (get r c0) (get scale x)))
+    (let (w sc1) (vec3f_scale (get r c1) (get scale y)))
+    (let (w sc2) (vec3f_scale (get r c2) (get scale z)))
+    (return (Mat4f
+        (Vec4f (get sc0 x) (get sc0 y) (get sc0 z) 0.0)
+        (Vec4f (get sc1 x) (get sc1 y) (get sc1 z) 0.0)
+        (Vec4f (get sc2 x) (get sc2 y) (get sc2 z) 0.0)
+        (Vec4f (get pos x) (get pos y) (get pos z) 1.0)))))
+
+(fn mat4f_look_at_rh (params (w eye Vec3f) (w target Vec3f) (w up Vec3f)) (ret Mat4f)
+  (body
+    (let (w f) (vec3f_norm (vec3f_sub target eye)))
+    (let (w s) (vec3f_norm (vec3f_cross f up)))
+    (let (w u) (vec3f_cross s f))
+    (return (Mat4f
+        (Vec4f (get s x) (get u x) (negf32 (get f x)) 0.0)
+        (Vec4f (get s y) (get u y) (negf32 (get f y)) 0.0)
+        (Vec4f (get s z) (get u z) (negf32 (get f z)) 0.0)
+        (Vec4f (negf32 (vec3f_dot s eye)) (negf32 (vec3f_dot u eye)) (vec3f_dot f eye) 1.0)))))
+
+; Right-handed perspective projection with Reverse-Z NDC [0, 1] (z_near -> 1.0, z_far -> 0.0).
+(fn mat4f_perspective_reverse_z (params (w fov_y_rad F32) (w aspect F32) (w z_near F32) (w z_far F32)) (ret Mat4f)
+  (body
+    (let (w half) (mulf32 fov_y_rad 0.5))
+    (let (w f) (divf32 (cos_det_f32 half) (sin_det_f32 half)))
+    (let (w denom) (subf32 z_far z_near))
+    (let (w a) (divf32 z_near denom))
+    (let (w b) (divf32 (mulf32 z_far z_near) denom))
+    (return (Mat4f
+        (Vec4f (divf32 f aspect) 0.0 0.0 0.0)
+        (Vec4f 0.0 f 0.0 0.0)
+        (Vec4f 0.0 0.0 a -1.0)
+        (Vec4f 0.0 0.0 b 0.0)))))
+
+; Right-handed infinite-far perspective projection with Reverse-Z NDC [0, 1] (z_near -> 1.0, +inf -> 0.0).
+(fn mat4f_perspective_infinite_reverse_z (params (w fov_y_rad F32) (w aspect F32) (w z_near F32)) (ret Mat4f)
+  (body
+    (let (w half) (mulf32 fov_y_rad 0.5))
+    (let (w f) (divf32 (cos_det_f32 half) (sin_det_f32 half)))
+    (return (Mat4f
+        (Vec4f (divf32 f aspect) 0.0 0.0 0.0)
+        (Vec4f 0.0 f 0.0 0.0)
+        (Vec4f 0.0 0.0 0.0 -1.0)
+        (Vec4f 0.0 0.0 z_near 0.0)))))
+
+; Right-handed orthographic projection with NDC Z in [0, 1] (-z_near -> 0.0, -z_far -> 1.0).
+(fn mat4f_ortho_rh_zo (params (w l F32) (w r F32) (w b F32) (w t F32) (w z_near F32) (w z_far F32)) (ret Mat4f)
+  (body
+    (let (w rl) (subf32 r l))
+    (let (w tb) (subf32 t b))
+    (let (w fn_d) (subf32 z_far z_near))
+    (return (Mat4f
+        (Vec4f (divf32 2.0 rl) 0.0 0.0 0.0)
+        (Vec4f 0.0 (divf32 2.0 tb) 0.0 0.0)
+        (Vec4f 0.0 0.0 (divf32 -1.0 fn_d) 0.0)
+        (Vec4f (negf32 (divf32 (addf32 r l) rl)) (negf32 (divf32 (addf32 t b) tb)) (negf32 (divf32 z_near fn_d)) 1.0)))))
+
+; Texel-snapped cascaded shadow map (CSM) light-space view-projection matrix to eliminate shadow shimmer.
+(fn csm_snap_ortho_to_texels (params (w light_view Mat4f) (w center_world Vec3f) (w radius F32) (w z_near F32) (w z_far F32) (w shadow_map_res U32)) (ret Mat4f)
+  (body
+    (let (w res_f) (maxf32 (cast F32 shadow_map_res) 1.0))
+    (let (w texel) (divf32 (mulf32 2.0 radius) res_f))
+    (let (w c_ls) (mat4f_mul_point3 light_view center_world))
+    (let (w sx) (mulf32 (floorf32 (divf32 (get c_ls x) texel)) texel))
+    (let (w sy) (mulf32 (floorf32 (divf32 (get c_ls y) texel)) texel))
+    (let (w proj) (mat4f_ortho_rh_zo
+        (subf32 sx radius) (addf32 sx radius)
+        (subf32 sy radius) (addf32 sy radius)
+        z_near z_far))
+    (return (mat4f_mul proj light_view))))
+
+; ---- Transform3D, Aabb, Plane, Frustum, Ray --------------------------------
+
+(struct Transform3D
+  (pos Vec3)
+  (rot Quatf)
+  (scale Vec3f))
+
+(fn transform3d_identity (params) (ret Transform3D)
+  (body (return (Transform3D (vec3_zero) (quatf_identity) (vec3f_one)))))
+
+(fn transform3d_to_mat4f_relative (params (w tr Transform3D) (w cam_origin Vec3)) (ret Mat4f)
+  (body
+    (let (w rel_pos) (vec3_camera_relative (get tr pos) cam_origin))
+    (return (mat4f_from_trs rel_pos (get tr rot) (get tr scale)))))
+
+(struct Aabb
+  (min Vec3f)
+  (max Vec3f))
+
+(fn aabb_new (params (w min_p Vec3f) (w max_p Vec3f)) (ret Aabb)
+  (body (return (Aabb min_p max_p))))
+
+(fn aabb_center (params (w b Aabb)) (ret Vec3f)
+  (body (return (vec3f_scale (vec3f_add (get b min) (get b max)) 0.5))))
+
+(fn aabb_extents (params (w b Aabb)) (ret Vec3f)
+  (body (return (vec3f_scale (vec3f_sub (get b max) (get b min)) 0.5))))
+
+(fn aabb_expand_point (params (w b Aabb) (w p Vec3f)) (ret Aabb)
+  (body (return (Aabb (vec3f_min (get b min) p) (vec3f_max (get b max) p)))))
+
+(fn aabb_merge (params (w a Aabb) (w b Aabb)) (ret Aabb)
+  (body (return (Aabb (vec3f_min (get a min) (get b min)) (vec3f_max (get a max) (get b max))))))
+
+(fn aabb_contains_point (params (w b Aabb) (w p Vec3f)) (ret Bool)
+  (body
+    (let (w mn) (get b min)) (let (w mx) (get b max))
+    (return (andb (andb (gef32 (get p x) (get mn x)) (lef32 (get p x) (get mx x)))
+        (andb (andb (gef32 (get p y) (get mn y)) (lef32 (get p y) (get mx y)))
+          (andb (gef32 (get p z) (get mn z)) (lef32 (get p z) (get mx z))))))))
+
+(fn aabb_intersects (params (w a Aabb) (w b Aabb)) (ret Bool)
+  (body
+    (let (w amn) (get a min)) (let (w amx) (get a max))
+    (let (w bmn) (get b min)) (let (w bmx) (get b max))
+    (return (andb (andb (lef32 (get amn x) (get bmx x)) (gef32 (get amx x) (get bmn x)))
+        (andb (andb (lef32 (get amn y) (get bmx y)) (gef32 (get amx y) (get bmn y)))
+          (andb (lef32 (get amn z) (get bmx z)) (gef32 (get amx z) (get bmn z))))))))
+
+(fn aabb_transform (params (w b Aabb) (w m Mat4f)) (ret Aabb)
+  (body
+    (let (w c) (aabb_center b))
+    (let (w e) (aabb_extents b))
+    (let (w nc) (mat4f_mul_point3 m c))
+    (let (w m0) (get m c0)) (let (w m1) (get m c1)) (let (w m2) (get m c2))
+    (let (w nx) (addf32 (addf32 (mulf32 (absf32 (get m0 x)) (get e x)) (mulf32 (absf32 (get m1 x)) (get e y))) (mulf32 (absf32 (get m2 x)) (get e z))))
+    (let (w ny) (addf32 (addf32 (mulf32 (absf32 (get m0 y)) (get e x)) (mulf32 (absf32 (get m1 y)) (get e y))) (mulf32 (absf32 (get m2 y)) (get e z))))
+    (let (w nz) (addf32 (addf32 (mulf32 (absf32 (get m0 z)) (get e x)) (mulf32 (absf32 (get m1 z)) (get e y))) (mulf32 (absf32 (get m2 z)) (get e z))))
+    (let (w ne) (Vec3f nx ny nz))
+    (return (Aabb (vec3f_sub nc ne) (vec3f_add nc ne)))))
+
+(struct Plane
+  (n Vec3f)
+  (d F32))
+
+(fn plane_new (params (w n Vec3f) (w d F32)) (ret Plane)
+  (body (return (Plane n d))))
+
+(fn plane_normalize (params (w p Plane)) (ret Plane)
+  (body
+    (let (w l) (vec3f_len (get p n)))
+    (if (lef32 l 1e-6) (then (return p)))
+    (let (w inv) (divf32 1.0 l))
+    (return (Plane (vec3f_scale (get p n) inv) (mulf32 (get p d) inv)))))
+
+(fn plane_signed_dist (params (w p Plane) (w pt Vec3f)) (ret F32)
+  (body (return (addf32 (vec3f_dot (get p n) pt) (get p d)))))
+
+; Frustum with 6 inward-facing normalized planes: left, right, bottom, top, near, far.
+(struct Frustum
+  (left Plane)
+  (right Plane)
+  (bottom Plane)
+  (top Plane)
+  (near Plane)
+  (far Plane))
+
+; Extracts normalized inward-facing frustum planes from a Reverse-Z view-projection matrix
+; (NDC x,y in [-1, 1], z in [0, 1] with near=1, far=0). Supports both finite and infinite far.
+(fn frustum_from_view_proj_reverse_z (params (w vp Mat4f)) (ret Frustum)
+  (body
+    (let (w c0) (get vp c0)) (let (w c1) (get vp c1)) (let (w c2) (get vp c2)) (let (w c3) (get vp c3))
+    (let (w r0) (Vec4f (get c0 x) (get c1 x) (get c2 x) (get c3 x)))
+    (let (w r1) (Vec4f (get c0 y) (get c1 y) (get c2 y) (get c3 y)))
+    (let (w r2) (Vec4f (get c0 z) (get c1 z) (get c2 z) (get c3 z)))
+    (let (w r3) (Vec4f (get c0 vw) (get c1 vw) (get c2 vw) (get c3 vw)))
+    (let (w pl) (vec4f_add r3 r0))
+    (let (w pr) (vec4f_sub r3 r0))
+    (let (w pb) (vec4f_add r3 r1))
+    (let (w pt) (vec4f_sub r3 r1))
+    (let (w pn) (vec4f_sub r3 r2))
+    (let (w pf) r2)
+    (return (Frustum
+        (plane_normalize (Plane (vec4f_xyz pl) (get pl vw)))
+        (plane_normalize (Plane (vec4f_xyz pr) (get pr vw)))
+        (plane_normalize (Plane (vec4f_xyz pb) (get pb vw)))
+        (plane_normalize (Plane (vec4f_xyz pt) (get pt vw)))
+        (plane_normalize (Plane (vec4f_xyz pn) (get pn vw)))
+        (plane_normalize (Plane (vec4f_xyz pf) (get pf vw)))))))
+
+(fn frustum_test_sphere (params (w f Frustum) (w center Vec3f) (w radius F32)) (ret Bool)
+  (body
+    (let (w nr) (negf32 radius))
+    (if (ltf32 (plane_signed_dist (get f left) center) nr) (then (return false)))
+    (if (ltf32 (plane_signed_dist (get f right) center) nr) (then (return false)))
+    (if (ltf32 (plane_signed_dist (get f bottom) center) nr) (then (return false)))
+    (if (ltf32 (plane_signed_dist (get f top) center) nr) (then (return false)))
+    (if (ltf32 (plane_signed_dist (get f near) center) nr) (then (return false)))
+    (if (ltf32 (plane_signed_dist (get f far) center) nr) (then (return false)))
+    (return true)))
+
+(fn plane_aabb_outside (params (w p Plane) (w b Aabb)) (ret Bool)
+  (body
+    (let (w n) (get p n))
+    (let (w mn) (get b min)) (let (w mx) (get b max))
+    (var px F32 (get mn x))
+    (var py F32 (get mn y))
+    (var pz F32 (get mn z))
+    (if (gef32 (get n x) 0.0) (then (assign px (get mx x))))
+    (if (gef32 (get n y) 0.0) (then (assign py (get mx y))))
+    (if (gef32 (get n z) 0.0) (then (assign pz (get mx z))))
+    (return (ltf32 (plane_signed_dist p (Vec3f px py pz)) 0.0))))
+
+(fn frustum_test_aabb (params (w f Frustum) (w b Aabb)) (ret Bool)
+  (body
+    (if (plane_aabb_outside (get f left) b) (then (return false)))
+    (if (plane_aabb_outside (get f right) b) (then (return false)))
+    (if (plane_aabb_outside (get f bottom) b) (then (return false)))
+    (if (plane_aabb_outside (get f top) b) (then (return false)))
+    (if (plane_aabb_outside (get f near) b) (then (return false)))
+    (if (plane_aabb_outside (get f far) b) (then (return false)))
+    (return true)))
+
+(struct Ray
+  (origin Vec3f)
+  (dir Vec3f))
+
+(fn ray_new (params (w origin Vec3f) (w dir Vec3f)) (ret Ray)
+  (body (return (Ray origin (vec3f_norm dir)))))
+
+(fn ray_at (params (w r Ray) (w t F32)) (ret Vec3f)
+  (body (return (vec3f_add (get r origin) (vec3f_scale (get r dir) t)))))
+
+(fn ray_hit_sphere (params (w r Ray) (w center Vec3f) (w radius F32)) (ret (Opt F32))
+  (body
+    (let (w oc) (vec3f_sub (get r origin) center))
+    (let (w a) (vec3f_dot (get r dir) (get r dir)))
+    (let (w b) (vec3f_dot oc (get r dir)))
+    (let (w c) (subf32 (vec3f_dot oc oc) (mulf32 radius radius)))
+    (let (w disc) (subf32 (mulf32 b b) (mulf32 a c)))
+    (if (ltf32 disc 0.0) (then (return None)))
+    (let (w sq) (sqrtf32 disc))
+    (let (w t0) (divf32 (subf32 (negf32 b) sq) a))
+    (if (gef32 t0 0.0) (then (return (Some t0))))
+    (let (w t1) (divf32 (addf32 (negf32 b) sq) a))
+    (if (gef32 t1 0.0) (then (return (Some t1))))
+    (return None)))
+
+(fn ray_slab_axis (params (w o F32) (w d F32) (w mn F32) (w mx F32) (w tmin0 F32) (w tmax0 F32)) (ret Vec2f)
+  (body
+    ; Returns (tmin, tmax) with tmin > tmax on miss.
+    (if (ltf32 (absf32 d) 1e-8)
+      (then
+        (if (orb (ltf32 o mn) (gtf32 o mx))
+          (then (return (Vec2f 1.0 -1.0)))
+          (else (return (Vec2f tmin0 tmax0))))))
+    (let (w inv) (divf32 1.0 d))
+    (var t0 F32 (mulf32 (subf32 mn o) inv))
+    (var t1 F32 (mulf32 (subf32 mx o) inv))
+    (if (gtf32 t0 t1)
+      (then
+        (let (w sw) t0)
+        (assign t0 t1)
+        (assign t1 sw)))
+    (return (Vec2f (maxf32 tmin0 t0) (minf32 tmax0 t1)))))
+
+(fn ray_hit_aabb (params (w r Ray) (w b Aabb)) (ret (Opt F32))
+  (body
+    (let (w o) (get r origin)) (let (w d) (get r dir))
+    (let (w mn) (get b min)) (let (w mx) (get b max))
+    (let (w s0) (ray_slab_axis (get o x) (get d x) (get mn x) (get mx x) 0.0 1e30))
+    (if (gtf32 (get s0 x) (get s0 y)) (then (return None)))
+    (let (w s1) (ray_slab_axis (get o y) (get d y) (get mn y) (get mx y) (get s0 x) (get s0 y)))
+    (if (gtf32 (get s1 x) (get s1 y)) (then (return None)))
+    (let (w s2) (ray_slab_axis (get o z) (get d z) (get mn z) (get mx z) (get s1 x) (get s1 y)))
+    (if (gtf32 (get s2 x) (get s2 y)) (then (return None)))
+    (return (Some (get s2 x)))))
+
+; Moller-Trumbore ray-triangle intersection (returns hit distance t >= 0).
+(fn ray_hit_triangle (params (w r Ray) (w v0 Vec3f) (w v1 Vec3f) (w v2 Vec3f)) (ret (Opt F32))
+  (body
+    (let (w e1) (vec3f_sub v1 v0))
+    (let (w e2) (vec3f_sub v2 v0))
+    (let (w h) (vec3f_cross (get r dir) e2))
+    (let (w a) (vec3f_dot e1 h))
+    (if (ltf32 (absf32 a) 1e-7) (then (return None)))
+    (let (w f) (divf32 1.0 a))
+    (let (w s) (vec3f_sub (get r origin) v0))
+    (let (w u) (mulf32 f (vec3f_dot s h)))
+    (if (orb (ltf32 u 0.0) (gtf32 u 1.0)) (then (return None)))
+    (let (w q) (vec3f_cross s e1))
+    (let (w v) (mulf32 f (vec3f_dot (get r dir) q)))
+    (if (orb (ltf32 v 0.0) (gtf32 (addf32 u v) 1.0)) (then (return None)))
+    (let (w t) (mulf32 f (vec3f_dot e2 q)))
+    (if (gef32 t 0.0) (then (return (Some t))) (else (return None)))))

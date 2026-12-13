@@ -74,11 +74,51 @@
 (fn fs_read_all_file (params (inout f File) (inout out (DynBuf U8))) (ret Unit)
   (body
     (while true
-      (let (w ch) (io_read_byte f))
-      (let (w eof) (eq32 ch 256))
-      (if eof (then (break)) (else))
-      (let (w b8) (u32_to_u8 ch))
-      (dbuf_push out b8))))
+      (let (w got) (io_read_buf f out 65536))
+      (if (orb (eq32 got 0) (eq32 got 4294967295)) (then (break))))))
+
+; Reads an entire file into `out_buf` in bulk (reserving exact size when known).
+; Returns true on success, false if the file could not be opened or read.
+(fn fs_read_file_into (params (read path (DynBuf U8)) (inout out_buf (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 f) (io_open_read path))
+    (if (notb (io_is_valid f))
+      (then
+        (io_close f)
+        (return false)))
+    (let (w fsz) (io_file_size f))
+    (var ok Bool true)
+    (if (ne32 fsz 4294967295)
+      (then
+        (let (w base_len) (dbuf_len out_buf))
+        (if (gt32 fsz (sub32 4294967295 base_len))
+          (then (assign ok false))
+          (else
+            (if (gt32 fsz 0)
+              (then
+                (dbuf_reserve out_buf (add32 base_len fsz))
+                (var rem U32 fsz)
+                (while (gt32 rem 0)
+                  (let (w got) (io_read_buf f out_buf rem))
+                  (if (eq32 got 4294967295)
+                    (then (assign ok false) (break)))
+                  (if (eq32 got 0) (then (break)))
+                  (assign rem (sub32 rem got))))))))
+      (else
+        (while true
+          (let (w got) (io_read_buf f out_buf 1048576))
+          (if (eq32 got 4294967295)
+            (then (assign ok false) (break)))
+          (if (eq32 got 0) (then (break))))))
+    (io_close f)
+    (return ok)))
+
+(fn fs_read_file_into_str (params (w path Str) (inout out_buf (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (w ok) (fs_read_file_into (read pb) (inout out_buf)))
+    (dbuf_free pb)
+    (return ok)))
 
 (fn fs_write_file_buf (params (inout f File) (read data (DynBuf U8))) (ret ResUnit)
   (body
