@@ -9,3 +9,8 @@ __pycache__/
 .idea/
 *.swp
 *~
+examples/embedded/*/build/
+examples/embedded/*/.pio/
+examples/embedded/*/sdkconfig
+examples/embedded/*/sdkconfig.old
+examples/embedded/*/dependencies.lock

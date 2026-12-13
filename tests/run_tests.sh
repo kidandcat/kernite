@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=92
+TOTAL=93
 
 check_no_runtime() {
     local cfile="$1"
@@ -6391,6 +6391,27 @@ done
 "$KERNC" fmt --check "$ROOT/examples/ui_demo/demo.kn" >/dev/null
 "$KERNC" build "$ROOT/examples/ui_demo/demo.kn" -o "$OUT_DIR/ui_demo_only.c"
 compile_c "$OUT_DIR/ui_demo_only.c" "$OUT_DIR/ui_demo_only.o" "-c -Wextra -Wconversion -Wsign-conversion"
+
+# 93. embedded_test: ESP32 T-Display (std/ui + std/ui_sw RGB565 BE) & RP2040 zero-heap freestanding firmware cores
+unit_suite 93 embedded_test "4 passed, 0 failed" "embedded ESP32 T-Display (RGB565 BE) + RP2040 zero-heap freestanding firmware cores"
+"$KERNC" check "$ROOT/examples/embedded/esp32_tdisplay/tdisplay_ui.kn" >/dev/null
+"$KERNC" fmt --check "$ROOT/examples/embedded/esp32_tdisplay/tdisplay_ui.kn" >/dev/null
+"$KERNC" build "$ROOT/examples/embedded/esp32_tdisplay/tdisplay_ui.kn" -o "$OUT_DIR/esp32_tdisplay_only.c"
+if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/esp32_tdisplay_only.c" || grep -Fq "#include <stdio.h>" "$OUT_DIR/esp32_tdisplay_only.c"; then
+    echo "FAIL: esp32_tdisplay/tdisplay_ui.kn leaked POSIX or <stdio.h>" >&2
+    exit 1
+fi
+compile_c "$OUT_DIR/esp32_tdisplay_only.c" "$OUT_DIR/esp32_tdisplay_only.o" "-c -Wextra -Wconversion -Wsign-conversion"
+
+"$KERNC" check "$ROOT/examples/embedded/rp2040/rp2040_app.kn" >/dev/null
+"$KERNC" fmt --check "$ROOT/examples/embedded/rp2040/rp2040_app.kn" >/dev/null
+"$KERNC" build "$ROOT/examples/embedded/rp2040/rp2040_app.kn" -o "$OUT_DIR/rp2040_app_only.c"
+check_no_runtime "$OUT_DIR/rp2040_app_only.c"
+if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/rp2040_app_only.c"; then
+    echo "FAIL: rp2040/rp2040_app.kn leaked _POSIX_C_SOURCE" >&2
+    exit 1
+fi
+compile_c "$OUT_DIR/rp2040_app_only.c" "$OUT_DIR/rp2040_app_only.o" "-c -ffreestanding -Wextra -Wconversion -Wsign-conversion"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

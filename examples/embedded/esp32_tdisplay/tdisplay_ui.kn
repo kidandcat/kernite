@@ -1,0 +1,299 @@
+; Pure Kernite live UI for the LilyGO T-Display ESP32 (ST7789 240x135 RGB565).
+; Depends ONLY on std/str.kn, std/ui.kn, and std/ui_sw.kn:
+;   - 0 <stdio.h>, 0 POSIX, 0 GC/RC, 0 per-frame heap leaks
+;   - Reuses UiContext, UiFramebuffer (RGBA8888), and RGB565 (DynBuf U8) across frames.
+
+(import "../../../std/str.kn")
+(import "../../../std/ui.kn")
+(import "../../../std/ui_sw.kn")
+
+(const TDISPLAY_W U32 240)
+(const TDISPLAY_H U32 135)
+
+(struct TDisplayApp linear
+  (ctx UiContext)
+  (fb UiFramebuffer)
+  (rgb565 (DynBuf U8))
+  (tmp_buf (DynBuf U8))
+  (frame U32)
+  (progress U32)
+  (theme_idx U32)
+  (paused Bool)
+  (fps U32)
+  (render_ms U32)
+  (free_kb U32)
+  (btn1_presses U32)
+  (btn2_presses U32))
+
+(fn tdisplay_theme (params (w idx U32)) (ret UiTheme)
+  (body
+    (let (w base0) (ui_theme_dark))
+    (let (w base) (setf base0 font_size 8))
+    (let (w m) (mod32 idx 3))
+    (if (eq32 m 1)
+      (then
+        ; Amber Forge
+        (let (w t1) (setf base bg 0x16110BFF))
+        (let (w t2) (setf t1 surface 0x241B12FF))
+        (let (w t3) (setf t2 card_bg 0x1D160FFF))
+        (let (w t4) (setf t3 border 0x5C4024FF))
+        (let (w t5) (setf t4 accent 0xF59E0BFF))
+        (let (w t6) (setf t5 track_bg 0x362819FF))
+        (return t6)))
+    (if (eq32 m 2)
+      (then
+        ; Emerald Lab
+        (let (w t1) (setf base bg 0x0A1612FF))
+        (let (w t2) (setf t1 surface 0x122620FF))
+        (let (w t3) (setf t2 card_bg 0x0E1F1AFF))
+        (let (w t4) (setf t3 border 0x235243FF))
+        (let (w t5) (setf t4 accent 0x10B981FF))
+        (let (w t6) (setf t5 track_bg 0x1A382EFF))
+        (return t6)))
+    ; Midnight Cyan (default)
+    (let (w t1) (setf base bg 0x0B1120FF))
+    (let (w t2) (setf t1 surface 0x162238FF))
+    (let (w t3) (setf t2 card_bg 0x111A2EFF))
+    (let (w t4) (setf t3 border 0x2B4266FF))
+    (let (w t5) (setf t4 accent 0x38BDF8FF))
+    (let (w t6) (setf t5 track_bg 0x1E2E4AFF))
+    (return t6)))
+
+(fn tdisplay_theme_name (params (w idx U32)) (ret Str)
+  (body
+    (let (w m) (mod32 idx 3))
+    (if (eq32 m 1) (then (return "AMBER")))
+    (if (eq32 m 2) (then (return "MINT")))
+    (return "CYAN")))
+
+; 16-entry signed quarter/full sine table scaled to [-18, +18] for integer orbit animation.
+(fn tdisplay_sin16 (params (w step U32)) (ret I32)
+  (body
+    (let (w k) (mod32 step 16))
+    (if (eq32 k 0) (then (return 0)))
+    (if (eq32 k 1) (then (return 7)))
+    (if (eq32 k 2) (then (return 13)))
+    (if (eq32 k 3) (then (return 17)))
+    (if (eq32 k 4) (then (return 18)))
+    (if (eq32 k 5) (then (return 17)))
+    (if (eq32 k 6) (then (return 13)))
+    (if (eq32 k 7) (then (return 7)))
+    (if (eq32 k 8) (then (return 0)))
+    (if (eq32 k 9) (then (return -7)))
+    (if (eq32 k 10) (then (return -13)))
+    (if (eq32 k 11) (then (return -17)))
+    (if (eq32 k 12) (then (return -18)))
+    (if (eq32 k 13) (then (return -17)))
+    (if (eq32 k 14) (then (return -13)))
+    (return -7)))
+
+(fn tdisplay_cos16 (params (w step U32)) (ret I32)
+  (body
+    (return (tdisplay_sin16 (add32 step 4)))))
+
+; Initializes all linear UI, RGBA8888, and RGB565 buffers once.
+(fn tdisplay_init (params) (ret TDisplayApp)
+  (body
+    (let (1 ctx) (ui_new (cast I32 TDISPLAY_W) (cast I32 TDISPLAY_H)))
+    (let (1 fb) (ui_sw_fb_new TDISPLAY_W TDISPLAY_H))
+    (let (1 rgb) (dbuf_new U8 (mul32 (mul32 TDISPLAY_W TDISPLAY_H) 2)))
+    (let (1 tbuf) (dbuf_new U8 64))
+    (return (TDisplayApp
+        :ctx ctx
+        :fb fb
+        :rgb565 rgb
+        :tmp_buf tbuf
+        :frame 0
+        :progress 0
+        :theme_idx 0
+        :paused false
+        :fps 0
+        :render_ms 0
+        :free_kb 0
+        :btn1_presses 0
+        :btn2_presses 0))))
+
+; Deterministically frees every buffer owned by TDisplayApp.
+(fn tdisplay_free (params (1 app TDisplayApp)) (ret Unit)
+  (body
+    (unpack app (:ctx ctx :fb fb :rgb565 rgb :tmp_buf tbuf))
+    (dbuf_free tbuf)
+    (dbuf_free rgb)
+    (ui_sw_fb_free fb)
+    (ui_free ctx)))
+
+; Button 1 (GPIO 0): cycle color theme palette.
+(fn tdisplay_on_btn1 (params (inout app TDisplayApp)) (ret Unit)
+  (body
+    (set! app theme_idx (mod32 (add32 (get app theme_idx) 1) 3))
+    (set! app btn1_presses (add32 (get app btn1_presses) 1))))
+
+; Button 2 (GPIO 35): toggle animation pause.
+(fn tdisplay_on_btn2 (params (inout app TDisplayApp)) (ret Unit)
+  (body
+    (set! app paused (notb (get app paused)))
+    (set! app btn2_presses (add32 (get app btn2_presses) 1))))
+
+; Updates runtime telemetry displayed in the UI panel.
+(fn tdisplay_set_metrics (params (inout app TDisplayApp) (w fps U32) (w render_ms U32) (w free_kb U32)) (ret Unit)
+  (body
+    (set! app fps fps)
+    (set! app render_ms render_ms)
+    (set! app free_kb free_kb)))
+
+; Advances one tick, runs std/ui layout, rasterizes via std/ui_sw, and encodes
+; big-endian RGB565 into app.rgb565 (returns 64800 = 240 * 135 * 2 bytes).
+(fn tdisplay_step_and_render (params (inout app TDisplayApp)) (ret U32)
+  (body
+    (let (w next_frame) (add32 (get app frame) 1))
+    (set! app frame next_frame)
+    (if (notb (get app paused))
+      (then
+        (set! app progress (mod32 (add32 (get app progress) 3) 101))))
+
+    (let (w th) (tdisplay_theme (get app theme_idx)))
+    (ui_set_theme (inout (field app ctx)) th)
+    (ui_begin_frame (inout (field app ctx)))
+
+    ; Outer column fills 240x135
+    (let (w pg0) (ui_style_col 4 4))
+    (let (w pg1) (setf pg0 width (UiSizeGrow 1)))
+    (let (w pg2) (setf pg1 height (UiSizeGrow 1)))
+    (let (w pg3) (setf pg2 align UiAlignStretch))
+    (let (w pg4) (setf pg3 bg (get th bg)))
+    (let (w _pg) (ui_begin_column (inout (field app ctx)) pg4))
+
+    ; ---- Header bar ---------------------------------------------------------
+    (let (w hd0) (ui_style_row 4 3))
+    (let (w hd1) (setf hd0 width (UiSizeGrow 1)))
+    (let (w hd2) (setf hd1 align UiAlignCenter))
+    (let (w hd3) (setf hd2 bg (get th surface)))
+    (let (w hd4) (setf hd3 border_color (get th border)))
+    (let (w hd5) (setf hd4 border_width 1))
+    (let (w hd6) (setf hd5 radius 4))
+    (let (w _hd) (ui_begin_box (inout (field app ctx)) (ui_id "hdr") hd6))
+    (let (w _title) (ui_text_styled (inout (field app ctx)) "Kernite 0.10" (get th accent) 8))
+    (let (w _sp) (ui_spacer (inout (field app ctx)) 1))
+    (if (get app paused)
+      (then (let (w _b) (ui_badge (inout (field app ctx)) "HOLD" 0x92400EFF 0xFEF3C7FF)))
+      (else (let (w _b) (ui_badge (inout (field app ctx)) "LIVE" 0x065F46FF 0xD1FAE5FF))))
+    (let (w _b2) (ui_badge (inout (field app ctx)) "ESP32" (get th border) (get th text)))
+    (ui_end (inout (field app ctx)))
+
+    ; ---- Middle row: telemetry card + live vector radar canvas --------------
+    (let (w mid0) (ui_style_row 4 0))
+    (let (w mid1) (setf mid0 width (UiSizeGrow 1)))
+    (let (w mid2) (setf mid1 height (UiSizeGrow 1)))
+    (let (w mid3) (setf mid2 align UiAlignStretch))
+    (let (w _mid) (ui_begin_row (inout (field app ctx)) mid3))
+
+    ; Left telemetry card
+    (let (w lc0) (ui_style_col 4 5))
+    (let (w lc1) (setf lc0 width (UiSizeGrow 1)))
+    (let (w lc2) (setf lc1 height (UiSizeGrow 1)))
+    (let (w lc3) (setf lc2 align UiAlignStretch))
+    (let (w lc4) (setf lc3 bg (get th card_bg)))
+    (let (w lc5) (setf lc4 border_color (get th border)))
+    (let (w lc6) (setf lc5 border_width 1))
+    (let (w lc7) (setf lc6 radius 4))
+    (let (w _lc) (ui_begin_box (inout (field app ctx)) (ui_id "card") lc7))
+
+    ; Card header row: mode + percent
+    (let (w cr0) (ui_style_row 4 0))
+    (let (w cr1) (setf cr0 width (UiSizeGrow 1)))
+    (let (w cr2) (setf cr1 align UiAlignCenter))
+    (let (w _cr) (ui_begin_row (inout (field app ctx)) cr2))
+    (let (w _lbl) (ui_text_styled (inout (field app ctx)) (tdisplay_theme_name (get app theme_idx)) (get th accent) 8))
+    (let (w _csp) (ui_spacer (inout (field app ctx)) 1))
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_u32 (inout (field app tmp_buf)) (get app progress))
+    (dbuf_push (field app tmp_buf) '%')
+    (let (w _pct) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+    (ui_end (inout (field app ctx)))
+
+    ; Animated progress bar
+    (let (w _pb) (ui_progress (inout (field app ctx)) (get app progress) 100 (UiSizeGrow 1) 10))
+
+    ; FPS & Frame line
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "FPS:")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app fps))
+    (buf_push_str (inout (field app tmp_buf)) " #")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app frame))
+    (let (w _l1) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+
+    ; Free heap & frame time line
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "RAM:")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app free_kb))
+    (buf_push_str (inout (field app tmp_buf)) "K ")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app render_ms))
+    (buf_push_str (inout (field app tmp_buf)) "ms")
+    (let (w _l2) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+
+    ; Hardware button counters
+    (dbuf_clear (field app tmp_buf))
+    (buf_push_str (inout (field app tmp_buf)) "B0:")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app btn1_presses))
+    (buf_push_str (inout (field app tmp_buf)) " B35:")
+    (buf_push_u32 (inout (field app tmp_buf)) (get app btn2_presses))
+    (let (w _l3) (ui_text_buf (inout (field app ctx)) (read (field app tmp_buf))))
+
+    (ui_end (inout (field app ctx)))
+
+    ; Right live 2D vector canvas (68px wide)
+    (let (w cv0) (ui_style_default))
+    (let (w cv1) (setf cv0 width (UiSizeFixed 68)))
+    (let (w cv2) (setf cv1 height (UiSizeGrow 1)))
+    (let (w cv3) (setf cv2 bg (get th card_bg)))
+    (let (w cv4) (setf cv3 border_color (get th border)))
+    (let (w cv5) (setf cv4 border_width 1))
+    (let (w cv6) (setf cv5 radius 4))
+    (let (w cr) (ui_begin_canvas (inout (field app ctx)) (ui_id "radar") cv6))
+    (var cx I32 34)
+    (var cy I32 41)
+    (if (gti32 (get cr width) 0) (then (assign cx (divi32 (get cr width) 2))))
+    (if (gti32 (get cr height) 0) (then (assign cy (divi32 (get cr height) 2))))
+    (ui_canvas_circle (inout (field app ctx)) cx cy 25 (get th border) 1)
+    (ui_canvas_circle (inout (field app ctx)) cx cy 14 (get th track_bg) 1)
+    (ui_canvas_line (inout (field app ctx)) (subi32 cx 25) cy (addi32 cx 25) cy (get th track_bg) 1)
+    (ui_canvas_line (inout (field app ctx)) cx (subi32 cy 25) cx (addi32 cy 25) (get th track_bg) 1)
+    (let (w phase) (div32 (get app progress) 6))
+    (let (w ox) (addi32 cx (tdisplay_cos16 phase)))
+    (let (w oy) (addi32 cy (tdisplay_sin16 phase)))
+    (ui_canvas_line (inout (field app ctx)) cx cy ox oy (get th accent) 2)
+    (ui_canvas_fill_circle (inout (field app ctx)) ox oy 4 (get th accent))
+    (ui_canvas_fill_circle (inout (field app ctx)) cx cy 3 (get th text))
+    (ui_end_canvas (inout (field app ctx)))
+
+    (ui_end (inout (field app ctx)))
+
+    ; ---- Footer status bar --------------------------------------------------
+    (let (w ft0) (ui_style_row 4 3))
+    (let (w ft1) (setf ft0 width (UiSizeGrow 1)))
+    (let (w ft2) (setf ft1 bg (get th surface)))
+    (let (w ft3) (setf ft2 radius 3))
+    (let (w _ft) (ui_begin_box (inout (field app ctx)) (ui_id "ftr") ft3))
+    (let (w _ftt) (ui_text_styled (inout (field app ctx)) "std/ui + ui_sw | RGB565 BE" (get th text_muted) 8))
+    (ui_end (inout (field app ctx)))
+
+    (ui_end (inout (field app ctx)))
+    (ui_end_frame (inout (field app ctx)))
+
+    ; Software rasterization -> big-endian RGB565 (ST7789 SPI wire order)
+    (ui_sw_fb_clear (inout (field app fb)) (get th bg))
+    (ui_sw_render (read (field app ctx)) (inout (field app fb)))
+    (dbuf_clear (field app rgb565))
+    (ui_sw_fb_to_rgb565_be (read (field app fb)) (inout (field app rgb565)))
+    (return (dbuf_len (field app rgb565)))))
+
+; Fast additive/rotate checksum over the RGB565 frame for serial verification.
+(fn tdisplay_rgb565_checksum (params (read app TDisplayApp)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field app rgb565)))
+    (var h U32 2166136261)
+    (var i U32 0)
+    (while (lt32 i n)
+      (assign h (mul32 (xor32 h (u8_to_u32 (dbuf_get (field app rgb565) i))) 16777619))
+      (assign i (add32 i 16)))
+    (return h)))

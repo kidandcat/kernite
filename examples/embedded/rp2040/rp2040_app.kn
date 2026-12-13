@@ -1,0 +1,170 @@
+; Pure freestanding Kernite firmware core for RP2040 (ARM Cortex-M0+).
+; Zero heap, zero <stdlib.h>, zero <stdio.h>, zero POSIX, zero GC/RC:
+; the emitted C99 file includes ONLY <stdint.h> and <stdbool.h>.
+;
+; Demonstrates:
+;   - Linear peripheral state handle (Rp2040Node) that cannot be aliased or dropped
+;   - Static zero-heap bounds-verified ring buffer passed as (inout (Array 16 U32))
+;   - Deterministic LED pattern generator (Heartbeat, Fast, Slow, SOS)
+;   - Pure Kernite CRC-16/CCITT-FALSE telemetry integrity check
+;   - Single-byte USB-CDC / UART command decoder ('m' mode, 'p' pause, 'r' reset, 's' status)
+
+(const RP_RING_LEN U32 16)
+
+(const RP_MODE_HEARTBEAT U32 0)
+(const RP_MODE_FAST U32 1)
+(const RP_MODE_SLOW U32 2)
+(const RP_MODE_SOS U32 3)
+
+(const RP_CMD_NONE U32 0)
+(const RP_CMD_MODE U32 1)
+(const RP_CMD_PAUSE U32 2)
+(const RP_CMD_RESET U32 3)
+(const RP_CMD_STATUS U32 4)
+
+(struct Rp2040Node linear
+  (ticks U32)
+  (uptime_ms U32)
+  (mode U32)
+  (paused Bool)
+  (led_on Bool)
+  (toggles U32)
+  (ring_pos U32)
+  (ring_count U32)
+  (last_crc16 U16))
+
+; Initializes a fresh linear RP2040 firmware state and clears the static ring buffer.
+(fn rp2040_init (params (inout samples (Array 16 U32))) (ret Rp2040Node)
+  (body
+    (for (i 16)
+      (arr_set samples i 0))
+    (let (1 n) (Rp2040Node
+        :ticks 0
+        :uptime_ms 0
+        :mode RP_MODE_HEARTBEAT
+        :paused false
+        :led_on false
+        :toggles 0
+        :ring_pos 0
+        :ring_count 0
+        :last_crc16 65535))
+    (return n)))
+
+; Consumes the linear handle at shutdown and returns total LED toggles.
+(fn rp2040_shutdown (params (1 node Rp2040Node)) (ret U32)
+  (body
+    (let (w t) (get node toggles))
+    (consume node)
+    (return t)))
+
+; Updates a CRC-16/CCITT-FALSE accumulator with one byte (poly 0x1021).
+(fn rp2040_crc16_byte (params (w crc U16) (w b U8)) (ret U16)
+  (body
+    (var c U16 (xor16 crc (shl16 (cast U16 b) 8)))
+    (for (bit 0..8)
+      (if (ne16 (and16 c 32768) 0)
+        (then (assign c (xor16 (shl16 c 1) 4129)))
+        (else (assign c (shl16 c 1)))))
+    (return c)))
+
+; Computes CRC-16/CCITT-FALSE across all 16 fixed ring entries (big-endian bytes).
+(fn rp2040_ring_crc16 (params (read samples (Array 16 U32))) (ret U16)
+  (body
+    (var crc U16 65535)
+    (for (i 16)
+      (let (w v) (arr_get samples i))
+      (assign crc (rp2040_crc16_byte crc (u32_to_u8 (and32 (shr32 v 24) 255))))
+      (assign crc (rp2040_crc16_byte crc (u32_to_u8 (and32 (shr32 v 16) 255))))
+      (assign crc (rp2040_crc16_byte crc (u32_to_u8 (and32 (shr32 v 8) 255))))
+      (assign crc (rp2040_crc16_byte crc (u32_to_u8 (and32 v 255)))))
+    (return crc)))
+
+; Computes the integer average of recorded samples in the ring buffer.
+(fn rp2040_ring_avg (params (read node Rp2040Node) (read samples (Array 16 U32))) (ret U32)
+  (body
+    (let (w cnt) (get node ring_count))
+    (if (eq32 cnt 0) (then (return 0)))
+    (var sum U32 0)
+    (for (i 16)
+      (assign sum (add32 sum (arr_get samples i))))
+    (return (div32 sum cnt))))
+
+; Computes the LED state for the current mode and millisecond phase.
+(fn rp2040_eval_led (params (w mode U32) (w ms U32)) (ret Bool)
+  (body
+    (if (eq32 mode RP_MODE_FAST)
+      (then
+        (return (lt32 (mod32 ms 250) 125))))
+    (if (eq32 mode RP_MODE_SLOW)
+      (then
+        (return (lt32 (mod32 ms 1000) 500))))
+    (if (eq32 mode RP_MODE_SOS)
+      (then
+        ; 24-slot Morse SOS (... --- ...) at 120ms per slot
+        (let (w slot) (mod32 (div32 ms 120) 24))
+        (if (orb (eq32 slot 0) (orb (eq32 slot 2) (eq32 slot 4)))
+          (then (return true)))
+        (if (orb (eq32 slot 7) (orb (eq32 slot 8) (orb (eq32 slot 10) (eq32 slot 11))))
+          (then (return true)))
+        (if (orb (eq32 slot 13) (eq32 slot 14))
+          (then (return true)))
+        (if (orb (eq32 slot 17) (orb (eq32 slot 19) (eq32 slot 21)))
+          (then (return true)))
+        (return false)))
+    ; Default: double-pulse heartbeat every 1000ms
+    (let (w phase) (mod32 ms 1000))
+    (if (lt32 phase 90) (then (return true)))
+    (if (andb (ge32 phase 180) (lt32 phase 270)) (then (return true)))
+    (return false)))
+
+; Advances the firmware by `dt_ms` milliseconds with a new ADC/telemetry sample.
+; Returns the desired hardware LED level (true = ON, false = OFF).
+(fn rp2040_step (params (inout node Rp2040Node) (inout samples (Array 16 U32)) (w dt_ms U32) (w sample U32)) (ret Bool)
+  (body
+    (set! node ticks (add32 (get node ticks) 1))
+    (set! node uptime_ms (add32 (get node uptime_ms) dt_ms))
+    ; Record sample into fixed 16-slot ring buffer
+    (let (w idx) (mod32 (get node ring_pos) RP_RING_LEN))
+    (for (i 16)
+      (if (eq32 (fin_to_u32 i) idx)
+        (then (arr_set samples i sample))))
+    (set! node ring_pos (mod32 (add32 idx 1) RP_RING_LEN))
+    (if (lt32 (get node ring_count) RP_RING_LEN)
+      (then (set! node ring_count (add32 (get node ring_count) 1))))
+    (set! node last_crc16 (rp2040_ring_crc16 (read samples)))
+
+    (var want Bool (get node led_on))
+    (if (notb (get node paused))
+      (then (assign want (rp2040_eval_led (get node mode) (get node uptime_ms)))))
+    (let (w prev) (get node led_on))
+    (let (w changed) (orb (andb want (notb prev)) (andb (notb want) prev)))
+    (if changed
+      (then
+        (set! node led_on want)
+        (set! node toggles (add32 (get node toggles) 1))))
+    (return (get node led_on))))
+
+; Decodes one ASCII command byte received over USB-CDC / UART.
+(fn rp2040_on_cmd (params (inout node Rp2040Node) (inout samples (Array 16 U32)) (w ch U8)) (ret U32)
+  (body
+    (if (orb (eq8 ch 'm') (eq8 ch 'M'))
+      (then
+        (set! node mode (mod32 (add32 (get node mode) 1) 4))
+        (return RP_CMD_MODE)))
+    (if (orb (eq8 ch 'p') (eq8 ch 'P'))
+      (then
+        (set! node paused (notb (get node paused)))
+        (return RP_CMD_PAUSE)))
+    (if (orb (eq8 ch 'r') (eq8 ch 'R'))
+      (then
+        (set! node ticks 0)
+        (set! node toggles 0)
+        (set! node ring_pos 0)
+        (set! node ring_count 0)
+        (for (i 16)
+          (arr_set samples i 0))
+        (set! node last_crc16 (rp2040_ring_crc16 (read samples)))
+        (return RP_CMD_RESET)))
+    (if (orb (eq8 ch 's') (orb (eq8 ch 'S') (eq8 ch '?')))
+      (then (return RP_CMD_STATUS)))
+    (return RP_CMD_NONE)))
