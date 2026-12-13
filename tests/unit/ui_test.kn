@@ -650,3 +650,73 @@
     (if (notb moved) (then (return false)))
     (if (lef64 (get cam zoom) 1.05) (then (return false)))
     (return true)))
+
+; 9. Arcs, gradient rects, filled triangles, styled text flags, and absolute hitboxes.
+(fn test_ui_arc_gradient_triangle_and_hitbox (params) (ret Bool)
+  (body
+    (if (ne32 (draw_cmd_kind_id DrawCmdArc) 9) (then (return false)))
+    (if (ne32 (draw_cmd_kind_id DrawCmdGradientRect) 10) (then (return false)))
+    (if (ne32 (draw_cmd_kind_id DrawCmdTriangle) 11) (then (return false)))
+
+    (let (1 cmds) (dbuf_new DrawCmd 16))
+    (let (1 pool) (dbuf_new U8 16))
+    (let (1 fb) (ui_sw_fb_new 100 100))
+    (defer (ui_sw_fb_free fb) (dbuf_free pool) (dbuf_free cmds))
+    (ui_sw_fb_clear (inout fb) 0x000000FF)
+
+    ; Top-half clockwise arc centered at (30,30), radius 15, thickness 4: start 180 deg -> sweep 180 deg (top arch: y <= 30)
+    (dbuf_push cmds (draw_cmd_arc 30 30 15 1800 1800 0xFF0000FF 4))
+    ; Vertical gradient rect at (55, 10, 30, 40) from white to black
+    (dbuf_push cmds (draw_cmd_gradient_rect 55 10 30 40 0xFFFFFFFF 0x000000FF 0 0))
+    ; Filled triangle at bottom-left: (10,90), (40,90), (25,60) green
+    (dbuf_push cmds (draw_cmd_triangle 10 90 40 90 25 60 0x00FF00FF))
+
+    (ui_sw_render_cmds (read cmds) (read pool) (inout fb))
+
+    ; Arc top midpoint (30, 17) must be red; bottom midpoint (30, 43) must stay black; center (30,30) black
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 30 17) 0xFF0000FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 30 43) 0x000000FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 30 30) 0x000000FF) (then (return false)))
+
+    ; Gradient top row (60,10) brighter than middle (60,30) brighter than bottom (60,49)
+    (let (w g_top) (ui_color_r (ui_sw_fb_get_pixel (read fb) 60 10)))
+    (let (w g_mid) (ui_color_r (ui_sw_fb_get_pixel (read fb) 60 30)))
+    (let (w g_bot) (ui_color_r (ui_sw_fb_get_pixel (read fb) 60 49)))
+    (if (notb (andb (gt8 g_top g_mid) (gt8 g_mid g_bot))) (then (return false)))
+
+    ; Triangle interior (25, 80) green; outside (12, 65) black
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 25 80) 0x00FF00FF) (then (return false)))
+    (if (ne32 (ui_sw_fb_get_pixel (read fb) 12 65) 0x000000FF) (then (return false)))
+
+    ; Verify ui_hitbox absolute positioning + click dispatch + canvas forwarding
+    (let (1 ctx) (ui_new 400 300))
+    (defer (ui_free ctx))
+    (let (w bid) (ui_id "abs_btn"))
+    (let (w st0) (ui_style_default))
+    (let (w st1) (setf st0 layout UiLayoutStack))
+    (let (w st2) (setf st1 width (UiSizeGrow 1)))
+    (let (w st3) (setf st2 height (UiSizeGrow 1)))
+
+    ; Frame 1: lay out canvas + absolute hitbox at (120, 80, 60, 30)
+    (ui_begin_frame (inout ctx))
+    (let (w _root) (ui_begin_box (inout ctx) (ui_id "hud_root") st3))
+    (let (w _cr) (ui_begin_canvas (inout ctx) (ui_id "hud_cv") st3))
+    (ui_canvas_arc (inout ctx) 50 50 20 2700 1800 0xF0B24AFF 3)
+    (ui_canvas_gradient_rect (inout ctx) 10 10 80 20 0xFFFFFFFF 0x101010FF 4 0)
+    (ui_canvas_triangle (inout ctx) 10 10 20 10 15 20 0xE2483CFF)
+    (ui_canvas_text_styled (inout ctx) 10 40 120 20 "Ashreach" 0xFFFFFFFF 16 (ui_text_style 2 UI_TEXT_SHADOW))
+    (ui_end_canvas (inout ctx))
+    (let (w _c0) (ui_hitbox (inout ctx) bid 120 80 60 30))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+
+    ; Click inside (140, 95) -> Frame 2 must report click!
+    (ui_push_event (inout ctx) (ui_event_pointer_move 140 95))
+    (ui_push_event (inout ctx) (ui_event_pointer_down 140 95 UI_BUTTON_LEFT))
+    (ui_push_event (inout ctx) (ui_event_pointer_up 140 95 UI_BUTTON_LEFT))
+    (ui_begin_frame (inout ctx))
+    (let (w _root2) (ui_begin_box (inout ctx) (ui_id "hud_root") st3))
+    (let (w clicked) (ui_hitbox (inout ctx) bid 120 80 60 30))
+    (ui_end (inout ctx))
+    (ui_end_frame (inout ctx))
+    (return clicked)))

@@ -43,6 +43,18 @@
 (const UI_FLAG_CHECKED U32 16)
 (const UI_FLAG_PLACEHOLDER U32 32)
 (const UI_FLAG_CANVAS U32 64)
+(const UI_FLAG_ABSOLUTE U32 128)
+
+; Styled text flags packed into DrawCmdText.radius (0 = backwards-compatible default)
+(const UI_TEXT_FONT_MASK U32 15)
+(const UI_TEXT_SHADOW U32 16)
+(const UI_TEXT_HALO U32 32)
+(const UI_TEXT_ALIGN_CENTER U32 64)
+(const UI_TEXT_ALIGN_RIGHT U32 128)
+(const UI_TEXT_TRACKED U32 256)
+
+(fn ui_text_style (params (w font_id U32) (w flags U32)) (ret U32)
+  (body (return (or32 (and32 font_id UI_TEXT_FONT_MASK) flags))))
 
 ; ---- Color helpers (packed 0xRRGGBBAA) --------------------------------------
 
@@ -367,7 +379,10 @@
   (DrawCmdImage)
   (DrawCmdLine)
   (DrawCmdFillCircle)
-  (DrawCmdCircle))
+  (DrawCmdCircle)
+  (DrawCmdArc)
+  (DrawCmdGradientRect)
+  (DrawCmdTriangle))
 
 (fn draw_cmd_kind_id (params (w k DrawCmdKind)) (ret U32)
   (body
@@ -380,7 +395,10 @@
       (DrawCmdImage (return 5))
       (DrawCmdLine (return 6))
       (DrawCmdFillCircle (return 7))
-      (DrawCmdCircle (return 8)))))
+      (DrawCmdCircle (return 8))
+      (DrawCmdArc (return 9))
+      (DrawCmdGradientRect (return 10))
+      (DrawCmdTriangle (return 11)))))
 
 ; Flat POD drawing command emitted by std/ui.kn and consumed by any backend
 ; (std/ui_sw.kn, Sokol Metal/GL/WASM, or future native Kernite GPU backends).
@@ -445,6 +463,30 @@
     (var t U32 thickness)
     (if (eq32 t 0) (then (assign t 1)))
     (return (DrawCmd DrawCmdCircle cx cy 0 0 color radius t 0 0))))
+
+; Styled text command: radius carries packed font_id | UI_TEXT_* flags.
+(fn draw_cmd_text_styled (params (w x I32) (w y I32) (w width I32) (w height I32) (w color U32) (w font_size U32) (w style_flags U32) (w off U32) (w len U32)) (ret DrawCmd)
+  (body
+    (return (DrawCmd DrawCmdText x y width height color style_flags font_size off len))))
+
+; Stroked circular arc centered at (cx, cy). Angles in tenths of a degree
+; (0 = +X right, 900 = +Y down, 2700 = -Y top/12 o'clock; sweep_deg10 clockwise).
+(fn draw_cmd_arc (params (w cx I32) (w cy I32) (w radius U32) (w start_deg10 I32) (w sweep_deg10 I32) (w color U32) (w thickness U32)) (ret DrawCmd)
+  (body
+    (var t U32 thickness)
+    (if (eq32 t 0) (then (assign t 1)))
+    (return (DrawCmd DrawCmdArc cx cy start_deg10 sweep_deg10 color radius t 0 0))))
+
+; Filled rounded rectangle with linear gradient from color_a to color_b.
+; flags: 0 = vertical (top->bottom), 1 = horizontal (left->right).
+(fn draw_cmd_gradient_rect (params (w x I32) (w y I32) (w width I32) (w height I32) (w color_a U32) (w color_b U32) (w radius U32) (w flags U32)) (ret DrawCmd)
+  (body
+    (return (DrawCmd DrawCmdGradientRect x y width height color_a radius 0 color_b flags))))
+
+; Filled triangle with vertices (x0, y0), (x1, y1), (x2, y2).
+(fn draw_cmd_triangle (params (w x0 I32) (w y0 I32) (w x1 I32) (w y1 I32) (w x2 I32) (w y2 I32) (w color U32)) (ret DrawCmd)
+  (body
+    (return (DrawCmd DrawCmdTriangle x0 y0 x1 y1 color 0 0 (cast U32 x2) (cast U32 y2)))))
 
 ; ---- Normalized input events (UiEvent contract) -----------------------------
 
@@ -1716,6 +1758,51 @@
     (let (w th) (ui_char_height font_size))
     (ui_canvas_push_cmd (inout ctx) (draw_cmd_text x y tw th color font_size off len))))
 
+(fn ui_canvas_arc (params (inout ctx UiContext) (w cx I32) (w cy I32) (w radius U32) (w start_deg10 I32) (w sweep_deg10 I32) (w color U32) (w thickness U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_arc cx cy radius start_deg10 sweep_deg10 color thickness))))
+
+(fn ui_canvas_gradient_rect (params (inout ctx UiContext) (w x I32) (w y I32) (w width I32) (w height I32) (w color_a U32) (w color_b U32) (w radius U32) (w flags U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_gradient_rect x y width height color_a color_b radius flags))))
+
+(fn ui_canvas_triangle (params (inout ctx UiContext) (w x0 I32) (w y0 I32) (w x1 I32) (w y1 I32) (w x2 I32) (w y2 I32) (w color U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_triangle x0 y0 x1 y1 x2 y2 color))))
+
+(fn ui_canvas_image (params (inout ctx UiContext) (w x I32) (w y I32) (w width I32) (w height I32) (w tint U32) (w image_id U32) (w flags U32)) (ret Unit)
+  (body
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_image x y width height tint image_id flags))))
+
+(fn ui_canvas_text_styled (params (inout ctx UiContext) (w x I32) (w y I32) (w width I32) (w height I32) (w s Str) (w color U32) (w font_size U32) (w style_flags U32)) (ret Unit)
+  (body
+    (let (w off) (dbuf_len (field ctx canvas_texts)))
+    (buf_push_str (inout (field ctx canvas_texts)) s)
+    (let (w len) (sub32 (dbuf_len (field ctx canvas_texts)) off))
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_text_styled x y width height color font_size style_flags off len))))
+
+(fn ui_canvas_text_styled_buf (params (inout ctx UiContext) (w x I32) (w y I32) (w width I32) (w height I32) (read b (DynBuf U8)) (w color U32) (w font_size U32) (w style_flags U32)) (ret Unit)
+  (body
+    (let (w off) (dbuf_len (field ctx canvas_texts)))
+    (buf_push_buf (inout (field ctx canvas_texts)) (read b))
+    (let (w len) (sub32 (dbuf_len (field ctx canvas_texts)) off))
+    (ui_canvas_push_cmd (inout ctx) (draw_cmd_text_styled x y width height color font_size style_flags off len))))
+
+; Invisible interactive hitbox positioned absolutely inside a UiLayoutStack parent.
+; Returns true on the frame it is clicked; supports ui_is_hovered and ui_is_active.
+(fn ui_hitbox (params (inout ctx UiContext) (w id U32) (w x I32) (w y I32) (w width I32) (w height I32)) (ret Bool)
+  (body
+    (let (w s0) (ui_style_default))
+    (let (w s1) (setf s0 width (UiSizeFixed (ui_i32_max width 0))))
+    (let (w s2) (setf s1 height (UiSizeFixed (ui_i32_max height 0))))
+    (let (w flags) (or32 UI_FLAG_INTERACTIVE UI_FLAG_ABSOLUTE))
+    (let (w _idx) (ui_add_node (inout ctx) UiNodeBox id flags s2 (StrSpan 0 0) (cast U32 x) (cast U32 y)))
+    (if (ui_was_clicked (read ctx) id)
+      (then
+        (set! ctx clicked_id 0)
+        (return true)))
+    (return false)))
+
 ; Camera state for pan + zoom inside a 2D CAD canvas.
 (struct UiCanvasCamera
   (pan_x F64)
@@ -1910,13 +1997,19 @@
               (then (assign cw (ui_apply_constraints iw (get cst min_w) (get cst max_w)))))
             (if (ui_size_is_grow (get cst height))
               (then (assign ch_h (ui_apply_constraints ih (get cst min_h) (get cst max_h)))))
-            (var ox I32 0)
-            (match (get st justify)
-              (UiJustifyCenter (assign ox (divi32 (ui_i32_max 0 (subi32 iw cw)) 2)))
-              (UiJustifyEnd (assign ox (ui_i32_max 0 (subi32 iw cw))))
-              (_))
-            (let (w oy) (ui_align_offset (get st align) ih ch_h))
-            (dbuf_set (field ctx nodes) ch (setf cn rect (UiRect (addi32 ix ox) (addi32 iy oy) cw ch_h)))
+            (if (ne32 (and32 (get cn flags) UI_FLAG_ABSOLUTE) 0)
+              (then
+                (let (w ax) (addi32 ix (cast I32 (get cn val_a))))
+                (let (w ay) (addi32 iy (cast I32 (get cn val_b))))
+                (dbuf_set (field ctx nodes) ch (setf cn rect (UiRect ax ay cw ch_h))))
+              (else
+                (var ox I32 0)
+                (match (get st justify)
+                  (UiJustifyCenter (assign ox (divi32 (ui_i32_max 0 (subi32 iw cw)) 2)))
+                  (UiJustifyEnd (assign ox (ui_i32_max 0 (subi32 iw cw))))
+                  (_))
+                (let (w oy) (ui_align_offset (get st align) ih ch_h))
+                (dbuf_set (field ctx nodes) ch (setf cn rect (UiRect (addi32 ix ox) (addi32 iy oy) cw ch_h)))))
             (assign ch (get cn next_sibling))))
         (UiLayoutRow
           (let (w cnt) (cast I32 (get nd child_count)))
@@ -2221,13 +2314,14 @@
             (let (w ch) (dbuf_get (field ctx canvas_texts) (add32 src_off ti)))
             (dbuf_push (field ctx text_pool) ch))
           (dbuf_push (field ctx cmds)
-            (draw_cmd_text
+            (draw_cmd_text_styled
               (addi32 rx (get cmd x))
               (addi32 ry (get cmd y))
               (get cmd width)
               (get cmd height)
               (get cmd color)
               (get cmd thickness)
+              (get cmd radius)
               out_off
               src_len)))
         (DrawCmdRect
@@ -2267,7 +2361,38 @@
               (get cmd height)
               (get cmd color)
               (get cmd data_off)
-              (get cmd data_len))))))))
+              (get cmd data_len))))
+        (DrawCmdArc
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_arc
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd radius)
+              (get cmd width)
+              (get cmd height)
+              (get cmd color)
+              (get cmd thickness))))
+        (DrawCmdGradientRect
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_gradient_rect
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (get cmd width)
+              (get cmd height)
+              (get cmd color)
+              (get cmd data_off)
+              (get cmd radius)
+              (get cmd data_len))))
+        (DrawCmdTriangle
+          (dbuf_push (field ctx cmds)
+            (draw_cmd_triangle
+              (addi32 rx (get cmd x))
+              (addi32 ry (get cmd y))
+              (addi32 rx (get cmd width))
+              (addi32 ry (get cmd height))
+              (addi32 rx (cast I32 (get cmd data_off)))
+              (addi32 ry (cast I32 (get cmd data_len)))
+              (get cmd color))))))))
 
 (fn ui_paint_node_exit (params (inout ctx UiContext) (w idx U32)) (ret Unit)
   (body

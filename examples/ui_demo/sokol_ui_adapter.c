@@ -348,6 +348,15 @@ static void on_frame(void) {
             case DrawCmdKind_DrawCmdCircle:
                 push_circle_ring((float)c.x, (float)c.y, (float)c.radius, (float)c.thickness, c.color);
                 break;
+            case DrawCmdKind_DrawCmdArc:
+                push_circle_ring((float)c.x, (float)c.y, (float)c.radius, (float)c.thickness, c.color);
+                break;
+            case DrawCmdKind_DrawCmdGradientRect:
+                push_solid((float)c.x, (float)c.y, (float)c.width, (float)c.height, c.color);
+                break;
+            case DrawCmdKind_DrawCmdTriangle:
+                push_solid((float)c.x, (float)c.y, 1.0f, 1.0f, c.color);
+                break;
         }
     }
     if (g.nruns > 0u) g.runs[g.nruns - 1u].count = g.nverts - g.runs[g.nruns - 1u].base;
