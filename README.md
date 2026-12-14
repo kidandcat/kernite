@@ -10,16 +10,16 @@
 ## Overview
 
 * **Self-hosted C99 seed (`bootstrap/kernc.c`)**: builds `stage0` directly with any ISO C99 compiler (`cc`, `gcc`, `clang`, or `zig cc`) with zero external toolchain dependencies;
-* **Self-hosted compiler & unified toolchain (`selfhost/`, 13 modules, 26,706 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
-* **Built-in standard library (`std/`, 30 modules, 29,143 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
+* **Self-hosted compiler & unified toolchain (`selfhost/`, 13 modules, 29,304 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
+* **Built-in standard library (`std/`, 32 modules, 33,328 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
 * **Type- & hardware-hardened constant-time cryptography (`(Secret T)`, `with_hardware_dit`, `asm_ct`, `E0901`)**: compile-time taint tracking rejects branching (`if`/`while`/`match`/`for`), memory indexing (`at`/`dbuf_get`/`arr_get`), division/modulo, secret shift counts, and implicit public leaks on `(Secret U8|U16|U32|U64)` and `(DynBuf (Secret U8))`, complemented by `(with_hardware_dit body...)` (ARMv8.4-A `PSTATE.DIT` `mrs`/`msr dit, #1` with LIFO restore on every exit including `return`/`break`/`continue`/`try`/`thread_trap`, `lfence` on `x86_64`, and pure C99 fallback), compile-time whitelisted ARM64 DIT `(asm_ct ...)` blocks (powering 5×51-bit `Field25519` `fe_mul`/`fe_sq`/`fe_cswap`/`fe_cmov` with zero heap and ~40–50× X25519 speedup), branchless `ct_barrier`/`ct_eq`/`ct_ne`/`ct_lt`/`ct_is_zero`/`ct_select`/`ct_cmov`, and DSE-immune `secure_zero`;
-* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **1,923,062 bytes**, SHA-256 `babdee696c324743a1147b0c79dde119e84287c5869bb772e9e4dd4a39a2c8a1`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **2,179,940 bytes**, SHA-256 `6361ca03d1281e39168ebd27fbf635bc9af7ef76e2104ccdba060f04668d85fe`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Core capabilities:
 
 * **Regular S-expression syntax** with automatic A-Normal Form flattening for nested calls, string (`"..."`) and character (`'a'`) literals, and `(import "...")` with path normalization and diamond deduplication;
 * **Dependent types & compile-time proofs** (`Nat`, `Vec n a`, `Fin n`, `Array n a`, propositional equality `Eq`, `Π`, universe hierarchy, impredicative `Prop` with definitional proof irrelevance, user `inductive` types, and implicit arguments) checked via NbE with structural termination and completely erased from emitted C;
-* **QTT multiplicities (`0`, `1`, `w`, `~`) + MVS borrows (`read`, `inout`)** enforcing the Law of Exclusivity (including disjoint per-field borrows `(field x f)` and bounds-checked indexed `DynBuf` borrows `(at buf i)` / `dbuf_borrow_read` / `dbuf_borrow_mut`), QTT-verified lexical `defer`, linear resources (`DynBuf`, `File`, `Socket`, `Handle`, `Sender`/`Receiver`), monomorphized generic `struct`/`enum`/`fn` templates, ergonomic range `for` loops (`0..n`, `a..b`), module `const`, named struct construction/unpack (`:field`), first-class `Fn` pointers, explicit closures, native `U8`–`U64`/`I32`/`I64`/`F64`, and a minimal C FFI (`extern`, `c_include`);
+* **QTT multiplicities (`0`, `1`, `w`, `~`) + MVS borrows (`read`, `inout`)** enforcing the Law of Exclusivity (including disjoint per-field borrows `(field x f)` and bounds-checked indexed `DynBuf` borrows `(at buf i)` / `dbuf_borrow_read` / `dbuf_borrow_mut`), QTT-verified lexical `defer`, linear resources (`DynBuf`, `File`, `Socket`, `Handle`, `Sender`/`Receiver`), monomorphized generic `struct`/`enum`/`fn` templates, ergonomic range `for` loops (`0..n`, `a..b`), module `const`, named struct construction/unpack (`:field`), first-class `Fn` pointers, explicit closures, native `U8`–`U64`/`I32`/`I64`/`F32`/`F64`, non-escaping zero-copy `Slice`/`SliceMut` views, and a minimal C FFI (`extern`, `c_include`);
 * **Verified multithreading & linear channels**: static prevention of data races, use-after-move, and resource leaks via linear `Handle`, structured `thread_scope` zero-copy `read` borrows, and bounded linear channels (`Sender`/`Receiver`), verified with ThreadSanitizer (`0 data races`);
 * **Zero-runtime strict C99**: embedded programs without `DynBuf`/`File`/`Socket`/threads emit no `malloc`, `free`, `<stdlib.h>`, `<stdio.h>`, `<pthread.h>`, `<math.h>`, or `_POSIX_C_SOURCE`. Every multiplicity-`0` term disappears completely.
 
@@ -31,7 +31,7 @@ Only an ISO C99 compiler is required (`cc`, `gcc`, `clang`, or `zig cc`):
 git clone https://github.com/kidandcat/kernite.git
 cd kernite
 
-# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 91 test groups
+# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 97 test groups
 ./bootstrap.sh
 
 # Compile and run a zero-runtime example (erased bounds proof -> minimal C99)

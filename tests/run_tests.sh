@@ -5692,7 +5692,7 @@ unit_suite 79 net_http_client_test "5 passed, 0 failed" "std_net_http_client (SO
 
 # 80. thread_trap_test: per-thread KN_TRAP() isolation (thread_join_try, thread_trap,
 # automatic LIFO unwinding of linear resources & thread_scope without leaks or deadlocks).
-unit_suite 80 thread_trap_test "6 passed, 0 failed" "thread_trap_isolation (thread_join_try on Handle/ScopedHandle/Unit, bounds/div0/nat-ovf traps, LIFO resource unwind, 0 leaks/races)"
+unit_suite 80 thread_trap_test "7 passed, 0 failed" "thread_trap_isolation (thread_join_try on Handle/ScopedHandle/Unit, bounds/div0/nat-ovf traps, LIFO resource unwind, 0 leaks/races)"
 
 # 81. wss_test: secure WebSockets (wss:// over TLS 1.3 + X.509 chain verification)
 # in std/ws.kn: URL parser, full loopback session (text/binary/fragments/ping/pong/close),
@@ -6442,7 +6442,7 @@ if $CC -std=c99 -c "$OUT_DIR/bad_static_assert.c" -o "$OUT_DIR/bad_static_assert
 fi
 
 # 95. slice_bulk_test: P0.3 (Slice/SliceMut zero-copy views, slice_split_mut parallel, slice_as_bytes POD, dbuf_reserve/resize/extend_slice, fs_read_file_into)
-unit_suite 95 slice_bulk_test "5 passed, 0 failed" "P0.3 (Slice/SliceMut zero-copy views, slice_split_mut parallel, slice_as_bytes POD, dbuf_reserve/resize/extend_slice, fs_read_file_into)"
+unit_suite 95 slice_bulk_test "6 passed, 0 failed" "P0.3 (Slice/SliceMut zero-copy views, slice_split_mut parallel, slice_as_bytes POD, dbuf_reserve/resize/extend_slice, fs_read_file_into)"
 
 # 96. slice_mvs_neg: P0.3 negative MVS soundness tests for non-escaping Slice/SliceMut
 assert_fails slice_in_struct '(struct BadS (s (Slice U32)))
@@ -6506,17 +6506,114 @@ assert_fails slice_parent_inside_split '(fn main (params) (ret U32) (body
     (let (w n) (slice_len s)))
   (dbuf_free b)
   (return 0)))' "mutably borrowed"
-echo "  [96/$TOTAL] ok: slice_mvs_neg (8/8 negative MVS Slice/SliceMut escape, aliasing, invalidation, POD checks)"
+assert_fails slice_let_copy_uaf '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 7)
+  (let (w s1) (dbuf_as_slice b))
+  (let (w s2) s1)
+  (dbuf_free b)
+  (return (slice_get s2 0))))' "invalidated or moved"
+assert_fails slice_the_copy_uaf '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_push b 7)
+  (let (w s1) (dbuf_as_slice b))
+  (let (w s2) (the (Slice U32) s1))
+  (dbuf_push b 8)
+  (let (w v) (slice_get s2 0))
+  (dbuf_free b)
+  (return v)))' "invalidated or moved"
+assert_fails slice_fn_ret_multi_root_uaf '(fn pick (params (w a (Slice U32)) (w b (Slice U32))) (ret (Slice U32)) (body (return b)))
+(fn main (params) (ret U32) (body
+  (let (1 b1) (dbuf_new U32 2))
+  (let (1 b2) (dbuf_new U32 2))
+  (dbuf_push b1 1)
+  (dbuf_push b2 2)
+  (let (w s) (pick (dbuf_as_slice b1) (dbuf_as_slice b2)))
+  (dbuf_free b2)
+  (let (w v) (slice_get s 0))
+  (dbuf_free b1)
+  (return v)))' "invalidated or moved"
+assert_fails slice_fn_indirect_ret_uaf '(fn id_sl (params (w s (Slice U32))) (ret (Slice U32)) (body (return s)))
+(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 5)
+  (let (w fp (Fn ((Slice U32)) (Slice U32))) id_sl)
+  (let (w s2) (fp (dbuf_as_slice b)))
+  (dbuf_free b)
+  (return (slice_get s2 0))))' "invalidated or moved"
+assert_fails slice_call_exclusivity_uaf '(fn boom (params (w s (Slice U32)) (inout b (DynBuf U32))) (ret U32) (body
+  (dbuf_reserve (inout b) 1024)
+  (return (slice_get s 0))))
+(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 1)
+  (let (w s) (dbuf_as_slice b))
+  (let (w r) (boom s (inout b)))
+  (dbuf_free b)
+  (return r)))' "while already borrowed"
+assert_fails slice_scope_mut_freeze_race '(fn wr (params (w sm (SliceMut U32))) (ret Unit) (body (slice_set sm 0 9)))
+(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 1)
+  (let (w sm) (dbuf_as_slice_mut b))
+  (thread_scope
+    (let (1 h) (scope_spawn wr sm))
+    (let (w _v) (dbuf_get b 0))
+    (thread_join h))
+  (dbuf_free b)
+  (return 0)))' "mutably borrowed by an active thread_scope"
+assert_fails slice_mut_to_read_consumes '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 1)
+  (let (w sm) (dbuf_as_slice_mut b))
+  (let (w sr) (slice_mut_to_read sm))
+  (slice_set sm 0 2)
+  (let (w v) (slice_get sr 0))
+  (dbuf_free b)
+  (return v)))' "invalidated or moved"
+assert_fails slice_as_bytes_mut_consumes '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 1)
+  (let (w sm) (dbuf_as_slice_mut b))
+  (let (w sb) (slice_as_bytes sm))
+  (slice_set sm 0 2)
+  (let (w n) (slice_len sb))
+  (dbuf_free b)
+  (return n)))' "invalidated or moved"
+assert_fails slice_local_array_ban '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 1)
+  (let (w s) (dbuf_as_slice b))
+  (local arr (Array 1 (Slice U32)) s)
+  (dbuf_free b)
+  (return 0)))' "cannot be stored in an Array"
+assert_fails slice_chan_ban '(fn bad_tx (params (1 tx (Sender (Slice U32)))) (ret Unit) (body (chan_sender_close tx)))
+(fn main (params) (ret U32) (body (return 0)))' "no runtime representation"
+assert_fails slice_return_local_via_dummy '(fn smuggle (params (w _d (Slice U32))) (ret (Slice U32)) (body
+  (let (1 b) (dbuf_new U32 2))
+  (dbuf_push b 9)
+  (let (w s1) (dbuf_as_slice b))
+  (let (w s2) s1)
+  (dbuf_free b)
+  (return s2)))
+(fn main (params) (ret U32) (body (return 0)))' "cannot return a slice that borrows a local container"
+assert_fails slice_clone_mut_from_read_param '(fn clone_sm (params (read s (SliceMut U32))) (ret (SliceMut U32)) (body (return s)))
+(fn main (params) (ret U32) (body (return 0)))' "value SliceMut parameter"
+echo "  [96/$TOTAL] ok: slice_mvs_neg (20/20 negative MVS Slice/SliceMut escape, aliasing, invalidation, POD checks)"
 
 # 97. kern_native_build: P0.2 (c_source .c/.m + .o cache, c_framework, c_lib, auto std/ resolution, symlink rejection, -ffp-contract=off/--fast-math)
 P02_DIR="$OUT_DIR/p02_native"
 P02_KPATH="$OUT_DIR/p02_kernpath"
 rm -rf "$P02_DIR" "$P02_KPATH"
 mkdir -p "$P02_DIR/native" "$P02_KPATH"
+cat <<'HEOF' > "$P02_DIR/native/helper_bias.h"
+#define P02_HEADER_BIAS 1u
+HEOF
 cat <<'CEOF' > "$P02_DIR/native/helper.c"
 #include <stdint.h>
+#include "helper_bias.h"
 uint32_t p02_add_native(uint32_t a, uint32_t b) {
-    return a + b + 1u;
+    return a + b + P02_HEADER_BIAS;
 }
 CEOF
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -6596,6 +6693,19 @@ fi
     "$KERN_CLI" build --fast-math -o app_fast
     "$P02_DIR/app_fast"
     "$KERN_CLI" run main.kn
+    # Header edit must invalidate .o cache without touching helper.c
+    cat <<'HEOF' > "$P02_DIR/native/helper_bias.h"
+#define P02_HEADER_BIAS 101u
+HEOF
+    "$KERN_CLI" build -o app_hdr_changed
+    set +e
+    "$P02_DIR/app_hdr_changed"
+    hdr_rc=$?
+    set -e
+    if [ "$hdr_rc" -ne 2 ]; then
+        echo "FAIL: P0.2 .o cache ignored local #include header edit (rc=$hdr_rc, expected 2)" >&2
+        exit 1
+    fi
 )
 # Symlink rejection test for c_source
 P02_SYM="$OUT_DIR/p02_sym"

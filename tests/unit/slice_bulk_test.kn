@@ -175,3 +175,30 @@
     (dbuf_free read_back)
     (dbuf_free payload)
     (return ok)))
+
+(fn pick_slice_helper (params (w a (Slice U32)) (w b (Slice U32)) (w take_a Bool)) (ret (Slice U32))
+  (body
+    (if take_a (then (return a)) (else (return b)))))
+
+(fn test_slice_branch_invalidation_and_multi_root (params) (ret Bool)
+  (body
+    ; Unused slice invalidated in only one branch of `if` must not fail linear branch merge
+    (let (1 b1) (dbuf_new U32 4))
+    (dbuf_push b1 10)
+    (dbuf_push b1 20)
+    (let (w s1) (dbuf_as_slice (read b1)))
+    (let (w first) (slice_get s1 0))
+    (if (eq32 first 10)
+      (then (dbuf_push b1 30))
+      (else))
+    (if (ne32 (dbuf_len b1) 3) (then (dbuf_free b1) (return false)))
+    ; Multi-slice helper returning one of two slices while both containers stay alive
+    (let (1 b2) (dbuf_new U32 4))
+    (dbuf_push b2 99)
+    (let (w sa) (dbuf_as_slice (read b1)))
+    (let (w sb) (dbuf_as_slice (read b2)))
+    (let (w picked) (pick_slice_helper sa sb false))
+    (let (w v) (slice_get picked 0))
+    (dbuf_free b2)
+    (dbuf_free b1)
+    (return (eq32 v 99))))

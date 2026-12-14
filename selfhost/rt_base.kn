@@ -87,7 +87,7 @@
       (VlScopedHandle (return (rt_ty_has_slice (read c) a)))
       (VlSender (return (rt_ty_has_slice (read c) a)))
       (VlReceiver (return (rt_ty_has_slice (read c) a)))
-      (VlArray (return (rt_ty_has_slice (read c) a)))
+      (VlArray (return (rt_ty_has_slice (read c) (get nd b))))
       (VlStruct
         (let (w si) (find_struct (read c) a))
         (if (eq32 si none) (then (return false)))
@@ -257,6 +257,13 @@
       (assign i (add32 i 2)))
     (return res)))
 
+(fn rt_ty_has_slicemut (params (read c Comp) (w val_id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) val_id))
+    (match (get nd tag)
+      (VlSliceMut (return true))
+      (_ (return false)))))
+
 (fn rt_is_scope_frozen (params (read c Comp) (w local_idx U32)) (ret Bool)
   (body
     (let (w n) (dbuf_len (field c scope_borrows)))
@@ -265,6 +272,93 @@
       (if (eq32 (dbuf_get (field c scope_borrows) i) local_idx) (then (return true)))
       (assign i (add32 i 1)))
     (return false)))
+
+(fn rt_is_scope_mut_frozen (params (read c Comp) (w local_idx U32)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field c scope_mut_borrows)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (eq32 (dbuf_get (field c scope_mut_borrows) i) local_idx) (then (return true)))
+      (assign i (add32 i 1)))
+    (return false)))
+
+(fn rt_buf_push_unique_u32 (params (inout buf (DynBuf U32)) (w x U32)) (ret Unit)
+  (body
+    (if (eq32 x (none_id)) (then (return)))
+    (let (w n) (dbuf_len buf))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (eq32 (dbuf_get buf i) x) (then (return)))
+      (assign i (add32 i 1)))
+    (dbuf_push buf x)))
+
+(fn rt_clear_slice_roots_tmp (params (inout c Comp)) (ret Unit)
+  (body
+    (set! c last_slice_root (none_id))
+    (dbuf_clear (field c slice_roots_tmp))))
+
+(fn rt_set_single_slice_root (params (inout c Comp) (w root_idx U32)) (ret Unit)
+  (body
+    (set! c last_slice_root root_idx)
+    (dbuf_clear (field c slice_roots_tmp))
+    (if (ne32 root_idx (none_id))
+      (then (dbuf_push (field c slice_roots_tmp) root_idx)))))
+
+(fn rt_local_has_borrow_root (params (read c Comp) (w slice_idx U32) (w root_idx U32)) (ret Bool)
+  (body
+    (let (w l) (dbuf_get (field c locals) slice_idx))
+    (if (eq32 (get l borrow_root) root_idx) (then (return true)))
+    (let (w n) (dbuf_len (field c slice_extra_roots)))
+    (var i U32 0)
+    (while (lt32 (add32 i 1) n)
+      (if (andb (eq32 (dbuf_get (field c slice_extra_roots) i) slice_idx)
+          (eq32 (dbuf_get (field c slice_extra_roots) (add32 i 1)) root_idx))
+        (then (return true)))
+      (assign i (add32 i 2)))
+    (return false)))
+
+(fn rt_collect_local_roots (params (read c Comp) (w slice_idx U32) (inout out (DynBuf U32))) (ret Unit)
+  (body
+    (let (w l) (dbuf_get (field c locals) slice_idx))
+    (let (w br) (get l borrow_root))
+    (if (ne32 br (none_id)) (then (rt_buf_push_unique_u32 (inout out) br)))
+    (let (w n) (dbuf_len (field c slice_extra_roots)))
+    (var i U32 0)
+    (while (lt32 (add32 i 1) n)
+      (if (eq32 (dbuf_get (field c slice_extra_roots) i) slice_idx)
+        (then (rt_buf_push_unique_u32 (inout out) (dbuf_get (field c slice_extra_roots) (add32 i 1)))))
+      (assign i (add32 i 2)))))
+
+(fn rt_set_slice_roots_from_local (params (inout c Comp) (w slice_idx U32)) (ret Unit)
+  (body
+    (let (1 tmp) (dbuf_new U32 4))
+    (rt_collect_local_roots (read c) slice_idx (inout tmp))
+    (rt_clear_slice_roots_tmp (inout c))
+    (let (w n) (dbuf_len tmp))
+    (if (gt32 n 0)
+      (then
+        (set! c last_slice_root (dbuf_get tmp 0))
+        (var i U32 0)
+        (while (lt32 i n)
+          (dbuf_push (field c slice_roots_tmp) (dbuf_get tmp i))
+          (assign i (add32 i 1)))))
+    (dbuf_free tmp)))
+
+(fn rt_bind_local_slice_roots (params (inout c Comp) (w local_idx U32) (read roots (DynBuf U32))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len roots))
+    (if (eq32 n 0) (then (return)))
+    (let (w r0) (dbuf_get roots 0))
+    (let (w l0) (dbuf_get (field c locals) local_idx))
+    (dbuf_set (field c locals) local_idx
+      (LocalNode (get l0 name) (get l0 level) (get l0 mode) (get l0 cname)
+        (get l0 consumed) (get l0 consumed_at) (get l0 bound_at) (get l0 loop_depth)
+        (get l0 uses) (get l0 ptr) (get l0 trap_id) r0 (get l0 last_use_stmt)))
+    (var k U32 1)
+    (while (lt32 k n)
+      (dbuf_push (field c slice_extra_roots) local_idx)
+      (dbuf_push (field c slice_extra_roots) (dbuf_get roots k))
+      (assign k (add32 k 1)))))
 
 (fn rt_is_unit_or_array (params (read c Comp) (w val_id U32)) (ret Bool)
   (body
@@ -297,10 +391,10 @@
       (VlDynBuf (if (orb (rt_is_unit_or_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none)) (else)) (let (w ect) (rt_ctype (inout c) a)) (let (w no_e) (eq32 ect none)) (if no_e (then (return none)) (else)) (rt_record_nested_dbuf (inout c) a) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlSlice (if (orb (rt_is_unit_or_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (return (record_slice (inout c) ect false)))
       (VlSliceMut (if (orb (rt_is_unit_or_array (read c) a) (orb (rt_ty_has_slice (read c) a) (rt_is_linear_ty (read c) a))) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (return (record_slice (inout c) ect true)))
-      (VlHandle (if (rt_is_array (read c) a) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_handle_ty (inout c) ect false)))))
-      (VlScopedHandle (if (rt_is_array (read c) a) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_scoped_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_scoped_handle_ty (inout c) ect false)))))
-      (VlSender (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnSender_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
-      (VlReceiver (if (rt_is_unit_or_array (read c) a) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnReceiver_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
+      (VlHandle (if (orb (rt_is_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_handle_ty (inout c) ect false)))))
+      (VlScopedHandle (if (orb (rt_is_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none))) (if (rt_is_unit (read c) a) (then (return (record_scoped_handle_ty (inout c) 0 true))) (else (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (return (record_scoped_handle_ty (inout c) ect false)))))
+      (VlSender (if (orb (rt_is_unit_or_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnSender_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
+      (VlReceiver (if (orb (rt_is_unit_or_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (rt_register_ty (inout c) a) (let (w m) (record_chan_ty (inout c) ect (rt_chan_drops (inout c) a))) (let (1 tmp) (dbuf_new U8 40)) (buf_push_str (inout tmp) "KnReceiver_") (span_push_to (read c) (inout tmp) m) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlSecret
         (let (w sk) (secret_inner_kind (read c) val_id))
         (if (eq32 sk 8) (then (ct_mark (inout c) 1) (return (pool_intern_str (inout c) "KnSecret_u8"))))
@@ -635,6 +729,7 @@
     (dbuf_trunc (field c fn_params) pstart)
     (if (notb ex_ok) (then (return bad)))
     (let (1 cargs) (dbuf_new U32 8))
+    (let (1 arg_sl_roots) (dbuf_new U32 8))
     (var ok Bool true)
     (assign cur fty)
     (var i U32 0)
@@ -648,8 +743,18 @@
         (then
           (var uu U32 1)
           (if (rt_is_linear_ty (read c) dom) (then (assign uu 0)))
+          (rt_clear_slice_roots_tmp (inout c))
           (let (w ar) (rt_typed_atom (inout c) arg dom uu))
           (if (get c has_err) (then (assign ok false) (break)))
+          (if (rt_ty_has_slice (read c) dom)
+            (then
+              (var was_sm U32 0)
+              (if (rt_ty_has_slicemut (read c) dom) (then (assign was_sm 1)))
+              (var sri U32 0)
+              (while (lt32 sri (dbuf_len (field c slice_roots_tmp)))
+                (dbuf_push arg_sl_roots (dbuf_get (field c slice_roots_tmp) sri))
+                (dbuf_push arg_sl_roots was_sm)
+                (assign sri (add32 sri 1)))))
           (assign argv (rt_eval (inout c) (get ar term)))
           (dbuf_push cargs (get ar c_span)))
         (else
@@ -667,10 +772,24 @@
             (else (dbuf_push cargs (get pl c_addr))))))
       (assign cur (core_apply_clos1 (inout c) (get nd2 d) argv))
       (assign i (add32 i 1)))
-    (if (notb ok) (then (dbuf_free cargs) (return bad)))
+    (if (notb ok) (then (dbuf_free arg_sl_roots) (dbuf_free cargs) (return bad)))
     (rt_register_ty (inout c) cur)
     (let (w hi) (rt_use_var (inout c) head hsp 1))
-    (if (get c has_err) (then (dbuf_free cargs) (return bad)))
+    (if (get c has_err) (then (dbuf_free arg_sl_roots) (dbuf_free cargs) (return bad)))
+    (rt_clear_slice_roots_tmp (inout c))
+    (if (rt_ty_has_slice (read c) cur)
+      (then
+        (let (w ret_sm) (rt_ty_has_slicemut (read c) cur))
+        (var ari U32 0)
+        (while (lt32 (add32 ari 1) (dbuf_len arg_sl_roots))
+          (let (w ar_root) (dbuf_get arg_sl_roots ari))
+          (let (w ar_sm) (dbuf_get arg_sl_roots (add32 ari 1)))
+          (if (orb (notb ret_sm) (ne32 ar_sm 0))
+            (then (rt_buf_push_unique_u32 (inout (field c slice_roots_tmp)) ar_root)))
+          (assign ari (add32 ari 2)))
+        (if (gt32 (dbuf_len (field c slice_roots_tmp)) 0)
+          (then (set! c last_slice_root (dbuf_get (field c slice_roots_tmp) 0))))))
+    (dbuf_free arg_sl_roots)
     (let (w hcv) (rt_cval (inout c) hi))
     (let (1 tmp) (dbuf_new U8 64))
     (span_push_to (read c) (inout tmp) hcv)
@@ -1049,6 +1168,15 @@
             (err_append_span (inout c) name_sp)
             (err_append_str (inout c) "' while an element is borrowed")))
         (return 0)))
+    (if (rt_is_scope_mut_frozen (read c) i)
+      (then
+        (let (w es) (err_start (inout c) ln cl))
+        (if es
+          (then
+            (err_append_str (inout c) "cannot access '")
+            (err_append_span (inout c) name_sp)
+            (err_append_str (inout c) "' while it is mutably borrowed by an active thread_scope")))
+        (return 0)))
     (if (andb (orb is_mv is_io) (rt_is_scope_frozen (read c) i))
       (then
         (let (w es) (err_start (inout c) ln cl))
@@ -1120,6 +1248,15 @@
       (else))
     (var ty_is_slicemut Bool false)
     (match (get (dbuf_get (field c vals) ty) tag) (VlSliceMut (assign ty_is_slicemut true)) (_))
+    (if (andb ty_is_slicemut (andb mv_or_cp m_br))
+      (then
+        (let (w es) (err_start (inout c) ln cl))
+        (if es
+          (then
+            (err_append_str (inout c) "cannot move SliceMut out of borrowed parameter '")
+            (err_append_span (inout c) name_sp)
+            (err_append_str (inout c) "'")))
+        (return 0)))
     (let (w io_many) (andb (andb is_io m_many) (notb ty_is_slicemut)))
     (if io_many
       (then
@@ -1178,7 +1315,7 @@
           (if (ne32 j i)
             (then
               (let (w lj) (dbuf_get (field c locals) j))
-              (if (andb (eq32 (get lj borrow_root) i) (notb (get lj consumed)))
+              (if (andb (rt_local_has_borrow_root (read c) j i) (notb (get lj consumed)))
                 (then
                   (let (w jty) (dbuf_get (field c rt_types) (get lj level)))
                   (var j_is_mut Bool false)
@@ -1503,11 +1640,45 @@
 
 (fn kind_str (params (w k U32)) (ret Str)
   (body
+    (if (eq32 k 3) (then (return "mutable slice")))
     (let (w is2) (eq32 k 2))
     (if is2 (then (return "inout")) (else))
     (let (w is1) (eq32 k 1))
     (if is1 (then (return "read")) (else))
     (return "value")))
+
+(fn rt_kinds_conflict (params (w k1 U32) (w k2 U32)) (ret Bool)
+  (body
+    (if (orb (eq32 k1 2) (eq32 k2 2)) (then (return true)))
+    (if (andb (eq32 k1 3) (ne32 k2 3)) (then (return true)))
+    (if (andb (eq32 k2 3) (ne32 k1 3)) (then (return true)))
+    (return false)))
+
+(fn rt_exclusivity_push_check (params (inout c Comp) (w err_sexp U32) (read fbuf (DynBuf U32)) (inout seen (DynBuf PathItem)) (w cur_item PathItem)) (ret Bool)
+  (body
+    (let (w kind) (get cur_item kind))
+    (let (w nseen) (dbuf_len seen))
+    (var j U32 0)
+    (while (lt32 j nseen)
+      (let (w prev) (dbuf_get seen j))
+      (let (w ov) (paths_overlap (read c) (read fbuf) cur_item prev))
+      (let (w pk) (get prev kind))
+      (if (andb ov (rt_kinds_conflict kind pk))
+        (then
+          (let (w and_nd) (dbuf_get (field c sexps) err_sexp))
+          (if (err_start (inout c) (get and_nd line) (get and_nd col))
+            (then
+              (err_append_str (inout c) "Variable '")
+              (err_append_path (inout c) (read fbuf) cur_item)
+              (err_append_str (inout c) "' borrowed as '")
+              (err_append_str (inout c) (kind_str kind))
+              (err_append_str (inout c) "' while already borrowed as '")
+              (err_append_str (inout c) (kind_str pk))
+              (err_append_str (inout c) "'")))
+          (return false)))
+      (assign j (add32 j 1)))
+    (dbuf_push seen cur_item)
+    (return true)))
 
 (fn rt_check_exclusivity (params (inout c Comp) (w call_s U32) (w arg_offset U32) (w pstart U32) (w plen U32)) (ret Bool)
   (body
@@ -1545,16 +1716,16 @@
                 (else (assign skip true))))
             (else (assign skip true))))
         (else
-          (if (eq32 m 1)
+          (let (w tsp0) (sexp_atom_span (read c) target))
+          (if (ne32 tsp0 none)
             (then
-              (let (w tsp) (sexp_atom_span (read c) target))
-              (if (ne32 tsp none)
+              (let (w tli0) (rt_find_local (read c) tsp0))
+              (if (ne32 tli0 none)
                 (then
-                  (let (w tli) (rt_find_local (read c) tsp))
-                  (if (ne32 tli none)
-                    (then
-                      (let (w tl) (dbuf_get (field c locals) tli))
-                      (if (eq32 (get tl mode) 1) (then (assign kind 2)))))))))))
+                  (let (w tl0) (dbuf_get (field c locals) tli0))
+                  (let (w tty0) (dbuf_get (field c rt_types) (get tl0 level)))
+                  (if (orb (andb (eq32 m 1) (eq32 (get tl0 mode) 1)) (rt_ty_has_slicemut (read c) tty0))
+                    (then (assign kind 2)))))))))
       (if skip (then (let (w i2) (add32 i 1)) (assign i i2) (continue)) (else))
       (let (w fstart) (dbuf_len fbuf))
       (let (w root) (extract_place_path (read c) target (inout fbuf)))
@@ -1565,45 +1736,34 @@
       (let (w fend) (dbuf_len fbuf))
       (let (w flen) (sub32 fend fstart))
       (let (w cur_item) (PathItem root fstart flen kind))
-      (let (w nseen) (dbuf_len seen))
-      (var j U32 0)
-      (while true
-        (let (w jd) (ge32 j nseen))
-        (if jd (then (break)) (else))
-        (let (w prev) (dbuf_get seen j))
-        (let (w ov) (paths_overlap (read c) (read fbuf) cur_item prev))
-        (let (w k1_io) (eq32 kind 2))
-        (let (w _a21) (get prev kind))
-        (let (w k2_io) (eq32 _a21 2))
-        (let (w any_io) (orb k1_io k2_io))
-        (let (w conflict) (andb ov any_io))
-        (if conflict
-          (then
-            (let (w and_nd) (dbuf_get (field c sexps) a))
-            (let (w _a22) (get and_nd line))
-            (let (w _a23) (get and_nd col))
-            (let (w es) (err_start (inout c) _a22 _a23))
-            (if es
-              (then
-                (err_append_str (inout c) "Variable '")
-                (err_append_path (inout c) (read fbuf) cur_item)
-                (err_append_str (inout c) "' borrowed as '")
-                (let (w ks1) (kind_str kind))
-                (err_append_str (inout c) ks1)
-                (err_append_str (inout c) "' while already borrowed as '")
-                (let (w _a24) (get prev kind))
-                (let (w ks2) (kind_str _a24))
-                (err_append_str (inout c) ks2)
-                (err_append_str (inout c) "'"))
-              (else))
-            (assign ok false)
-            (break))
-          (else))
-        (let (w j2) (add32 j 1))
-        (assign j j2))
-      (let (w nok) (notb ok))
-      (if nok (then (break)) (else))
-      (dbuf_push seen cur_item)
+      (if (notb (rt_exclusivity_push_check (inout c) a (read fbuf) (inout seen) cur_item))
+        (then (assign ok false) (break)))
+      ; Also enforce borrow exclusivity against any underlying container(s) of a live Slice/SliceMut argument.
+      (let (w tsp) (sexp_atom_span (read c) target))
+      (if (ne32 tsp none)
+        (then
+          (let (w tli) (rt_find_local (read c) tsp))
+          (if (ne32 tli none)
+            (then
+              (let (w tl) (dbuf_get (field c locals) tli))
+              (let (w tty) (dbuf_get (field c rt_types) (get tl level)))
+              (if (andb (notb (get tl consumed)) (rt_ty_has_slice (read c) tty))
+                (then
+                  (var br_kind U32 1)
+                  (if (andb (notb is_rd) (rt_ty_has_slicemut (read c) tty))
+                    (then (assign br_kind 3)))
+                  (let (1 sroots) (dbuf_new U32 4))
+                  (rt_collect_local_roots (read c) tli (inout sroots))
+                  (var sri U32 0)
+                  (while (lt32 sri (dbuf_len sroots))
+                    (let (w br_idx) (dbuf_get sroots sri))
+                    (let (w br_l) (dbuf_get (field c locals) br_idx))
+                    (let (w br_item) (PathItem (get br_l name) 0 0 br_kind))
+                    (if (notb (rt_exclusivity_push_check (inout c) a (read fbuf) (inout seen) br_item))
+                      (then (assign ok false) (break)))
+                    (assign sri (add32 sri 1)))
+                  (dbuf_free sroots)
+                  (if (notb ok) (then (break)))))))))
       (let (w i2) (add32 i 1))
       (assign i i2))
     (dbuf_free seen)
@@ -1820,7 +1980,7 @@
             (let (w ty) (mk_val (inout c) VlEnum en 0 0 0))
             (let (w r) (AtomRes tm ty csp))
             (return r))
-          (else)) (if (eq32 (rt_find_local (read c) a) none) (then (let (w coi) (find_const (read c) a)) (if (ne32 coi none) (then (let (w cd) (dbuf_get (field c consts) coi)) (let (w cty) (get cd ty)) (let (w cnd) (dbuf_get (field c vals) cty)) (match (get cnd tag) (VlStr (set! c used_str true)) (VlF32 (set! c f32_used (or32 (get c f32_used) 2097152))) (VlF64 (set! c f64_used (or32 (get c f64_used) 2097152))) (_)) (return (AtomRes (get cd tm) cty (get cd c_span))))) (let (w fri) (find_fn (read c) a)) (if (ne32 fri none) (then (return (rt_fn_ref (inout c) s fri)))))) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
+          (else)) (if (eq32 (rt_find_local (read c) a) none) (then (let (w coi) (find_const (read c) a)) (if (ne32 coi none) (then (let (w cd) (dbuf_get (field c consts) coi)) (let (w cty) (get cd ty)) (let (w cnd) (dbuf_get (field c vals) cty)) (match (get cnd tag) (VlStr (set! c used_str true)) (VlF32 (set! c f32_used (or32 (get c f32_used) 2097152))) (VlF64 (set! c f64_used (or32 (get c f64_used) 2097152))) (_)) (return (AtomRes (get cd tm) cty (get cd c_span))))) (let (w fri) (find_fn (read c) a)) (if (ne32 fri none) (then (return (rt_fn_ref (inout c) s fri)))))) (let (w i) (rt_use_var (inout c) s a u)) (let (w he) (get c has_err)) (if he (then (let (w r) (AtomRes 0 0 0)) (return r)) (else)) (let (w l) (dbuf_get (field c locals) i)) (let (w lvl) (get l level)) (let (w ty) (dbuf_get (field c rt_types) lvl)) (let (w d) (dbuf_len (field c rt_env))) (let (w d1) (sub32 d 1)) (let (w db_i) (sub32 d1 lvl)) (let (w vt) (mk_term (inout c) TmVar db_i 0 0 0)) (if (rt_ty_has_slice (read c) ty) (then (rt_set_slice_roots_from_local (inout c) i))) (let (w cv) (rt_cval (inout c) i)) (let (w r) (AtomRes vt ty cv)) (return r))
       (SkList
         (if (sexp_head_is (read c) s "@")
           (then
@@ -1977,6 +2137,7 @@
     (if nex (then (let (w r) (ExprRes false 0 0 0 false 0)) (return r)) (else))
     (var env U32 0)
     (let (1 cargs) (dbuf_new U32 8))
+    (let (1 arg_sl_roots) (dbuf_new U32 8))
     (var call_ok Bool true)
     (var i U32 0)
     (while true
@@ -2008,9 +2169,19 @@
             (then
               (var u U32 1)
               (if is1 (then (assign u 0)) (else))
+              (rt_clear_slice_roots_tmp (inout c))
               (let (w ar) (rt_typed_atom (inout c) a ctx_ty u))
               (let (w he) (get c has_err))
               (if he (then (assign call_ok false) (break)) (else))
+              (if (rt_ty_has_slice (read c) ctx_ty)
+                (then
+                  (var was_sm U32 0)
+                  (if (rt_ty_has_slicemut (read c) ctx_ty) (then (assign was_sm 1)))
+                  (var sri U32 0)
+                  (while (lt32 sri (dbuf_len (field c slice_roots_tmp)))
+                    (dbuf_push arg_sl_roots (dbuf_get (field c slice_roots_tmp) sri))
+                    (dbuf_push arg_sl_roots was_sm)
+                    (assign sri (add32 sri 1)))))
               (let (w _a38) (get ar term))
               (let (w av) (rt_eval (inout c) _a38))
               (let (w env2) (u32list_push (inout c) env av))
@@ -2051,10 +2222,24 @@
       (assign i i2))
     (let (w failed) (notb call_ok))
     (if failed
-      (then (dbuf_free cargs) (let (w r) (ExprRes false 0 0 0 false 0)) (return r))
+      (then (dbuf_free arg_sl_roots) (dbuf_free cargs) (let (w r) (ExprRes false 0 0 0 false 0)) (return r))
       (else))
     (let (w rty) (core_eval (inout c) env ret_tm))
     (rt_register_ty (inout c) rty)
+    (rt_clear_slice_roots_tmp (inout c))
+    (if (rt_ty_has_slice (read c) rty)
+      (then
+        (let (w ret_sm) (rt_ty_has_slicemut (read c) rty))
+        (var ari U32 0)
+        (while (lt32 (add32 ari 1) (dbuf_len arg_sl_roots))
+          (let (w ar_root) (dbuf_get arg_sl_roots ari))
+          (let (w ar_sm) (dbuf_get arg_sl_roots (add32 ari 1)))
+          (if (orb (notb ret_sm) (ne32 ar_sm 0))
+            (then (rt_buf_push_unique_u32 (inout (field c slice_roots_tmp)) ar_root)))
+          (assign ari (add32 ari 2)))
+        (if (gt32 (dbuf_len (field c slice_roots_tmp)) 0)
+          (then (set! c last_slice_root (dbuf_get (field c slice_roots_tmp) 0))))))
+    (dbuf_free arg_sl_roots)
     (var fnc U32 fname)
     (if (notb (get sig is_extern)) (then (assign fnc (c_ident_span (inout c) fname))))
     (let (1 tmp) (dbuf_new U8 64))
@@ -2143,16 +2328,24 @@
       (then (dbuf_free ps) (err_at (inout c) r1 "ScopedHandle cannot appear in a fn signature; join it inside its thread_scope") (return 0)))
     (if (andb (notb is_extern) (rt_ty_has_slice (read c) rv))
       (then
+        (let (w need_sm) (rt_ty_has_slicemut (read c) rv))
         (var has_slice_param Bool false)
         (var spi U32 0)
         (while (lt32 spi (dbuf_len ps))
-          (let (w pty_s) (u32list_get_level (read c) (get ctx types) (add32 n_tparams spi)))
-          (if (rt_ty_has_slice (read c) pty_s) (then (assign has_slice_param true) (break)))
+          (let (w pm_s) (get (dbuf_get ps spi) mode))
+          (if (andb (ne32 pm_s 0) (andb (ne32 pm_s 3) (ne32 pm_s 4)))
+            (then
+              (let (w pty_s) (u32list_get_level (read c) (get ctx types) (add32 n_tparams spi)))
+              (if need_sm
+                (then (if (rt_ty_has_slicemut (read c) pty_s) (then (assign has_slice_param true) (break))))
+                (else (if (rt_ty_has_slice (read c) pty_s) (then (assign has_slice_param true) (break)))))))
           (assign spi (add32 spi 1)))
         (if (notb has_slice_param)
           (then
             (dbuf_free ps)
-            (err_at (inout c) r1 "cannot return Slice/SliceMut from a fn that does not take a Slice/SliceMut parameter")
+            (if need_sm
+              (then (err_at (inout c) r1 "cannot return SliceMut from a fn that does not take a value SliceMut parameter"))
+              (else (err_at (inout c) r1 "cannot return Slice/SliceMut from a fn that does not take a value Slice/SliceMut parameter")))
             (return 0)))))
     (rt_register_ty (inout c) rv)
     (let (w none) (none_id))
@@ -2230,6 +2423,12 @@
         (_))
       (if is_arr
         (then
+          (if (rt_ty_has_slice (read c) arr_elem)
+            (then
+              (dbuf_free pbuf)
+              (err_at (inout c) psexp "Slice/SliceMut cannot be stored in an Array (non-escaping borrowed view)")
+              (assign reg_ok false)
+              (break)))
           (let (w elin) (rt_is_linear_ty (read c) arr_elem))
           (let (w eua) (rt_is_unit_or_array (read c) arr_elem))
           (let (w ebad) (orb elin eua))

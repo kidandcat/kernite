@@ -677,10 +677,13 @@
       (else (return (cast I64 (subf64 x 0.5)))))))
 
 ; Deterministic IEEE 754 sin(x) in pure Kernite (< 2 ULP on |x| < 1e7).
-(fn sin_det_f64 (params (w x F64)) (ret F64)
+(fn sin_det_f64 (params (w x0 F64)) (ret F64)
   (body
-    (if (notb (f64_is_finite x)) (then (return (divf64 0.0 0.0))))
-    (if (eqf64 x 0.0) (then (return x)))
+    (if (notb (f64_is_finite x0)) (then (return (divf64 0.0 0.0))))
+    (if (eqf64 x0 0.0) (then (return x0)))
+    (var x F64 x0)
+    (if (gtf64 (absf64 x) 1.0e8)
+      (then (assign x (modf64 x (mulf64 2.0 MATH_PI)))))
     (let (w k) (det_round_i64 (mulf64 x CW_INV_PIO2)))
     (let (w kf) (cast F64 k))
     (let (w r) (subf64 (subf64 (subf64 x (mulf64 kf CW_PIO2_1)) (mulf64 kf CW_PIO2_2)) (mulf64 kf CW_PIO2_3)))
@@ -691,10 +694,13 @@
     (return (negf64 (det_kernel_cos r)))))
 
 ; Deterministic IEEE 754 cos(x) in pure Kernite (< 2 ULP on |x| < 1e7).
-(fn cos_det_f64 (params (w x F64)) (ret F64)
+(fn cos_det_f64 (params (w x0 F64)) (ret F64)
   (body
-    (if (notb (f64_is_finite x)) (then (return (divf64 0.0 0.0))))
-    (if (eqf64 x 0.0) (then (return 1.0)))
+    (if (notb (f64_is_finite x0)) (then (return (divf64 0.0 0.0))))
+    (if (eqf64 x0 0.0) (then (return 1.0)))
+    (var x F64 x0)
+    (if (gtf64 (absf64 x) 1.0e8)
+      (then (assign x (modf64 x (mulf64 2.0 MATH_PI)))))
     (let (w k) (det_round_i64 (mulf64 x CW_INV_PIO2)))
     (let (w kf) (cast F64 k))
     (let (w r) (subf64 (subf64 (subf64 x (mulf64 kf CW_PIO2_1)) (mulf64 kf CW_PIO2_2)) (mulf64 kf CW_PIO2_3)))
@@ -798,6 +804,11 @@
         (if x_neg
           (then (if y_neg (then (return (negf64 MATH_PI))) (else (return MATH_PI))))
           (else (return y)))))
+    (if (andb (f64_is_inf y) (f64_is_inf x))
+      (then
+        (var mag F64 (mulf64 0.25 MATH_PI))
+        (if x_neg (then (assign mag (mulf64 0.75 MATH_PI))))
+        (if y_neg (then (return (negf64 mag))) (else (return mag)))))
     (let (w a) (atan_det_f64 (divf64 y x)))
     (if (gtf64 x 0.0) (then (return a)))
     (if (gef64 y 0.0)

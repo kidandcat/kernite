@@ -277,3 +277,36 @@
     (dbuf_free handles)
     (if (orb (ne32 ok_cnt 4) (ne32 trap_cnt 4)) (then (assign ok false)))
     (return ok)))
+
+(fn workhelp_pooled_child (params (w idx U32)) (ret U32)
+  (body
+    (let (1 cb) (buf_from_str "pooled-child-buf"))
+    (defer (dbuf_free cb))
+    (if (eq32 (mod32 idx 5) 4)
+      (then (thread_trap 11)))
+    (return (add32 idx (dbuf_len cb)))))
+
+(fn outer_worker_traps_after_workhelp (params) (ret U32)
+  (body
+    (let (1 outer_buf) (buf_from_str "outer-linear-cleanup-must-unwind"))
+    (defer (dbuf_free outer_buf))
+    (thread_scope
+      (let (1 shs) (dbuf_new (ScopedHandle U32) 16))
+      (for (i 0..16)
+        (dbuf_push shs (scope_spawn workhelp_pooled_child i)))
+      (while (gt32 (dbuf_len shs) 0)
+        (let (1 sh) (dbuf_pop shs))
+        (match (thread_join_try sh)
+          ((JoinOk _))
+          ((JoinTrapped _))))
+      (dbuf_free shs))
+    ; Outer KnTrapFrame must still be intact on TLS after ScopedPool work-helping!
+    (thread_trap 7)
+    (return (dbuf_len outer_buf))))
+
+(fn test_join_try_preserves_outer_trap_frame_after_work_helping (params) (ret Bool)
+  (body
+    (let (1 h) (thread_spawn outer_worker_traps_after_workhelp))
+    (match (thread_join_try h)
+      ((JoinOk _) (return false))
+      ((JoinTrapped code) (return (eq32 code 7))))))
