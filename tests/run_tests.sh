@@ -5970,7 +5970,7 @@ ln -sf "$KERN_REAL" "$KERN_BIN_DIR/kernc"
 KERN_CLI="$KERN_BIN_DIR/kern"
 KERNC_COMPAT="$KERN_BIN_DIR/kernc"
 
-"$KERN_CLI" version | grep -Fq "kern 0.10.0"
+"$KERN_CLI" version | grep -Fq "kern 0.11.0"
 "$KERN_CLI" help | grep -Fq "kern mod init"
 "$KERN_CLI" --help | grep -Fq "kern generate"
 

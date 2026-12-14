@@ -22,7 +22,7 @@
 (fn cli_print_version (params) (ret Unit)
   (body
     (let (1 m) (dbuf_new U8 64))
-    (buf_push_str (inout m) "kern 0.10.0 (Kernite self-hosted toolchain)\n")
+    (buf_push_str (inout m) "kern 0.11.0 (Kernite self-hosted toolchain)\n")
     (io_print_stdout m)
     (dbuf_free m)))
 
@@ -848,7 +848,7 @@
         (return 1)))
     (let (1 mf) (mod_file_new))
     (set! mf module_sp (mod_pool_push_buf (inout (field mf pool)) (read mpath)))
-    (set! mf kern_ver_sp (mod_pool_push_str (inout (field mf pool)) "0.10"))
+    (set! mf kern_ver_sp (mod_pool_push_str (inout (field mf pool)) "0.11"))
     (let (1 out) (dbuf_new U8 128))
     (mod_format (inout mf) (inout out))
     (let (w wok) (mod_write_file (read km) (read out)))
