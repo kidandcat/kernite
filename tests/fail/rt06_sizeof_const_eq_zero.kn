@@ -1,0 +1,4 @@
+; expect: refl cannot prove SZ_BIG = 0
+(struct Big (a U64) (b U64))
+(const SZ_BIG U32 (size_of Big))
+(theorem sz_big_is_zero (params) (ret (Eq U32 SZ_BIG 0)) refl)

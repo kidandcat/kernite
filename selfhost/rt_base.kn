@@ -143,6 +143,36 @@
         (return true))
       (_ (return false)))))
 
+; True if all-zero bytes are a valid value of `val_id` with no heap/OS handles,
+; pointers, function pointers, enum tags, dependent invariants (Fin/Nat), or slices.
+(fn rt_ty_is_zero_safe (params (read c Comp) (w val_id U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) val_id))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (let (w none) (none_id))
+    (match tg
+      (VlU8 (return true))
+      (VlU32 (return true))
+      (VlInt (return true))
+      (VlF32 (return true))
+      (VlF64 (return true))
+      (VlBool (return true))
+      (VlSecret (return (rt_ty_is_zero_safe (read c) a)))
+      (VlArray (return (rt_ty_is_zero_safe (read c) b)))
+      (VlStruct
+        (let (w si) (find_struct (read c) a))
+        (if (eq32 si none) (then (return false)))
+        (let (w sd) (dbuf_get (field c structs) si))
+        (var i U32 0)
+        (while (lt32 i (get sd flen))
+          (let (w fd) (dbuf_get (field c struct_fields) (add32 (get sd fstart) i)))
+          (if (notb (rt_ty_is_zero_safe (read c) (get fd ty))) (then (return false)))
+          (assign i (add32 i 1)))
+        (return true))
+      (_ (return false)))))
+
 ; True if type `val_id` is or contains a ScopedHandle (which cannot escape its thread_scope).
 (fn rt_ty_has_scoped_handle (params (read c Comp) (w val_id U32)) (ret Bool)
   (body
@@ -730,6 +760,9 @@
     (if (notb ex_ok) (then (return bad)))
     (let (1 cargs) (dbuf_new U32 8))
     (let (1 arg_sl_roots) (dbuf_new U32 8))
+    (let (1 mut_roots) (dbuf_new U32 4))
+    (let (w prev_defer_mut) (get c defer_mut_env))
+    (set! c defer_mut_env true)
     (var ok Bool true)
     (assign cur fty)
     (var i U32 0)
@@ -762,6 +795,7 @@
           (let (w pl) (rt_borrowed (inout c) arg is3))
           (if (get c has_err) (then (assign ok false) (break)))
           (if (notb (rt_expect (inout c) arg dom (get pl ty))) (then (assign ok false) (break)))
+          (if is3 (then (dbuf_push mut_roots (get pl root_idx))))
           (if (get pl has_fields)
             (then (assign argv (vl_var (inout c) (dbuf_len (field c rt_env)))))
             (else
@@ -772,7 +806,13 @@
             (else (dbuf_push cargs (get pl c_addr))))))
       (assign cur (core_apply_clos1 (inout c) (get nd2 d) argv))
       (assign i (add32 i 1)))
-    (if (notb ok) (then (dbuf_free arg_sl_roots) (dbuf_free cargs) (return bad)))
+    (set! c defer_mut_env prev_defer_mut)
+    (if (notb ok) (then (dbuf_free mut_roots) (dbuf_free arg_sl_roots) (dbuf_free cargs) (return bad)))
+    (var mri U32 0)
+    (while (lt32 mri (dbuf_len mut_roots))
+      (rt_renew_local_env (inout c) (dbuf_get mut_roots mri))
+      (assign mri (add32 mri 1)))
+    (dbuf_free mut_roots)
     (rt_register_ty (inout c) cur)
     (let (w hi) (rt_use_var (inout c) head hsp 1))
     (if (get c has_err) (then (dbuf_free arg_sl_roots) (dbuf_free cargs) (return bad)))
@@ -938,13 +978,82 @@
     (rt_emit_line_buf (inout c) (read ln))
     (dbuf_free ln)))
 
+; Registers a C global identifier (fn, struct, enum, or enum variant tag),
+; rejecting collisions before any C code is emitted.
+(fn rt_register_global_cname (params (inout c Comp) (w s U32) (w orig U32) (w cname U32)) (ret Bool)
+  (body
+    (if (span_list_contains (read c) (read (field c global_cnames)) cname)
+      (then
+        (if (err_at_start (inout c) s)
+          (then
+            (err_append_str (inout c) "C identifier collision: '")
+            (err_append_span (inout c) orig)
+            (err_append_str (inout c) "' maps to C name '")
+            (err_append_span (inout c) cname)
+            (err_append_str (inout c) "' which is already defined")))
+        (return false)))
+    (dbuf_push (field c global_cnames) cname)
+    (return true)))
+
+; True if candidate local C name `cand` would shadow a global C symbol or generic fn instance.
+(fn rt_cname_collides_global (params (inout c Comp) (w cand U32)) (ret Bool)
+  (body
+    (if (span_list_contains (read c) (read (field c global_cnames)) cand) (then (return true)))
+    (let (w sp) (dbuf_get (field c spans) cand))
+    (let (w clen) (get sp len))
+    (if (andb (gt32 clen 2) (eq8 (dbuf_get (field c pool) (sub32 (add32 (get sp off) clen) 1)) '_'))
+      (then
+        (let (w ngf) (dbuf_len (field c gen_fns)))
+        (var gi U32 0)
+        (while (lt32 gi ngf)
+          (let (w g) (dbuf_get (field c gen_fns) gi))
+          (let (w gc) (c_ident_span (inout c) (get g name)))
+          (let (w gsp) (dbuf_get (field c spans) gc))
+          (let (w glen) (get gsp len))
+          (if (gt32 clen (add32 glen 1))
+            (then
+              (if (eq8 (dbuf_get (field c pool) (add32 (get sp off) glen)) '_')
+                (then
+                  (var eqp Bool true)
+                  (var k U32 0)
+                  (while (lt32 k glen)
+                    (if (ne8 (dbuf_get (field c pool) (add32 (get sp off) k)) (dbuf_get (field c pool) (add32 (get gsp off) k)))
+                      (then (assign eqp false) (break)))
+                    (assign k (add32 k 1)))
+                  (if eqp (then (return true)))))))
+          (assign gi (add32 gi 1)))))
+    (return false)))
+
+; Creates a fresh opaque neutral value in the typechecker representing a runtime
+; local after an in-place mutation, preventing pre-mutation proofs from applying.
+(fn rt_fresh_mut_val (params (inout c Comp) (w name_sp U32) (w ty U32)) (ret U32)
+  (body
+    (let (w id) (dbuf_len (field c mut_spans)))
+    (let (1 tmp) (dbuf_new U8 32))
+    (span_push_to (read c) (inout tmp) name_sp)
+    (buf_push_str (inout tmp) " #")
+    (buf_push_u32 (inout tmp) id)
+    (let (w sp) (pool_intern_buf (inout c) (read tmp)))
+    (dbuf_free tmp)
+    (dbuf_push (field c mut_spans) sp)
+    (dbuf_push (field c mut_tys) ty)
+    (return (mk_val (inout c) VlNeu 1 sp 0 0))))
+
+(fn rt_renew_local_env (params (inout c Comp) (w idx U32)) (ret Unit)
+  (body
+    (let (w l) (dbuf_get (field c locals) idx))
+    (let (w lvl) (get l level))
+    (let (w ty) (dbuf_get (field c rt_types) lvl))
+    (let (w mv) (rt_fresh_mut_val (inout c) (get l name) ty))
+    (dbuf_set (field c rt_env) lvl mv)))
+
 (fn rt_fresh_cname_in (params (inout c Comp) (inout used (DynBuf U32)) (w name_sp U32)) (ret U32)
   (body
     (let (w base) (c_ident_span (inout c) name_sp))
     (var cand U32 base)
     (var idx U32 1)
     (while true
-      (let (w seen) (span_list_contains (read c) (read used) cand))
+      (let (w seen) (orb (span_list_contains (read c) (read used) cand) (rt_cname_collides_global (inout c) cand)))
       (let (w not_seen) (notb seen))
       (if not_seen (then (break)) (else))
       (let (1 tmp) (dbuf_new U8 32))
@@ -965,7 +1074,7 @@
     (var cand U32 base)
     (var idx U32 1)
     (while true
-      (let (w seen) (span_list_contains (read c) (read (field c cnames)) cand))
+      (let (w seen) (orb (span_list_contains (read c) (read (field c cnames)) cand) (rt_cname_collides_global (inout c) cand)))
       (let (w not_seen) (notb seen))
       (if not_seen (then (break)) (else))
       (let (1 tmp) (dbuf_new U8 32))
@@ -1078,17 +1187,17 @@
         (let (w es) (err_start (inout c) ln cl))
         (if es
           (then
-            (if is_gd
+            (if is_co
               (then
-                (err_append_str (inout c) "'")
+                (err_append_str (inout c) "cannot borrow or mutate const '")
                 (err_append_span (inout c) name_sp)
-                (err_append_str (inout c) "' is a def (erased, compile-time only) and cannot be used at runtime"))
+                (err_append_str (inout c) "' as a place"))
               (else
-                (if is_co
+                (if is_gd
                   (then
-                    (err_append_str (inout c) "cannot borrow or mutate const '")
+                    (err_append_str (inout c) "'")
                     (err_append_span (inout c) name_sp)
-                    (err_append_str (inout c) "' as a place"))
+                    (err_append_str (inout c) "' is a def (erased, compile-time only) and cannot be used at runtime"))
                   (else
                     (err_append_str (inout c) "unknown variable '")
                     (err_append_span (inout c) name_sp)
@@ -1303,6 +1412,8 @@
         (assign new_cat st)))
     (let (w l2) (LocalNode _a2 lvl mode _a3 new_cons new_cat _a4 _a5 u2 _a6 _a7 (get l borrow_root) st))
     (dbuf_set (field c locals) i l2)
+    (if (andb is_io (notb (get c defer_mut_env)))
+      (then (rt_renew_local_env (inout c) i)))
     (if (andb new_cons (gt32 _a7 0))
       (then (rt_trap_disarm_id (inout c) _a7)))
     ; Invalidate active Slice/SliceMut views whose borrow_root is `i` when `i` is mutated/moved
@@ -1322,10 +1433,15 @@
                   (match (get (dbuf_get (field c vals) jty) tag) (VlSliceMut (assign j_is_mut true)) (_))
                   (if (orb (orb is_mv is_io) j_is_mut)
                     (then
-                      (if (andb (lt32 (get lj loop_depth) (get c fn_loop_depth)) (ge32 (get lj last_use_stmt) (get c loop_start_stmt)))
+                      (if (lt32 (get lj loop_depth) (get c fn_loop_depth))
                         (then
-                          (err_at (inout c) s "cannot mutate or move container inside a loop while a slice from an outer scope is used in the loop")
-                          (return 0)))
+                          (var lss U32 (get c loop_start_stmt))
+                          (if (lt32 (get lj loop_depth) (dbuf_len (field c loop_start_stmts)))
+                            (then (assign lss (dbuf_get (field c loop_start_stmts) (get lj loop_depth)))))
+                          (if (ge32 (get lj last_use_stmt) lss)
+                            (then
+                              (err_at (inout c) s "cannot mutate or move container inside a loop while a slice from an outer scope is used in the loop")
+                              (return 0)))))
                       (let (w lj2) (LocalNode (get lj name) (get lj level) (get lj mode) (get lj cname) true st (get lj bound_at) (get lj loop_depth) (get lj uses) (get lj ptr) (get lj trap_id) (get lj borrow_root) (get lj last_use_stmt)))
                       (dbuf_set (field c locals) j lj2)))))))
           (assign j (add32 j 1)))))
@@ -2138,6 +2254,9 @@
     (var env U32 0)
     (let (1 cargs) (dbuf_new U32 8))
     (let (1 arg_sl_roots) (dbuf_new U32 8))
+    (let (1 mut_roots) (dbuf_new U32 4))
+    (let (w prev_defer_mut) (get c defer_mut_env))
+    (set! c defer_mut_env true)
     (var call_ok Bool true)
     (var i U32 0)
     (while true
@@ -2196,6 +2315,7 @@
               (let (w eok) (rt_expect (inout c) a ctx_ty _a40))
               (let (w neok) (notb eok))
               (if neok (then (assign call_ok false) (break)) (else))
+              (if is3 (then (dbuf_push mut_roots (get pl root_idx))))
               (let (w hf) (get pl has_fields))
               (if hf
                 (then
@@ -2220,11 +2340,17 @@
                 (else (let (w _a45) (get pl c_addr)) (dbuf_push cargs _a45)))))))
       (let (w i2) (add32 i 1))
       (assign i i2))
+    (set! c defer_mut_env prev_defer_mut)
     (let (w failed) (notb call_ok))
     (if failed
-      (then (dbuf_free arg_sl_roots) (dbuf_free cargs) (let (w r) (ExprRes false 0 0 0 false 0)) (return r))
+      (then (dbuf_free mut_roots) (dbuf_free arg_sl_roots) (dbuf_free cargs) (let (w r) (ExprRes false 0 0 0 false 0)) (return r))
       (else))
     (let (w rty) (core_eval (inout c) env ret_tm))
+    (var mri U32 0)
+    (while (lt32 mri (dbuf_len mut_roots))
+      (rt_renew_local_env (inout c) (dbuf_get mut_roots mri))
+      (assign mri (add32 mri 1)))
+    (dbuf_free mut_roots)
     (rt_register_ty (inout c) rty)
     (rt_clear_slice_roots_tmp (inout c))
     (if (rt_ty_has_slice (read c) rty)
@@ -2489,6 +2615,12 @@
     (dbuf_free used_cn)
     (let (w failed) (notb reg_ok))
     (if failed (then (dbuf_free cparams) (dbuf_free ps) (return 0)) (else))
+    (var reg_fnc U32 name)
+    (if is_main
+      (then (assign reg_fnc (pool_intern_str (inout c) "main")))
+      (else (if (notb is_extern) (then (assign reg_fnc (c_ident_span (inout c) name))))))
+    (if (notb (rt_register_global_cname (inout c) s_name name reg_fnc))
+      (then (dbuf_free cparams) (dbuf_free ps) (return 0)))
     (let (w pstart) (dbuf_len (field c fn_params)))
     (assign i 0)
     (while true

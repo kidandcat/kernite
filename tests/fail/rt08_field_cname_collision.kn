@@ -1,0 +1,3 @@
+; expect: C identifier collision between struct fields
+(struct BadFields (a-b U32) (a_x2d_b U32))
+(fn main (params) (ret U32) (body (return 0)))

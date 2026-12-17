@@ -1,0 +1,7 @@
+; expect: secure_zero only accepts zero-safe
+(fn main (params) (ret U32)
+  (body
+    (let (1 n Nat) 1)
+    (secure_zero n)
+    (consume n)
+    (return 0)))

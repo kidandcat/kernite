@@ -1,0 +1,7 @@
+; expect: refl cannot prove u = 0
+(fn main (params) (ret U32)
+  (body
+    (let (1 u U64) 0)
+    (let (0 p (Eq U64 u 0)) refl)
+    (consume u)
+    (return 0)))

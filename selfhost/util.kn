@@ -300,27 +300,40 @@
       (then (return true)))
     (return false)))
 
+(fn c_hex_nibble (params (w n U32)) (ret U8)
+  (body
+    (if (lt32 n 10) (then (return (u32_to_u8 (add32 48 n)))))
+    (return (u32_to_u8 (add32 87 n)))))
+
 (fn c_ident_span (params (inout c Comp) (w sid U32)) (ret U32)
   (body
     (let (1 tmp) (dbuf_new U8 32))
     (let (w sp) (dbuf_get (field c spans) sid))
     (let (w off) (get sp off))
     (let (w len) (get sp len))
+    (var is_gen Bool false)
     (var i U32 0)
     ; A generic instance "(Opt U32)" becomes Opt_U32_.
     (if (gt32 len 0)
-      (then (if (eq8 (dbuf_get (field c pool) off) '(') (then (assign i 1)))))
-    (while true
-      (let (w done) (ge32 i len))
-      (if done (then (break)) (else))
+      (then
+        (if (eq8 (dbuf_get (field c pool) off) '(')
+          (then (assign is_gen true) (assign i 1)))))
+    (while (lt32 i len)
       (let (w idx) (add32 off i))
       (let (w ch) (dbuf_get (field c pool) idx))
-      (let (w ok) (is_ascii_alnum ch))
-      (if ok
+      (if (orb (is_ascii_alnum ch) (eq8 ch '_'))
         (then (dbuf_push tmp ch))
-        (else (dbuf_push tmp '_')))
-      (let (w i2) (add32 i 1))
-      (assign i i2))
+        (else
+          (if (andb is_gen (orb (eq8 ch ' ') (orb (eq8 ch '(') (eq8 ch ')'))))
+            (then (dbuf_push tmp '_'))
+            (else
+              (let (w b) (u8_to_u32 ch))
+              (dbuf_push tmp '_')
+              (dbuf_push tmp 'x')
+              (dbuf_push tmp (c_hex_nibble (shr32 b 4)))
+              (dbuf_push tmp (c_hex_nibble (and32 b 15)))
+              (dbuf_push tmp '_')))))
+      (assign i (add32 i 1)))
     (if (is_c_reserved (read tmp))
       (then
         (let (1 pref) (dbuf_new U8 40))

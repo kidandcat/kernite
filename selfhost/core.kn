@@ -771,7 +771,7 @@
     (if (core_sol_bad (inout c) m md d d other) (then (return 2)))
     (let (w sol) (core_quote (inout c) md other))
     (let (w mn2) (dbuf_get (field c metas) m))
-    (dbuf_set (field c metas) m (MetaNode (get mn2 depth) (get mn2 env) (get mn2 ty) true sol (get mn2 sexp) (get mn2 name)))
+    (dbuf_set (field c metas) m (MetaNode (get mn2 depth) (get mn2 env) (get mn2 types) (get mn2 names) (get mn2 ty) true sol (get mn2 sexp) (get mn2 name)))
     (return 1)))
 
 ; Index of constructor `name` in inductive `ind`, or none_id.
@@ -1164,10 +1164,10 @@
     (var sb U32 0)
     (if (eq32 sa 0) (then (assign sb (core_try_solve (inout c) d vb va))))
     (if (eq32 sb 1) (then (return true)))
+    (if (orb (eq32 sa 2) (eq32 sb 2)) (then (return false)))
     ; Definitional proof irrelevance: conversion only compares values of the
     ; same type, so two proofs are proofs of the same proposition.
-    (if (orb (core_is_prf (read c) va) (core_is_prf (read c) vb)) (then (return true)))
-    (if (orb (eq32 sa 2) (eq32 sb 2)) (then (return false)))
+    (if (andb (core_is_prf (read c) va) (core_is_prf (read c) vb)) (then (return true)))
     (let (w na) (dbuf_get (field c vals) va))
     (let (w nb) (dbuf_get (field c vals) vb))
     (let (w ta) (get na tag))
@@ -1394,7 +1394,7 @@
             (return o2))
           (_ (return false))))
       (VlType (match tb (VlType (return (andb (eq32 aa ab) (eq32 ba bb)))) (_ (return false))))
-      (VlPrf (return true))
+      (VlPrf (return false))
       (VlNat (match tb (VlNat (return true)) (_ (return false))))
       (VlZero (match tb (VlZero (return true)) (_ (return false))))
       (VlU32 (match tb (VlU32 (return true)) (_ (return false))))

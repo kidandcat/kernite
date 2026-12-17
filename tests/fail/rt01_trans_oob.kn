@@ -1,0 +1,13 @@
+; expect: expected Nat, found True
+(inductive True (params) (ret Prop) (I))
+(def forge_lt_1000_1 (params) (ret (Lt 1000 1))
+  (trans
+    (trans (the (Eq Nat 0 0) refl)
+      (the (Eq True I I) refl))
+    (the (Eq Nat 1 1) refl)))
+(fn main (params) (ret U32)
+  (body
+    (local xs (Array 1 U32) 7)
+    (let (0 bad_lt (Lt 1000 1)) (forge_lt_1000_1))
+    (arr_set xs 1000 3735928559 bad_lt)
+    (return 0)))

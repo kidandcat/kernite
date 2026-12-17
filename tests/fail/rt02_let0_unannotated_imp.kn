@@ -1,0 +1,7 @@
+; expect: type mismatch: implicit argument 'P' inferred as Two, expected type Prop
+(inductive Two (params) (ret Type) (t0) (t1))
+(def fake_prf (params (imp P Prop) (0 x P)) (ret P) x)
+(fn main (params) (ret U32)
+  (body
+    (let (0 bad) (fake_prf t0))
+    (return 0)))

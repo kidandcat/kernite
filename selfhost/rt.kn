@@ -5359,6 +5359,140 @@
       (let (w i2) (add32 i 1))
       (assign i i2))))
 
+(fn rt_save_env (params (read c Comp) (inout out (DynBuf U32))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len (field c rt_env)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (dbuf_push out (dbuf_get (field c rt_env) i))
+      (assign i (add32 i 1)))))
+
+(fn rt_restore_env (params (inout c Comp) (read st (DynBuf U32))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len st))
+    (var i U32 0)
+    (while (lt32 i n)
+      (dbuf_set (field c rt_env) i (dbuf_get st i))
+      (assign i (add32 i 1)))))
+
+(fn rt_merge_env (params (inout c Comp) (w from U32) (read before (DynBuf U32)) (read ea (DynBuf U32)) (read eb (DynBuf U32))) (ret Unit)
+  (body
+    (let (w blen) (dbuf_len before))
+    (var i U32 0)
+    (while (lt32 i from)
+      (let (w l) (dbuf_get (field c locals) i))
+      (let (w lvl) (get l level))
+      (if (lt32 lvl blen)
+        (then
+          (let (w bv) (dbuf_get before lvl))
+          (if (orb (ne32 (dbuf_get ea lvl) bv) (ne32 (dbuf_get eb lvl) bv))
+            (then (rt_renew_local_env (inout c) i)))))
+      (assign i (add32 i 1)))))
+
+(fn rt_renew_mutable_envs (params (inout c Comp) (w from U32)) (ret Unit)
+  (body
+    (var i U32 0)
+    (while (lt32 i from)
+      (let (w l) (dbuf_get (field c locals) i))
+      (let (w m) (get l mode))
+      (if (orb (eq32 m 1) (orb (eq32 m 3) (eq32 m 6)))
+        (then (rt_renew_local_env (inout c) i)))
+      (assign i (add32 i 1)))))
+
+; Records outer slices that are currently invalidated at a break or continue.
+(fn rt_record_loop_slice_inv (params (inout c Comp) (w loop_from U32) (w is_break Bool) (w s U32)) (ret Unit)
+  (body
+    (var k U32 0)
+    (while (lt32 k loop_from)
+      (let (w lk) (dbuf_get (field c locals) k))
+      (if (get lk consumed)
+        (then
+          (let (w kty) (dbuf_get (field c rt_types) (get lk level)))
+          (if (rt_ty_has_slice (read c) kty)
+            (then
+              (if is_break
+                (then
+                  (dbuf_push (field c loop_break_inv) k)
+                  (dbuf_push (field c loop_break_inv) (get lk consumed_at))
+                  (dbuf_push (field c loop_break_inv) s))
+                (else
+                  (dbuf_push (field c loop_cont_inv) k)
+                  (dbuf_push (field c loop_cont_inv) (get lk consumed_at))
+                  (dbuf_push (field c loop_cont_inv) s)))))))
+      (assign k (add32 k 1)))))
+
+; Applies and validates all outer-slice invalidations accumulated across fallthrough,
+; continue, and break paths of a loop before closing the loop.
+(fn rt_loop_finish_slices (params (inout c Comp) (w loop_from U32) (w brk_mark U32) (w cnt_mark U32) (w div Bool) (w loop_s U32)) (ret Bool)
+  (body
+    (var ok Bool true)
+    ; 1. Fallthrough path: any outer slice invalidated in the loop cannot have been used in it.
+    (if (notb div)
+      (then
+        (var j U32 0)
+        (while (lt32 j loop_from)
+          (let (w lj) (dbuf_get (field c locals) j))
+          (if (andb (get lj consumed) (lt32 (get lj loop_depth) (get c fn_loop_depth)))
+            (then
+              (let (w jty) (dbuf_get (field c rt_types) (get lj level)))
+              (if (rt_ty_has_slice (read c) jty)
+                (then
+                  (var lss U32 (get c loop_start_stmt))
+                  (if (lt32 (get lj loop_depth) (dbuf_len (field c loop_start_stmts)))
+                    (then (assign lss (dbuf_get (field c loop_start_stmts) (get lj loop_depth)))))
+                  (if (ge32 (get lj last_use_stmt) lss)
+                    (then
+                      (err_at (inout c) loop_s "cannot mutate or move container inside a loop while a slice from an outer scope is used in the loop")
+                      (assign ok false)
+                      (break)))))))
+          (assign j (add32 j 1)))))
+    ; 2. Continue paths: jump to next iteration, so outer slices invalidated before continue
+    ;    cannot be used anywhere in the loop, and remain invalidated after the loop.
+    (if ok
+      (then
+        (var ci U32 cnt_mark)
+        (while (lt32 (add32 ci 2) (dbuf_len (field c loop_cont_inv)))
+          (let (w j) (dbuf_get (field c loop_cont_inv) ci))
+          (let (w cat) (dbuf_get (field c loop_cont_inv) (add32 ci 1)))
+          (let (w site) (dbuf_get (field c loop_cont_inv) (add32 ci 2)))
+          (if (lt32 j loop_from)
+            (then
+              (let (w lj) (dbuf_get (field c locals) j))
+              (if (lt32 (get lj loop_depth) (get c fn_loop_depth))
+                (then
+                  (var lss U32 (get c loop_start_stmt))
+                  (if (lt32 (get lj loop_depth) (dbuf_len (field c loop_start_stmts)))
+                    (then (assign lss (dbuf_get (field c loop_start_stmts) (get lj loop_depth)))))
+                  (if (ge32 (get lj last_use_stmt) lss)
+                    (then
+                      (err_at (inout c) site "cannot mutate or move container inside a loop while a slice from an outer scope is used in the loop")
+                      (assign ok false)
+                      (break)))
+                  (if (notb (get lj consumed))
+                    (then
+                      (let (w lj2) (LocalNode (get lj name) (get lj level) (get lj mode) (get lj cname) true cat (get lj bound_at) (get lj loop_depth) (get lj uses) (get lj ptr) (get lj trap_id) (get lj borrow_root) (get lj last_use_stmt)))
+                      (dbuf_set (field c locals) j lj2)))))))
+          (assign ci (add32 ci 3)))))
+    ; 3. Break paths: jump directly past the loop, so outer slices invalidated before break
+    ;    remain invalidated after the loop.
+    (if ok
+      (then
+        (var bi U32 brk_mark)
+        (while (lt32 (add32 bi 2) (dbuf_len (field c loop_break_inv)))
+          (let (w j) (dbuf_get (field c loop_break_inv) bi))
+          (let (w cat) (dbuf_get (field c loop_break_inv) (add32 bi 1)))
+          (if (lt32 j loop_from)
+            (then
+              (let (w lj) (dbuf_get (field c locals) j))
+              (if (notb (get lj consumed))
+                (then
+                  (let (w lj2) (LocalNode (get lj name) (get lj level) (get lj mode) (get lj cname) true cat (get lj bound_at) (get lj loop_depth) (get lj uses) (get lj ptr) (get lj trap_id) (get lj borrow_root) (get lj last_use_stmt)))
+                  (dbuf_set (field c locals) j lj2)))))
+          (assign bi (add32 bi 3)))))
+    (dbuf_trunc (field c loop_break_inv) brk_mark)
+    (dbuf_trunc (field c loop_cont_inv) cnt_mark)
+    (return ok)))
+
 (fn rt_finish (params (inout c Comp) (w has_ret Bool) (w ret_c U32)) (ret Bool)
   (body
     (let (w n) (dbuf_len (field c locals)))
@@ -6339,7 +6473,9 @@
 (fn rt_branches (params (inout c Comp) (w s U32) (read open_buf (DynBuf U8)) (w th U32) (w el U32) (w has_proof Bool) (w pr_name U32) (w pr_ty U32)) (ret Bool)
   (body
     (let (1 before) (dbuf_new U32 32))
+    (let (1 before_env) (dbuf_new U32 32))
     (rt_save_linear (read c) (inout before))
+    (rt_save_env (read c) (inout before_env))
     (let (w from) (dbuf_len (field c locals)))
     (let (w depth) (dbuf_len (field c rt_env)))
     (let (w dmark) (dbuf_len (field c defers)))
@@ -6353,20 +6489,23 @@
       (else))
     (let (w then_div) (rt_block (inout c) th 1))
     (let (w _a248) (get c has_err))
-    (if _a248 (then (dbuf_free before) (return false)) (else))
+    (if _a248 (then (dbuf_free before_env) (dbuf_free before) (return false)) (else))
     (let (1 after_then) (dbuf_new U32 32))
+    (let (1 after_then_env) (dbuf_new U32 32))
     (var has_then Bool false)
     (let (w _a249) (notb then_div))
     (if _a249
       (then
         (let (w cok) (rt_close_scope_defers (inout c) th from depth dmark))
         (let (w _a250) (notb cok))
-        (if _a250 (then (dbuf_free after_then) (dbuf_free before) (return false)) (else))
+        (if _a250 (then (dbuf_free after_then_env) (dbuf_free after_then) (dbuf_free before_env) (dbuf_free before) (return false)) (else))
         (rt_trap_mark_pop (inout c) th_tm)
         (rt_save_linear (read c) (inout after_then))
+        (rt_save_env (read c) (inout after_then_env))
         (assign has_then true))
       (else (rt_pop_scope_div_defers (inout c) from depth dmark)))
     (rt_restore_linear (inout c) (read before))
+    (rt_restore_env (inout c) (read before_env))
     (let (w _a251) (get c fn_indent))
     (let (w _a252) (sub32 _a251 1))
     (set! c fn_indent _a252)
@@ -6377,8 +6516,9 @@
     (let (w el_tm) (rt_trap_mark_open (inout c)))
     (let (w else_div) (rt_block (inout c) el 1))
     (let (w _a255) (get c has_err))
-    (if _a255 (then (dbuf_free after_then) (dbuf_free before) (return false)) (else))
+    (if _a255 (then (dbuf_free after_then_env) (dbuf_free after_then) (dbuf_free before_env) (dbuf_free before) (return false)) (else))
     (let (1 after_else) (dbuf_new U32 32))
+    (let (1 after_else_env) (dbuf_new U32 32))
     (var has_else Bool false)
     (let (w _a256) (notb else_div))
     (if _a256
@@ -6386,10 +6526,11 @@
         (let (w cok) (rt_close_scope_defers (inout c) el from depth dmark))
         (let (w _a257) (notb cok))
         (if _a257
-          (then (dbuf_free after_else) (dbuf_free after_then) (dbuf_free before) (return false))
+          (then (dbuf_free after_else_env) (dbuf_free after_else) (dbuf_free after_then_env) (dbuf_free after_then) (dbuf_free before_env) (dbuf_free before) (return false))
           (else))
         (rt_trap_mark_pop (inout c) el_tm)
         (rt_save_linear (read c) (inout after_else))
+        (rt_save_env (read c) (inout after_else_env))
         (assign has_else true))
       (else (rt_pop_scope_div_defers (inout c) from depth dmark)))
     (let (w _a258) (get c fn_indent))
@@ -6400,14 +6541,18 @@
     (let (w _a260) (notb has_then))
     (let (w _a261) (notb has_else))
     (let (w _a262) (andb _a260 _a261))
-    (if _a262 (then (dbuf_free after_else) (dbuf_free after_then) (return true)) (else))
+    (if _a262 (then (dbuf_free after_else_env) (dbuf_free after_else) (dbuf_free after_then_env) (dbuf_free after_then) (dbuf_free before_env) (return true)) (else))
     (let (w _a263) (notb has_else))
     (let (w _a264) (andb has_then _a263))
     (if _a264
       (then
         (rt_restore_linear (inout c) (read after_then))
+        (rt_restore_env (inout c) (read after_then_env))
+        (dbuf_free after_else_env)
         (dbuf_free after_else)
+        (dbuf_free after_then_env)
         (dbuf_free after_then)
+        (dbuf_free before_env)
         (return false))
       (else))
     (let (w _a265) (notb has_then))
@@ -6415,8 +6560,12 @@
     (if _a266
       (then
         (rt_restore_linear (inout c) (read after_else))
+        (rt_restore_env (inout c) (read after_else_env))
+        (dbuf_free after_else_env)
         (dbuf_free after_else)
+        (dbuf_free after_then_env)
         (dbuf_free after_then)
+        (dbuf_free before_env)
         (return false))
       (else))
     (let (w n) (dbuf_len after_then))
@@ -6457,9 +6606,17 @@
         (else))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (if ok_match (then (rt_restore_linear (inout c) (read after_else))) (else))
+    (if ok_match
+      (then
+        (rt_restore_linear (inout c) (read after_else))
+        (rt_restore_env (inout c) (read before_env))
+        (rt_merge_env (inout c) from (read before_env) (read after_then_env) (read after_else_env)))
+      (else))
+    (dbuf_free after_else_env)
     (dbuf_free after_else)
+    (dbuf_free after_then_env)
     (dbuf_free after_then)
+    (dbuf_free before_env)
     (return false)))
 
 ; Opens a loop for break lowering (see Comp brk_stack).
@@ -6775,7 +6932,11 @@
     (let (w _a345) (notb parse_ok))
     (if _a345 (then (dbuf_free clauses) (dbuf_free binders) (return false)) (else))
     (let (1 before) (dbuf_new U32 32))
+    (let (1 before_env) (dbuf_new U32 32))
+    (let (1 merged_env) (dbuf_new U32 32))
     (rt_save_linear (read c) (inout before))
+    (rt_save_env (read c) (inout before_env))
+    (rt_save_env (read c) (inout merged_env))
     (let (w from) (dbuf_len (field c locals)))
     (let (w depth) (dbuf_len (field c rt_env)))
     (let (w dmark) (dbuf_len (field c defers)))
@@ -6900,6 +7061,11 @@
           (let (w cok) (rt_close_scope_defers (inout c) _a376 from depth dmark))
           (let (w _a377) (notb cok))
           (if _a377 (then (assign sw_ok false) (break)) (else))
+          (var ek U32 0)
+          (while (lt32 ek (dbuf_len before_env))
+            (if (ne32 (dbuf_get (field c rt_env) ek) (dbuf_get before_env ek))
+              (then (dbuf_set merged_env ek (none_id))))
+            (assign ek (add32 ek 1)))
           (let (w _a378) (notb has_first_ft))
           (if _a378
             (then (rt_save_linear (read c) (inout first_ft)) (assign has_first_ft true))
@@ -6940,6 +7106,7 @@
           (rt_emit_line_str (inout c) "break;"))
         (else (rt_pop_scope_div_defers (inout c) from depth dmark)))
       (rt_restore_linear (inout c) (read before))
+      (rt_restore_env (inout c) (read before_env))
       (let (w _a389) (get c fn_indent))
       (let (w _a390) (sub32 _a389 1))
       (set! c fn_indent _a390)
@@ -6957,10 +7124,23 @@
     (dbuf_free binders)
     (dbuf_free before)
     (let (w _a394) (notb sw_ok))
-    (if _a394 (then (dbuf_free first_ft) (return false)) (else))
+    (if _a394 (then (dbuf_free merged_env) (dbuf_free before_env) (dbuf_free first_ft) (return false)) (else))
     (if all_div
-      (then (dbuf_free first_ft) (return true))
-      (else (rt_restore_linear (inout c) (read first_ft)) (dbuf_free first_ft) (return false)))))
+      (then (dbuf_free merged_env) (dbuf_free before_env) (dbuf_free first_ft) (return true))
+      (else
+        (rt_restore_linear (inout c) (read first_ft))
+        (rt_restore_env (inout c) (read before_env))
+        (var mi U32 0)
+        (while (lt32 mi from)
+          (let (w ml2) (dbuf_get (field c locals) mi))
+          (let (w mlvl) (get ml2 level))
+          (if (andb (lt32 mlvl (dbuf_len merged_env)) (eq32 (dbuf_get merged_env mlvl) (none_id)))
+            (then (rt_renew_local_env (inout c) mi)))
+          (assign mi (add32 mi 1)))
+        (dbuf_free merged_env)
+        (dbuf_free before_env)
+        (dbuf_free first_ft)
+        (return false)))))
 
 ; ---- Verified constant-time ARM64 PSTATE.DIT inline assembly (asm_ct) ------
 
@@ -7574,7 +7754,7 @@
     ; Emit #if ARM64 block + #else verified Kernite fallback block + #endif
     (if ok
       (then
-        (buf_push_str (inout (field c fn_out)) "#if (defined(__GNUC__) || defined(__clang__)) && !defined(__STRICT_ANSI__) && defined(__aarch64__)\n")
+        (buf_push_str (inout (field c fn_out)) "#if (defined(__GNUC__) || defined(__clang__)) && defined(__aarch64__)\n")
         (rt_emit_line_str (inout c) "{")
         (set! c fn_indent (add32 (get c fn_indent) 1))
         (let (1 ln) (dbuf_new U8 256))
@@ -7736,7 +7916,7 @@
         (let (w new_ct) (and32 (get c ct_used) (xor32 prev_ct 4294967295)))
         (if (ne32 (and32 new_ct 65520) 0)
           (then
-            (buf_push_str (inout (field c fn_out)) "#endif\n#if (defined(__GNUC__) || defined(__clang__)) && !defined(__STRICT_ANSI__) && defined(__aarch64__)\n")
+            (buf_push_str (inout (field c fn_out)) "#endif\n#if (defined(__GNUC__) || defined(__clang__)) && defined(__aarch64__)\n")
             (if (ne32 (and32 new_ct 16) 0) (then (rt_emit_line_str (inout c) "(void)kn_ct_barrier_u8;")))
             (if (ne32 (and32 new_ct 32) 0) (then (rt_emit_line_str (inout c) "(void)kn_ct_barrier_u16;")))
             (if (ne32 (and32 new_ct 64) 0) (then (rt_emit_line_str (inout c) "(void)kn_ct_barrier_u32;")))
@@ -7833,7 +8013,12 @@
             (if has_ann
               (then (let (w _a415) (elab_check (inout c) ctx rhs ann_v)) (assign t _a415) (assign ty ann_v))
               (else
+                (let (w emark) (elab_enter (inout c)))
+                (let (w esite) (get c eval_site))
+                (set! c eval_site rhs)
                 (let (w ir) (elab_infer (inout c) ctx rhs))
+                (set! c eval_site esite)
+                (elab_leave (inout c) emark)
                 (let (w _a416) (get ir term))
                 (assign t _a416)
                 (let (w _a417) (get ir ty))
@@ -7918,7 +8103,7 @@
         (if _a435 (then (assign lmode 1)) (else))
         (var has_v Bool false)
         (var v U32 0)
-        (let (w _a436) (get er has_core))
+        (let (w _a436) (andb (get er has_core) (eq32 lmode 2)))
         (if _a436
           (then
             (assign has_v true)
@@ -8934,9 +9119,9 @@
         (match ptg
           (VlDynBuf
             (let (w ety) (get pnd a))
-            (if (rt_ty_owns_resource (read c) ety)
+            (if (notb (rt_ty_is_zero_safe (read c) ety))
               (then
-                (err_at (inout c) a0 "secure_zero cannot wipe a DynBuf whose elements own heap or OS resources")
+                (err_at (inout c) a0 "secure_zero cannot wipe a DynBuf whose elements are not zero-safe scalar/Secret/struct POD types")
                 (return false)))
             (let (w dct) (rt_ctype (inout c) pty))
             (ct_mark (inout c) 32768)
@@ -8952,9 +9137,9 @@
           (VlArray
             (let (w nv) (get pnd a))
             (let (w ety) (get pnd b))
-            (if (rt_ty_owns_resource (read c) ety)
+            (if (notb (rt_ty_is_zero_safe (read c) ety))
               (then
-                (err_at (inout c) a0 "secure_zero cannot wipe an Array whose elements own heap or OS resources")
+                (err_at (inout c) a0 "secure_zero cannot wipe an Array whose elements are not zero-safe scalar/Secret/struct POD types")
                 (return false)))
             (let (w alen) (core_nat_value (read c) nv))
             (if (eq32 alen none)
@@ -8975,9 +9160,9 @@
             (assign sz_handled true))
           (_))
         (if sz_handled (then (return false)))
-        (if (rt_ty_owns_resource (read c) pty)
+        (if (notb (rt_ty_is_zero_safe (read c) pty))
           (then
-            (err_at (inout c) a0 "secure_zero cannot wipe a value that owns heap or OS resources; wipe its buffers before freeing")
+            (err_at (inout c) a0 "secure_zero only accepts zero-safe scalar/Secret/Array/DynBuf/struct POD types (not Fn, enum, Fin, Nat, Str, Slice, or resource-owning types)")
             (return false)))
         (ct_mark (inout c) 32768)
         (let (1 tmp) (dbuf_new U8 96))
@@ -9564,6 +9749,7 @@
             (let (w ltm) (dbuf_get (field c loop_trap_marks) (sub32 (dbuf_len (field c loop_trap_marks)) 1)))
             (rt_trap_mark_pop (inout c) ltm)))
         (let (w _a695) (span_eq_str (read c) hsp "break"))
+        (rt_record_loop_slice_inv (inout c) loop_from _a695 s)
         (if _a695
           (then (rt_emit_break (inout c)))
           (else (rt_emit_line_str (inout c) "continue;")))
@@ -9677,16 +9863,21 @@
       (then
         (let (w _a735) (eq32 nargs 0))
         (if _a735 (then (err_at (inout c) s "expected (while cond stmts...)") (return false)) (else))
+        (let (w from) (dbuf_len (field c locals)))
+        (rt_renew_mutable_envs (inout c) from)
+        (let (w w_start) (get c fn_stmt))
         (let (w cond_s) (sexp_list_get (read c) s 1))
         (let (w vb) (mk_val (inout c) VlBool 0 0 0 0))
         (let (w cr) (rt_typed_atom_ctx (inout c) cond_s vb 1 "secret timing violation: cannot branch on Secret value in 'while' condition"))
         (let (w _a736) (get c has_err))
         (if _a736 (then (return false)) (else))
-        (let (w from) (dbuf_len (field c locals)))
         (let (w depth) (dbuf_len (field c rt_env)))
         (let (w _a737) (get c fn_loop_depth))
         (let (w saved_lss_w) (get c loop_start_stmt))
-        (if (eq32 _a737 0) (then (set! c loop_start_stmt (get c fn_stmt))))
+        (if (eq32 _a737 0) (then (set! c loop_start_stmt w_start)))
+        (dbuf_push (field c loop_start_stmts) w_start)
+        (let (w brk_mark_w) (dbuf_len (field c loop_break_inv)))
+        (let (w cnt_mark_w) (dbuf_len (field c loop_cont_inv)))
         (let (w _a738) (add32 _a737 1))
         (set! c fn_loop_depth _a738)
         (let (w dmark) (dbuf_len (field c defers)))
@@ -9707,25 +9898,43 @@
         (dbuf_push (field c loop_trap_marks) wh_tm)
         (let (w div) (rt_block (inout c) s 2))
         (let (w _a742) (get c has_err))
-        (if _a742 (then (let (w _ltp) (dbuf_pop (field c loop_trap_marks))) (return false)) (else))
+        (if _a742
+          (then
+            (let (w _ltp) (dbuf_pop (field c loop_trap_marks)))
+            (let (w _lsp) (dbuf_pop (field c loop_start_stmts)))
+            (dbuf_trunc (field c loop_break_inv) brk_mark_w)
+            (dbuf_trunc (field c loop_cont_inv) cnt_mark_w)
+            (return false))
+          (else))
         (let (w _a743) (notb div))
         (if _a743
           (then
             (let (w cok) (rt_close_scope_defers (inout c) s from depth dmark))
             (let (w _a744) (notb cok))
-            (if _a744 (then (let (w _ltp) (dbuf_pop (field c loop_trap_marks))) (return false)) (else))
+            (if _a744
+              (then
+                (let (w _ltp) (dbuf_pop (field c loop_trap_marks)))
+                (let (w _lsp) (dbuf_pop (field c loop_start_stmts)))
+                (dbuf_trunc (field c loop_break_inv) brk_mark_w)
+                (dbuf_trunc (field c loop_cont_inv) cnt_mark_w)
+                (return false))
+              (else))
             (rt_trap_mark_pop (inout c) wh_tm))
           (else (rt_pop_scope_div_defers (inout c) from depth dmark)))
+        (let (w sl_ok_w) (rt_loop_finish_slices (inout c) from brk_mark_w cnt_mark_w div s))
         (let (w _a745) (get c fn_indent))
         (let (w _a746) (sub32 _a745 1))
         (set! c fn_indent _a746)
         (let (w _) (dbuf_pop (field c loop_scopes)))
         (let (w _ld) (dbuf_pop (field c loop_defers)))
         (let (w _lt) (dbuf_pop (field c loop_trap_marks)))
+        (let (w _ls) (dbuf_pop (field c loop_start_stmts)))
         (let (w _a747) (get c fn_loop_depth))
         (let (w _a748) (sub32 _a747 1))
         (set! c fn_loop_depth _a748)
         (set! c loop_start_stmt saved_lss_w)
+        (if (notb sl_ok_w) (then (return false)))
+        (rt_renew_mutable_envs (inout c) from)
         (rt_emit_line_str (inout c) "}")
         (rt_loop_close (inout c))
         (return false))
@@ -9868,10 +10077,15 @@
             (assign start_c (pool_intern_str (inout c) "0u"))
             (assign end_c (get nr c_span))))
         (let (w from) (dbuf_len (field c locals)))
+        (rt_renew_mutable_envs (inout c) from)
         (let (w depth) (dbuf_len (field c rt_env)))
         (let (w _a763) (get c fn_loop_depth))
+        (let (w f_start) (add32 (get c fn_stmt) 1))
         (let (w saved_lss_f) (get c loop_start_stmt))
-        (if (eq32 _a763 0) (then (set! c loop_start_stmt (get c fn_stmt))))
+        (if (eq32 _a763 0) (then (set! c loop_start_stmt f_start)))
+        (dbuf_push (field c loop_start_stmts) f_start)
+        (let (w brk_mark_f) (dbuf_len (field c loop_break_inv)))
+        (let (w cnt_mark_f) (dbuf_len (field c loop_cont_inv)))
         (let (w _a764) (add32 _a763 1))
         (set! c fn_loop_depth _a764)
         (let (w dmark) (dbuf_len (field c defers)))
@@ -9921,25 +10135,43 @@
         (dbuf_push (field c loop_trap_marks) fr_tm)
         (let (w div) (rt_block (inout c) s 2))
         (let (w _a775) (get c has_err))
-        (if _a775 (then (let (w _ltp) (dbuf_pop (field c loop_trap_marks))) (return false)) (else))
+        (if _a775
+          (then
+            (let (w _ltp) (dbuf_pop (field c loop_trap_marks)))
+            (let (w _lsp) (dbuf_pop (field c loop_start_stmts)))
+            (dbuf_trunc (field c loop_break_inv) brk_mark_f)
+            (dbuf_trunc (field c loop_cont_inv) cnt_mark_f)
+            (return false))
+          (else))
         (let (w _a776) (notb div))
         (if _a776
           (then
             (let (w cok) (rt_close_scope_defers (inout c) s from depth dmark))
             (let (w _a777) (notb cok))
-            (if _a777 (then (let (w _ltp) (dbuf_pop (field c loop_trap_marks))) (return false)) (else))
+            (if _a777
+              (then
+                (let (w _ltp) (dbuf_pop (field c loop_trap_marks)))
+                (let (w _lsp) (dbuf_pop (field c loop_start_stmts)))
+                (dbuf_trunc (field c loop_break_inv) brk_mark_f)
+                (dbuf_trunc (field c loop_cont_inv) cnt_mark_f)
+                (return false))
+              (else))
             (rt_trap_mark_pop (inout c) fr_tm))
           (else (rt_pop_scope_div_defers (inout c) from depth dmark)))
+        (let (w sl_ok_f) (rt_loop_finish_slices (inout c) from brk_mark_f cnt_mark_f div s))
         (let (w _a778) (get c fn_indent))
         (let (w _a779) (sub32 _a778 1))
         (set! c fn_indent _a779)
         (let (w _) (dbuf_pop (field c loop_scopes)))
         (let (w _ld) (dbuf_pop (field c loop_defers)))
         (let (w _lt) (dbuf_pop (field c loop_trap_marks)))
+        (let (w _ls) (dbuf_pop (field c loop_start_stmts)))
         (let (w _a780) (get c fn_loop_depth))
         (let (w _a781) (sub32 _a780 1))
         (set! c fn_loop_depth _a781)
         (set! c loop_start_stmt saved_lss_f)
+        (if (notb sl_ok_f) (then (return false)))
+        (rt_renew_mutable_envs (inout c) from)
         (rt_emit_line_str (inout c) "}")
         (rt_loop_close (inout c))
         (return false))
@@ -10023,6 +10255,12 @@
     (dbuf_clear (field c defers))
     (dbuf_clear (field c loop_defers))
     (dbuf_clear (field c loop_trap_marks))
+    (dbuf_clear (field c loop_start_stmts))
+    (dbuf_clear (field c loop_break_inv))
+    (dbuf_clear (field c loop_cont_inv))
+    (dbuf_clear (field c mut_spans))
+    (dbuf_clear (field c mut_tys))
+    (set! c defer_mut_env false)
     (set! c trap_ctr 0)
     (set! c dit_ctr 0)
     (set! c in_defer false)
@@ -10074,6 +10312,55 @@
           (dbuf_free proot)))
       (let (w _a808) (add32 i 1))
       (assign i _a808))
+    ; Build C function definition header from Pass-2 parameter cnames so they match locals[]
+    ; even when a later top-level declaration caused a parameter cname to be disambiguated.
+    (var def_hdr U32 proto)
+    (if (notb (get c fn_is_main))
+      (then
+        (let (w rct2) (rt_ctype (inout c) rv))
+        (let (w fnc2) (c_ident_span (inout c) name))
+        (let (1 hb) (dbuf_new U8 64))
+        (span_push_to (read c) (inout hb) rct2)
+        (dbuf_push hb ' ')
+        (span_push_to (read c) (inout hb) fnc2)
+        (dbuf_push hb '(')
+        (var ncp2 U32 0)
+        (var pi2 U32 0)
+        (while (lt32 pi2 plen)
+          (let (w pd2) (dbuf_get (field c fn_params) (add32 pstart pi2)))
+          (let (w m2) (get pd2 mode))
+          (if (ne32 m2 0)
+            (then
+              (if (gt32 ncp2 0) (then (buf_push_str (inout hb) ", ")))
+              (let (w pty2) (dbuf_get ptys pi2))
+              (let (w pcn2) (get (dbuf_get (field c locals) pi2) cname))
+              (let (w is_io2) (eq32 m2 3))
+              (let (w is_rd2) (eq32 m2 4))
+              (let (w tnd2) (dbuf_get (field c vals) pty2))
+              (var is_arr2 Bool false)
+              (var arr_elem2 U32 0)
+              (match (get tnd2 tag) (VlArray (assign is_arr2 true) (assign arr_elem2 (get tnd2 b))) (_))
+              (if is_arr2
+                (then
+                  (let (w ect2) (rt_ctype (inout c) arr_elem2))
+                  (if is_io2
+                    (then (span_push_to (read c) (inout hb) ect2) (buf_push_str (inout hb) "* restrict "))
+                    (else (buf_push_str (inout hb) "const ") (span_push_to (read c) (inout hb) ect2) (buf_push_str (inout hb) "* restrict "))))
+                (else
+                  (let (w ct2) (rt_ctype (inout c) pty2))
+                  (if is_io2
+                    (then (span_push_to (read c) (inout hb) ct2) (buf_push_str (inout hb) "* restrict "))
+                    (else
+                      (if (andb is_rd2 (rt_is_by_ref_read (read c) pty2))
+                        (then (buf_push_str (inout hb) "const ") (span_push_to (read c) (inout hb) ct2) (buf_push_str (inout hb) "* restrict "))
+                        (else (span_push_to (read c) (inout hb) ct2) (dbuf_push hb ' ')))))))
+              (span_push_to (read c) (inout hb) pcn2)
+              (assign ncp2 (add32 ncp2 1))))
+          (assign pi2 (add32 pi2 1)))
+        (if (eq32 ncp2 0) (then (buf_push_str (inout hb) "void")))
+        (dbuf_push hb ')')
+        (assign def_hdr (pool_intern_buf (inout c) (read hb)))
+        (dbuf_free hb)))
     (dbuf_free ptys)
     (if (ne32 gen_fn no_exp)
       (then
@@ -10135,7 +10422,7 @@
       (else))
     (let (w out_len) (dbuf_len (field c fn_out)))
     (let (1 fb) (dbuf_new U8 256))
-    (span_push_to (read c) (inout fb) proto)
+    (span_push_to (read c) (inout fb) def_hdr)
     (buf_push_str (inout fb) " {\n")
     (let (w _a813) (gt32 out_len 0))
     (if _a813 (then (buf_push_buf (inout fb) (read (field c fn_out)))) (else (dbuf_push fb '\n')))

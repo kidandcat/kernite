@@ -3,17 +3,17 @@
 [![CI](https://github.com/kidandcat/kernite/actions/workflows/ci.yml/badge.svg)](https://github.com/kidandcat/kernite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Kernite (`v0.11.0`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its unified self-hosted toolchain (`kern`, backward-compatible with `kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
+**Kernite (`v0.11.1`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its unified self-hosted toolchain (`kern`, backward-compatible with `kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
 
 > **Case study & benchmarks:** [Rewriting a Production Rust Server in My Own Language](https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html) — head-to-head benchmarks of a real production game backend and deterministic simulator rewritten from Rust (Axum + Tokio + SQLx + SQLite) to pure Kernite.
 
 ## Overview
 
 * **Self-hosted C99 seed (`bootstrap/kernc.c`)**: builds `stage0` directly with any ISO C99 compiler (`cc`, `gcc`, `clang`, or `zig cc`) with zero external toolchain dependencies;
-* **Self-hosted compiler & unified toolchain (`selfhost/`, 13 modules, 29,304 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
+* **Self-hosted compiler & unified toolchain (`selfhost/`, 13 modules, 30,258 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
 * **Built-in standard library (`std/`, 32 modules, 33,328 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
 * **Type- & hardware-hardened constant-time cryptography (`(Secret T)`, `with_hardware_dit`, `asm_ct`, `E0901`)**: compile-time taint tracking rejects branching (`if`/`while`/`match`/`for`), memory indexing (`at`/`dbuf_get`/`arr_get`), division/modulo, secret shift counts, and implicit public leaks on `(Secret U8|U16|U32|U64)` and `(DynBuf (Secret U8))`, complemented by `(with_hardware_dit body...)` (ARMv8.4-A `PSTATE.DIT` `mrs`/`msr dit, #1` with LIFO restore on every exit including `return`/`break`/`continue`/`try`/`thread_trap`, `lfence` on `x86_64`, and pure C99 fallback), compile-time whitelisted ARM64 DIT `(asm_ct ...)` blocks (powering 5×51-bit `Field25519` `fe_mul`/`fe_sq`/`fe_cswap`/`fe_cmov` with zero heap and ~40–50× X25519 speedup), branchless `ct_barrier`/`ct_eq`/`ct_ne`/`ct_lt`/`ct_is_zero`/`ct_select`/`ct_cmov`, and DSE-immune `secure_zero`;
-* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **2,187,123 bytes**, SHA-256 `ff4a9741581bdf274e77a2afbcff417e31e8ae0d323156d0a03f2a1663c92bea`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **2,276,657 bytes**, SHA-256 `e3defd05ce5c55c9bd58e29dc8e6dd03562f44bd34e64cd8fcee707d69daa1c6`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Core capabilities:
 
@@ -31,7 +31,7 @@ Only an ISO C99 compiler is required (`cc`, `gcc`, `clang`, or `zig cc`):
 git clone https://github.com/kidandcat/kernite.git
 cd kernite
 
-# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 97 test groups
+# Build stage0 from bootstrap/kernc.c, verify 3-stage fixed point, and run all 98 test groups
 ./bootstrap.sh
 
 # Compile and run a zero-runtime example (erased bounds proof -> minimal C99)

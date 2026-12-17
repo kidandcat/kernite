@@ -1,0 +1,10 @@
+; expect: expected Prop, found True
+(inductive True (params) (ret Prop) (I))
+(inductive False (params) (ret Prop))
+(theorem p0_trans_false (params) (ret False)
+  (subst (lam (P) P)
+    (trans
+      (trans (the (Eq Prop True True) refl)
+        (the (Eq True I I) refl))
+      (the (Eq Prop False False) refl))
+    I))

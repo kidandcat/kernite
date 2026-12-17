@@ -1,0 +1,4 @@
+; expect: refl cannot prove OFF_B = 0
+(struct Big (a U64) (b U64))
+(const OFF_B U32 (offset_of Big b))
+(theorem off_b_is_zero (params) (ret (Eq U32 OFF_B 0)) refl)

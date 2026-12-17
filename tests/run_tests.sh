@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=97
+TOTAL=98
 
 check_no_runtime() {
     local cfile="$1"
@@ -5962,7 +5962,7 @@ for fn in ("probe_dit_scope", "probe_dit_early_return", "fe_cswap", "fe_cmov", "
     bad = [ln.strip() for ln in body if bad_re.match(ln)]
     assert not bad, f"[{mode}] {fn} emitted forbidden branch/div instructions: {bad}\n" + "\n".join(body)
 
-if mode == "O2":
+if mode in ("O2", "strict"):
     if ("arm64" in triple or "aarch64" in triple) and "apple" in triple:
         for fn in ("probe_dit_scope", "probe_dit_early_return"):
             txt = "\n".join(extract_fn(fn))
@@ -5998,7 +5998,7 @@ ln -sf "$KERN_REAL" "$KERN_BIN_DIR/kernc"
 KERN_CLI="$KERN_BIN_DIR/kern"
 KERNC_COMPAT="$KERN_BIN_DIR/kernc"
 
-"$KERN_CLI" version | grep -Fq "kern 0.11.0"
+"$KERN_CLI" version | grep -Fq "kern 0.11.1"
 "$KERN_CLI" help | grep -Fq "kern mod init"
 "$KERN_CLI" --help | grep -Fq "kern generate"
 
@@ -6759,6 +6759,102 @@ if [ "$sym_rc" -eq 0 ]; then
     exit 1
 fi
 echo "  [97/$TOTAL] ok: kern_native_build (P0.2: c_source .c/.m + .o cache, c_framework, c_lib, auto std/ resolve, symlink reject, -ffp-contract=off/--fast-math)"
+
+# 98. redteam_soundness_regression: RT-07 (local/global C symbol hijack),
+#     RT-08 (injective C mangling for hyphenated fns/fields), RT-09 (PSTATE.DIT +
+#     asm_ct active under strict -std=c99). (RT-01..RT-06/RT-08 negatives in tests/fail/rt0*.)
+cat <<'EOF' > "$OUT_DIR/rt07_hijack_hyphen.kn"
+(fn hijack (params (w x U32)) (ret U32) (body (return 99)))
+(fn f-1 (params (w x U32)) (ret U32) (body (return 1)))
+(fn main (params) (ret U32)
+  (body
+    (let (w f U32) 0)
+    (let (w f (Fn (U32) U32)) hijack)
+    (let (w res) (f-1 42))
+    (return res)))
+EOF
+"$KERNC" build "$OUT_DIR/rt07_hijack_hyphen.kn" -o "$OUT_DIR/rt07_hijack_hyphen.c"
+compile_c "$OUT_DIR/rt07_hijack_hyphen.c" "$OUT_DIR/rt07_hijack_hyphen" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+"$OUT_DIR/rt07_hijack_hyphen"
+rc_rt07a=$?
+set -e
+if [ "$rc_rt07a" -ne 1 ]; then
+    echo "FAIL: RT-07 hyphenated global fn hijacked (rc=$rc_rt07a, expected 1)" >&2
+    exit 1
+fi
+
+cat <<'EOF' > "$OUT_DIR/rt07_hijack_underscore.kn"
+(fn hijack (params (w x U32)) (ret U32) (body (return 99)))
+(fn f_1 (params (w x U32)) (ret U32) (body (return 1)))
+(fn main (params) (ret U32)
+  (body
+    (let (w f U32) 0)
+    (let (w f (Fn (U32) U32)) hijack)
+    (let (w res) (f_1 42))
+    (return res)))
+EOF
+"$KERNC" build "$OUT_DIR/rt07_hijack_underscore.kn" -o "$OUT_DIR/rt07_hijack_underscore.c"
+compile_c "$OUT_DIR/rt07_hijack_underscore.c" "$OUT_DIR/rt07_hijack_underscore" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+"$OUT_DIR/rt07_hijack_underscore"
+rc_rt07b=$?
+set -e
+if [ "$rc_rt07b" -ne 1 ]; then
+    echo "FAIL: RT-07 underscored global fn hijacked (rc=$rc_rt07b, expected 1)" >&2
+    exit 1
+fi
+
+cat <<'EOF' > "$OUT_DIR/rt08_injective_mangle.kn"
+(struct GoodFields (a-b U32) (a_b U32))
+(fn dup-fn (params) (ret U32) (body (return 1)))
+(fn dup_fn (params) (ret U32) (body (return 2)))
+(fn main (params) (ret U32)
+  (body
+    (let (w s) (GoodFields 10 20))
+    (return (add32 (get s a-b) (add32 (dup-fn) (dup_fn))))))
+EOF
+"$KERNC" build "$OUT_DIR/rt08_injective_mangle.kn" -o "$OUT_DIR/rt08_injective_mangle.c"
+compile_c "$OUT_DIR/rt08_injective_mangle.c" "$OUT_DIR/rt08_injective_mangle" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+"$OUT_DIR/rt08_injective_mangle"
+rc_rt08=$?
+set -e
+if [ "$rc_rt08" -ne 13 ]; then
+    echo "FAIL: RT-08 injective mangling failed (rc=$rc_rt08, expected 13)" >&2
+    exit 1
+fi
+
+cat <<'EOF' > "$OUT_DIR/rt09_dit_c99.kn"
+(fn main (params) (ret U32)
+  (body
+    (with_hardware_dit
+      (if (hardware_dit_supported)
+        (then
+          (if (hardware_dit_active)
+            (then (return 1))
+            (else (return 2))))
+        (else (return 0))))))
+EOF
+"$KERNC" build "$OUT_DIR/rt09_dit_c99.kn" -o "$OUT_DIR/rt09_dit_c99.c"
+compile_c "$OUT_DIR/rt09_dit_c99.c" "$OUT_DIR/rt09_dit_c99" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+"$OUT_DIR/rt09_dit_c99"
+rc_rt09=$?
+set -e
+rt09_triple="$($CC $CC_ARCH_FLAGS -dumpmachine 2>/dev/null || uname -m)"
+if echo "$rt09_triple" | grep -qiE '(arm64|aarch64).*apple'; then
+    if [ "$rc_rt09" -ne 1 ]; then
+        echo "FAIL: RT-09 PSTATE.DIT not active under strict -std=c99 on Apple Silicon (rc=$rc_rt09, expected 1)" >&2
+        exit 1
+    fi
+else
+    if [ "$rc_rt09" -eq 2 ]; then
+        echo "FAIL: RT-09 hardware_dit_supported=true but hardware_dit_active=false under -std=c99" >&2
+        exit 1
+    fi
+fi
+echo "  [98/$TOTAL] ok: redteam_soundness_regression (RT-01..RT-09: 23 negative fail tests + RT-07 no hijack + RT-08 injective C99 mangling + RT-09 strict -std=c99 PSTATE.DIT)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

@@ -1,0 +1,9 @@
+; expect: secure_zero only accepts zero-safe
+(enum MaybeFin0
+  (GotFin0 (Fin 0))
+  (NoFin0))
+(fn main (params) (ret U32)
+  (body
+    (var e MaybeFin0 NoFin0)
+    (secure_zero e)
+    (return 0)))

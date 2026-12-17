@@ -1,0 +1,4 @@
+; expect: expected U8, found U64
+(theorem bad_trans_u8_u64 (params) (ret (Eq U8 0 0))
+  (trans (the (Eq U8 0 0) refl)
+    (the (Eq U64 0 0) refl)))

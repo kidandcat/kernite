@@ -18,7 +18,7 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 | `kern check [--json] [file.kn]` | Type, linearity, borrow, constant-time, and proof checks `file.kn` (defaults to `main.kn`). |
 | `kern test [--emit-c] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
 | `kern fmt [--check \| -w] <file.kn>...` | Formats Kernite files into canonical layout (`--check` exits 1 if unformatted, `-w` rewrites in place). |
-| `kern version` | Prints the toolchain version (`kern 0.11.0`). |
+| `kern version` | Prints the toolchain version (`kern 0.11.1`). |
 | `kern help` | Prints command reference. |
 
 ### Inspection & IDE

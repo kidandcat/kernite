@@ -1,0 +1,4 @@
+; expect: type mismatch: implicit argument 'A' inferred as (Type 1), expected type Type
+(inductive Hold0 (params (0 A (Type 0))) (ret (Type 0)) (mk_hold0))
+(def pack_in_type0 (params (imp A (Type 0)) (0 x A)) (ret (Type 0)) (Hold0 A))
+(def embed_type1_in_type0 (params) (ret (Type 0)) (pack_in_type0 (Type 0)))

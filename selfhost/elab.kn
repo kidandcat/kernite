@@ -1416,6 +1416,17 @@
         (return (core_sub (inout c) (add32 d 1) r1 r2))))
     (return (core_conv (inout c) d va vb))))
 
+; Type of an opaque runtime post-mutation neutral value, or none_id.
+(fn find_mut_val_ty (params (read c Comp) (w sp U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len (field c mut_spans)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (span_eq (read c) (dbuf_get (field c mut_spans) i) sp)
+        (then (return (dbuf_get (field c mut_tys) i))))
+      (assign i (add32 i 1)))
+    (return (none_id))))
+
 ; The type of a neutral value (variable, global or implicit argument applied
 ; to arguments), or none_id when it has a case in its spine.
 (fn elab_neu_type (params (inout c Comp) (w ctx Ctx) (w v U32)) (ret U32)
@@ -1431,8 +1442,11 @@
     (if (eq32 hk 1)
       (then
         (let (w gi) (find_gdef (read c) (get nd b)))
-        (if (eq32 gi none) (then (return none)))
-        (assign ty (get (dbuf_get (field c gdefs) gi) ty))))
+        (if (eq32 gi none)
+          (then
+            (assign ty (find_mut_val_ty (read c) (get nd b)))
+            (if (eq32 ty none) (then (return none))))
+          (else (assign ty (get (dbuf_get (field c gdefs) gi) ty))))))
     (if (eq32 hk 2) (then (assign ty (get (dbuf_get (field c metas) (get nd b)) ty))))
     (let (1 args) (dbuf_new U32 4))
     (let (w all_app) (core_spine_args (read c) (get nd c) (get nd d) (inout args)))
@@ -1484,6 +1498,386 @@
     (set! c elab_nest (add32 n 1))
     (return n)))
 
+; Infers the sort (VlType) of value `v0`, or none_id if it is not a type.
+(fn elab_infer_val_sort (params (inout c Comp) (w ctx Ctx) (w v0 U32)) (ret U32)
+  (body
+    (let (w t) (elab_infer_val_type (inout c) ctx v0))
+    (let (w none) (none_id))
+    (if (eq32 t none) (then (return none)))
+    (let (w tf) (core_force (inout c) t))
+    (match (get (dbuf_get (field c vals) tf) tag)
+      (VlType (return tf))
+      (_ (return none)))))
+
+; Infers the type of a core value `v0` in `ctx`, or none_id if checking-only or ill-typed.
+(fn elab_infer_val_type (params (inout c Comp) (w ctx Ctx) (w v0 U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (if (notb (core_enter (inout c))) (then (return none)))
+    (let (w v) (core_force (inout c) v0))
+    (let (w nd) (dbuf_get (field c vals) v))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (let (w cc) (get nd c))
+    (let (w dd) (get nd d))
+    (var res U32 none)
+    (match tg
+      (VlType
+        (if (eq32 b 1)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))
+          (else (assign res (mk_val (inout c) VlType (add32 a 1) 0 0 0)))))
+      (VlNat (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlU32 (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlU8 (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlInt (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlF32 (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlF64 (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlBool (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlUnit (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlStr (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlFile (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlSocket (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlStruct (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlEnum (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlDynBuf
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlSlice
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlSliceMut
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlHandle
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlScopedHandle
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlSender
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlReceiver
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlSecret
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then
+            (let (w af) (core_force (inout c) a))
+            (var is_neu Bool false)
+            (match (get (dbuf_get (field c vals) af) tag) (VlNeu (assign is_neu true)) (_))
+            (if (orb is_neu (int_kind_is_unsigned (int_kind_of (read c) af)))
+              (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))))
+      (VlFin
+        (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+        (if (elab_check_val (inout c) ctx a vnat)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))))
+      (VlVec
+        (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+        (if (elab_check_val (inout c) ctx a vnat)
+          (then
+            (let (w sa) (elab_infer_val_sort (inout c) ctx b))
+            (if (ne32 sa none)
+              (then (assign res (mk_val (inout c) VlType (sort_level (read c) sa) 0 0 0)))))))
+      (VlArray
+        (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+        (if (elab_check_val (inout c) ctx a vnat)
+          (then
+            (let (w sa) (elab_infer_val_sort (inout c) ctx b))
+            (if (ne32 sa none)
+              (then (assign res (mk_val (inout c) VlType (sort_level (read c) sa) 0 0 0)))))))
+      (VlEq
+        (if (ne32 (elab_infer_val_sort (inout c) ctx a) none)
+          (then
+            (if (andb (elab_check_val (inout c) ctx b a) (elab_check_val (inout c) ctx cc a))
+              (then (assign res (mk_val (inout c) VlType 0 1 0 0)))))))
+      (VlPi
+        (if (ge32 a 10)
+          (then (assign res (mk_val (inout c) VlType 0 0 0 0)))
+          (else
+            (let (w sa) (elab_infer_val_sort (inout c) ctx cc))
+            (if (ne32 sa none)
+              (then
+                (let (w x) (vl_var (inout c) (get ctx depth)))
+                (let (w c2) (ctx_bind (inout c) ctx b cc))
+                (let (w sb) (elab_infer_val_sort (inout c) c2 (core_apply_clos1 (inout c) dd x)))
+                (if (ne32 sb none)
+                  (then (assign res (elab_pi_sort (inout c) sa sb)))))))))
+      (VlZero (assign res (mk_val (inout c) VlNat 0 0 0 0)))
+      (VlNatLit (assign res (mk_val (inout c) VlNat 0 0 0 0)))
+      (VlSucc
+        (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+        (if (elab_check_val (inout c) ctx a vnat) (then (assign res vnat))))
+      (VlBoolLit (assign res (mk_val (inout c) VlBool 0 0 0 0)))
+      (VlStrLit (assign res (mk_val (inout c) VlStr 0 0 0 0)))
+      (VlTT (assign res (mk_val (inout c) VlUnit 0 0 0 0)))
+      (VlPrf
+        (let (w it) (elab_infer_val_type (inout c) ctx a))
+        (if (andb (ne32 it none) (elab_type_is_prop (inout c) ctx it))
+          (then (assign res it))))
+      (VlCons
+        (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+        (if (elab_check_val (inout c) ctx a vnat)
+          (then
+            (let (w ht) (elab_infer_val_type (inout c) ctx b))
+            (if (ne32 ht none)
+              (then
+                (let (w vty) (mk_val (inout c) VlVec a ht 0 0))
+                (if (elab_check_val (inout c) ctx cc vty)
+                  (then
+                    (let (w sn) (mk_val (inout c) VlSucc a 0 0 0))
+                    (assign res (mk_val (inout c) VlVec sn ht 0 0)))))))))
+      (VlEqOp
+        (if (eq32 a 0)
+          (then
+            (let (w pt) (elab_infer_val_type (inout c) ctx b))
+            (if (ne32 pt none)
+              (then
+                (let (w pf) (core_force (inout c) pt))
+                (let (w pn) (dbuf_get (field c vals) pf))
+                (match (get pn tag)
+                  (VlEq (assign res (mk_val (inout c) VlEq (get pn a) (get pn c) (get pn b) 0)))
+                  (_))))))
+        (if (eq32 a 1)
+          (then
+            (let (w p1) (elab_infer_val_type (inout c) ctx b))
+            (let (w p2) (elab_infer_val_type (inout c) ctx cc))
+            (if (andb (ne32 p1 none) (ne32 p2 none))
+              (then
+                (let (w f1) (core_force (inout c) p1))
+                (let (w f2) (core_force (inout c) p2))
+                (let (w n1) (dbuf_get (field c vals) f1))
+                (let (w n2) (dbuf_get (field c vals) f2))
+                (match (get n1 tag)
+                  (VlEq
+                    (match (get n2 tag)
+                      (VlEq
+                        (if (andb (core_conv (inout c) (get ctx depth) (get n1 a) (get n2 a))
+                            (core_conv (inout c) (get ctx depth) (get n1 c) (get n2 b)))
+                          (then (assign res (mk_val (inout c) VlEq (get n1 a) (get n1 b) (get n2 c) 0)))))
+                      (_)))
+                  (_)))))))
+      (VlNeu
+        (var ty U32 none)
+        (if (eq32 a 0)
+          (then (if (lt32 b (get ctx depth)) (then (assign ty (u32list_get_level (read c) (get ctx types) b))))))
+        (if (eq32 a 1)
+          (then
+            (let (w gi) (find_gdef (read c) b))
+            (if (ne32 gi none)
+              (then (assign ty (get (dbuf_get (field c gdefs) gi) ty)))
+              (else (assign ty (find_mut_val_ty (read c) b))))))
+        (if (eq32 a 2) (then (assign ty (get (dbuf_get (field c metas) b) ty))))
+        (if (ne32 ty none)
+          (then
+            (let (1 args) (dbuf_new U32 4))
+            (let (w all_app) (core_spine_args (read c) cc dd (inout args)))
+            (if all_app
+              (then
+                (var ok Bool true)
+                (var i U32 0)
+                (while (lt32 i (dbuf_len args))
+                  (let (w tv) (core_force (inout c) ty))
+                  (let (w tn) (dbuf_get (field c vals) tv))
+                  (var is_pi Bool false)
+                  (match (get tn tag) (VlPi (assign is_pi (lt32 (get tn a) 10))) (_))
+                  (if (notb is_pi) (then (assign ok false) (break)))
+                  (let (w arg) (dbuf_get args i))
+                  (if (notb (elab_check_val (inout c) ctx arg (get tn c))) (then (assign ok false) (break)))
+                  (assign ty (core_apply_clos1 (inout c) (get tn d) arg))
+                  (assign i (add32 i 1)))
+                (if ok (then (assign res ty)))))
+            (dbuf_free args))))
+      (_))
+    (core_leave (inout c))
+    (return res)))
+
+; Checks that core value `v0` has type `exp_ty0` in `ctx`.
+(fn elab_check_val (params (inout c Comp) (w ctx Ctx) (w v0 U32) (w exp_ty0 U32)) (ret Bool)
+  (body
+    (let (w none) (none_id))
+    (if (notb (core_enter (inout c))) (then (return false)))
+    (let (w v) (core_force (inout c) v0))
+    (let (w exp_ty) (core_force (inout c) exp_ty0))
+    (let (w nd) (dbuf_get (field c vals) v))
+    (let (w tg) (get nd tag))
+    (let (w a) (get nd a))
+    (let (w b) (get nd b))
+    (let (w cc) (get nd c))
+    (let (w dd) (get nd d))
+    (var ok Bool false)
+    (var handled Bool false)
+    (match tg
+      (VlLit
+        (assign handled true)
+        (let (w ik) (int_kind_of (read c) exp_ty))
+        (if (ne32 ik 0) (then (assign ok (int_lit_fits ik (ne32 cc 0) b a)))))
+      (VlFloatLit
+        (assign handled true)
+        (match (get (dbuf_get (field c vals) exp_ty) tag)
+          (VlF32 (assign ok true))
+          (VlF64 (assign ok true))
+          (_)))
+      (VlNil
+        (assign handled true)
+        (let (w en) (dbuf_get (field c vals) exp_ty))
+        (match (get en tag)
+          (VlVec
+            (let (w vz) (mk_val (inout c) VlZero 0 0 0 0))
+            (assign ok (core_conv (inout c) (get ctx depth) (get en a) vz)))
+          (_)))
+      (VlCons
+        (assign handled true)
+        (let (w en) (dbuf_get (field c vals) exp_ty))
+        (match (get en tag)
+          (VlVec
+            (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+            (let (w sn) (mk_val (inout c) VlSucc a 0 0 0))
+            (let (w vty) (mk_val (inout c) VlVec a (get en b) 0 0))
+            (assign ok (andb (core_conv (inout c) (get ctx depth) (get en a) sn)
+                (andb (elab_check_val (inout c) ctx a vnat)
+                  (andb (elab_check_val (inout c) ctx b (get en b))
+                    (elab_check_val (inout c) ctx cc vty))))))
+          (_)))
+      (VlRefl
+        (assign handled true)
+        (let (w en) (dbuf_get (field c vals) exp_ty))
+        (match (get en tag)
+          (VlEq (assign ok (core_conv (inout c) (get ctx depth) (get en b) (get en c))))
+          (_)))
+      (VlLam
+        (assign handled true)
+        (let (w en) (dbuf_get (field c vals) exp_ty))
+        (match (get en tag)
+          (VlPi
+            (if (lt32 (get en a) 10)
+              (then
+                (let (w x) (vl_var (inout c) (get ctx depth)))
+                (let (w c2) (ctx_bind (inout c) ctx a (get en c)))
+                (let (w bv) (core_apply1 (inout c) b cc x))
+                (let (w rty) (core_apply_clos1 (inout c) (get en d) x))
+                (assign ok (elab_check_val (inout c) c2 bv rty)))))
+          (_)))
+      (VlPrf
+        (assign handled true)
+        (if (elab_type_is_prop (inout c) ctx exp_ty)
+          (then (assign ok (elab_check_val (inout c) ctx a exp_ty)))))
+      (VlNeu
+        (if (gt32 dd 0)
+          (then
+            (let (w el) (dbuf_get (field c elims) cc))
+            (let (w ek) (get el kind))
+            (var is_case Bool false)
+            (match ek (EkApp) (_ (assign is_case true)))
+            (if is_case
+              (then
+                (assign handled true)
+                (let (w scrut_v) (mk_val (inout c) VlNeu a b (get el prev) (sub32 dd 1)))
+                (match ek
+                  (EkNatCase
+                    (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+                    (if (elab_check_val (inout c) ctx scrut_v vnat)
+                      (then
+                        (let (w zv) (core_eval (inout c) (get el a) (get el b)))
+                        (if (elab_check_val (inout c) ctx zv exp_ty)
+                          (then
+                            (let (w kv) (vl_var (inout c) (get ctx depth)))
+                            (let (w us) (pool_intern_str (inout c) "_"))
+                            (let (w c2) (ctx_bind (inout c) ctx us vnat))
+                            (let (w se) (u32list_push (inout c) (get el a) kv))
+                            (let (w sv) (core_eval (inout c) se (get el c)))
+                            (assign ok (elab_check_val (inout c) c2 sv exp_ty)))))))
+                  (EkVecCase
+                    (let (w st0) (elab_infer_val_type (inout c) ctx scrut_v))
+                    (if (ne32 st0 none)
+                      (then
+                        (let (w stf) (core_force (inout c) st0))
+                        (let (w stn) (dbuf_get (field c vals) stf))
+                        (match (get stn tag)
+                          (VlVec
+                            (let (w nv) (core_eval (inout c) (get el a) (get el b)))
+                            (if (elab_check_val (inout c) ctx nv exp_ty)
+                              (then
+                                (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
+                                (let (w us) (pool_intern_str (inout c) "_"))
+                                (let (w kv) (vl_var (inout c) (get ctx depth)))
+                                (let (w c1) (ctx_bind (inout c) ctx us vnat))
+                                (let (w hv) (vl_var (inout c) (get c1 depth)))
+                                (let (w c2) (ctx_bind (inout c) c1 us (get stn b)))
+                                (let (w tv) (vl_var (inout c) (get c2 depth)))
+                                (let (w vkt) (mk_val (inout c) VlVec kv (get stn b) 0 0))
+                                (let (w c3) (ctx_bind (inout c) c2 us vkt))
+                                (let (w e1) (u32list_push (inout c) (get el a) kv))
+                                (let (w e2) (u32list_push (inout c) e1 hv))
+                                (let (w e3) (u32list_push (inout c) e2 tv))
+                                (let (w cv) (core_eval (inout c) e3 (get el c)))
+                                (assign ok (elab_check_val (inout c) c3 cv exp_ty)))))
+                          (_)))))
+                  (EkIndCase
+                    (let (w ii) (get el c))
+                    (let (w idf) (dbuf_get (field c inds) ii))
+                    (var elim_ok Bool true)
+                    (if (andb (get idf is_prop) (notb (get idf large)))
+                      (then (assign elim_ok (elab_type_is_prop (inout c) ctx exp_ty))))
+                    (if elim_ok
+                      (then
+                        (let (w st0) (elab_infer_val_type (inout c) ctx scrut_v))
+                        (if (ne32 st0 none)
+                          (then
+                            (let (w stf) (core_force (inout c) st0))
+                            (let (w stn) (dbuf_get (field c vals) stf))
+                            (var head_ok Bool false)
+                            (match (get stn tag)
+                              (VlNeu (assign head_ok (andb (eq32 (get stn a) 1) (span_eq (read c) (get stn b) (get idf name)))))
+                              (_))
+                            (if head_ok
+                              (then
+                                (let (1 pargs) (dbuf_new U32 4))
+                                (let (w all_p) (core_spine_args (read c) (get stn c) (get stn d) (inout pargs)))
+                                (if (andb all_p (eq32 (dbuf_len pargs) (get idf nparams)))
+                                  (then
+                                    (var cok Bool true)
+                                    (var cur_cl U32 (get el b))
+                                    (let (w us) (pool_intern_str (inout c) "_"))
+                                    (while (ne32 cur_cl none)
+                                      (let (w cln) (dbuf_get (field c terms) cur_cl))
+                                      (let (w cidx) (get cln a))
+                                      (let (w nf) (get cln b))
+                                      (let (w ct) (dbuf_get (field c ind_ctors) (add32 (get idf cstart) cidx)))
+                                      (let (w cgi) (find_gdef (read c) (get ct name)))
+                                      (var fty U32 (get (dbuf_get (field c gdefs) cgi) ty))
+                                      (var p U32 0)
+                                      (while (lt32 p (dbuf_len pargs))
+                                        (let (w pn) (dbuf_get (field c vals) (core_force (inout c) fty)))
+                                        (assign fty (core_apply_clos1 (inout c) (get pn d) (dbuf_get pargs p)))
+                                        (assign p (add32 p 1)))
+                                      (var cc2 Ctx ctx)
+                                      (var benv U32 (get el a))
+                                      (var fi U32 0)
+                                      (while (lt32 fi nf)
+                                        (let (w pn) (dbuf_get (field c vals) (core_force (inout c) fty)))
+                                        (let (w xv) (vl_var (inout c) (get cc2 depth)))
+                                        (assign cc2 (ctx_bind (inout c) cc2 us (get pn c)))
+                                        (assign benv (u32list_push (inout c) benv xv))
+                                        (assign fty (core_apply_clos1 (inout c) (get pn d) xv))
+                                        (assign fi (add32 fi 1)))
+                                      (let (w bv) (core_eval (inout c) benv (get cln c)))
+                                      (if (notb (elab_check_val (inout c) cc2 bv exp_ty))
+                                        (then (assign cok false) (break)))
+                                      (assign cur_cl (get cln d)))
+                                    (assign ok cok)))
+                                (dbuf_free pargs))))))))
+                  (_)))))))
+      (_))
+    (if (notb handled)
+      (then
+        (let (w inf) (elab_infer_val_type (inout c) ctx v))
+        (if (ne32 inf none)
+          (then (assign ok (core_sub (inout c) (get ctx depth) inf exp_ty))))))
+    (core_leave (inout c))
+    (return ok)))
+
 (fn elab_leave (params (inout c Comp) (w n U32)) (ret Unit)
   (body
     (set! c elab_nest n)
@@ -1505,6 +1899,25 @@
               (err_append_sexp (inout c) (sexp_list_get (read c) e 0))
               (err_append_str (inout c) " ...)")))
           (return)))
+      (assign i (add32 i 1)))
+    ; Verify every solved implicit argument actually has its declared type and sort.
+    (assign i (get c meta_mark))
+    (while (lt32 i (dbuf_len (field c metas)))
+      (let (w mn) (dbuf_get (field c metas) i))
+      (let (w mctx) (Ctx (get mn env) (get mn types) (get mn names) 0 (get mn depth)))
+      (let (w sv) (core_eval (inout c) (get mn env) (get mn sol)))
+      (if (notb (elab_check_val (inout c) mctx sv (get mn ty)))
+        (then
+          (let (w e) (get mn sexp))
+          (if (err_at_start (inout c) e)
+            (then
+              (err_append_str (inout c) "type mismatch: implicit argument '")
+              (err_append_span (inout c) (get mn name))
+              (err_append_str (inout c) "' inferred as ")
+              (err_append_val (inout c) mctx sv)
+              (err_append_str (inout c) ", expected type ")
+              (err_append_val (inout c) mctx (get mn ty))))
+          (return)))
       (assign i (add32 i 1)))))
 
 ; Applies `ft : fty` to a fresh implicit argument for each leading (imp x A)
@@ -1520,7 +1933,7 @@
       (match (get nd tag) (VlPi (assign is_imp (eq32 (get nd a) 5))) (_))
       (if (notb is_imp) (then (break)))
       (let (w id) (dbuf_len (field c metas)))
-      (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get nd c) false 0 e (get nd b)))
+      (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get ctx types) (get ctx names) (get nd c) false 0 e (get nd b)))
       (let (w mv) (mk_val (inout c) VlNeu 2 id 0 0))
       (assign fty (core_apply_clos1 (inout c) (get nd d) mv))
       (assign ft (mk_term (inout c) TmApp ft (mk_term (inout c) TmMeta id 0 0 0) 0 0)))
@@ -1531,7 +1944,7 @@
   (body
     (let (w id) (dbuf_len (field c metas)))
     (let (w nm) (pool_intern_str (inout c) name))
-    (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) ty false 0 e nm))
+    (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get ctx types) (get ctx names) ty false 0 e nm))
     (return (mk_val (inout c) VlNeu 2 id 0 0))))
 
 ; True if `v` is a still unknown implicit argument.
@@ -1892,6 +2305,10 @@
             (let (w _a60) (get c has_err))
             (if _a60 (then (let (w r) (InferRes 0 0)) (return r)) (else))
             (let (w _a61) (get ctx depth))
+            (if (notb (core_conv (inout c) _a61 (get r1 ty) (get r2 ty)))
+              (then
+                (elab_type_mismatch (inout c) ctx e (get r1 ty) (get r2 ty))
+                (return (InferRes 0 0))))
             (let (w _a62) (get r1 y))
             (let (w _a63) (get r2 x))
             (let (w okm) (core_conv (inout c) _a61 _a62 _a63))
@@ -3200,7 +3617,7 @@
       (if (ge32 mult 10) (then (assign ok false) (break)))
       (if (andb (ne32 mult 5) (ge32 used nargs)) (then (break)))
       (let (w id) (dbuf_len (field c metas)))
-      (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get fnd c) false 0 e (get fnd b)))
+      (dbuf_push (field c metas) (MetaNode (get ctx depth) (get ctx env) (get ctx types) (get ctx names) (get fnd c) false 0 e (get fnd b)))
       (if (eq32 mult 5) (then (dbuf_push kinds 0)) (else (dbuf_push kinds 1) (assign used (add32 used 1))))
       (dbuf_push ids id)
       (let (w mv) (mk_val (inout c) VlNeu 2 id 0 0))

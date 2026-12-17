@@ -1,0 +1,6 @@
+; expect: secure_zero only accepts zero-safe
+(fn main (params) (ret U32)
+  (body
+    (var s Str "hello")
+    (secure_zero s)
+    (return 0)))

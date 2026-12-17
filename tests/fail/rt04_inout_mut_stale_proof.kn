@@ -1,0 +1,23 @@
+; expect: type mismatch in 'h1'
+(def lt_0_and_lt_1_impossible (params (0 n Nat) (0 h1 (Lt 0 n)) (0 h2 (Lt n 1))) (ret (Lt 1000 1))
+  (match n
+    (Z h1)
+    ((S k)
+      (match k
+        (Z h2)
+        ((S m) h2)))))
+(fn mut_nat (params (inout n Nat)) (ret Unit)
+  (body (return)))
+(fn exploit_stale_lt (params (inout n Nat)) (ret U32)
+  (body
+    (local xs (Array 1 U32) 7)
+    (if_lt (h1 0 n)
+      (then
+        (mut_nat (inout n))
+        (if_lt (h2 n 1)
+          (then
+            (let (0 bad (Lt 1000 1)) (lt_0_and_lt_1_impossible n h1 h2))
+            (arr_set xs 1000 3735928559 bad)
+            (return 42))
+          (else (return 0))))
+      (else (return 0)))))

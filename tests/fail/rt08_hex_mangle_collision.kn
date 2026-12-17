@@ -1,0 +1,4 @@
+; expect: C identifier collision
+(fn dup-fn (params) (ret U32) (body (return 1)))
+(fn dup_x2d_fn (params) (ret U32) (body (return 2)))
+(fn main (params) (ret U32) (body (return (add32 (dup-fn) (dup_x2d_fn)))))

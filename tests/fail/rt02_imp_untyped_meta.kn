@@ -1,0 +1,12 @@
+; expect: type mismatch: implicit argument 'P' inferred as Two, expected type Prop
+(inductive True (params) (ret Prop) (I))
+(inductive False (params) (ret Prop))
+(inductive Two (params) (ret Type) (t0) (t1))
+(def fake_prf (params (imp P Prop) (0 x P)) (ret P) x)
+(def disc (params (0 b Two)) (ret Prop)
+  (match b
+    ((t0) True)
+    ((t1) False)))
+(theorem eq_t0_t1 (params) (ret (Eq Two (fake_prf t0) (fake_prf t1))) refl)
+(theorem false_via_untyped_meta (params) (ret False)
+  (subst (lam (b) (disc b)) (eq_t0_t1) I))

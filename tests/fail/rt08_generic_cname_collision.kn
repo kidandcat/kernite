@@ -1,0 +1,7 @@
+; expect: C identifier collision
+(enum (Opt T) (Some T) (None))
+(struct Opt_U32_ (x U32))
+(fn main (params) (ret U32)
+  (body
+    (let (w o (Opt U32)) (Some 1))
+    (match o ((Some v) (return v)) (None (return 0)))))

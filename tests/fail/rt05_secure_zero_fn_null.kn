@@ -1,0 +1,9 @@
+; expect: secure_zero only accepts zero-safe
+(fn ok_fn (params (w x U32)) (ret U32)
+  (body (return x)))
+(fn main (params) (ret U32)
+  (body
+    (var f (Fn (U32) U32) ok_fn)
+    (secure_zero f)
+    (let (w fp) f)
+    (return (fp 42))))
