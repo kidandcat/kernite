@@ -1,0 +1,16 @@
+; expect: termination check failed: all recursive calls must decrease the same structural parameter
+(inductive True (params) (ret Prop) (I))
+(inductive False (params) (ret Prop))
+(def BothZero (params (w x Nat) (w y Nat)) (ret Prop)
+  (match x
+    (Z (match y (Z True) ((S k) False)))
+    ((S k) False)))
+(def loop (params (w x Nat) (w y Nat)) (ret (BothZero x y))
+  (match x
+    (Z (match y
+         (Z I)
+         ((S k) (loop (S k) k))))
+    ((S k) (match k
+             (Z (loop k (S y)))
+             ((S j) (loop k (S y)))))))
+(theorem bogus_false (params) (ret False) (loop 1 0))

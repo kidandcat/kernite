@@ -1,0 +1,4 @@
+; expect: unknown identifier 'b'
+(inductive False (params) (ret Prop))
+(def a (params) (ret False) b)
+(def b (params) (ret False) a)

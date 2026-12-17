@@ -1,0 +1,3 @@
+; expect: positivity: 'Bad'
+(inductive False (params) (ret Prop))
+(inductive Bad (params) (ret Prop) (mk (f (Fn (Bad) False))))

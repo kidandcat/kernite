@@ -2117,12 +2117,11 @@
           (then
             (let (w _a93) (get c cur_def_name))
             (let (w same) (span_eq (read c) _a93 sp))
-            (let (w _a94) (get gd arity))
-            (let (w pos_ar) (gt32 _a94 0))
-            (let (w bad) (andb same pos_ar))
-            (if bad
+            (if same
               (then
-                (err_at (inout c) e "recursive def must be fully applied (termination check)")
+                (if (eq32 (get gd arity) 0)
+                  (then (err_at (inout c) e "termination check failed: recursive definition with no parameters cannot terminate"))
+                  (else (err_at (inout c) e "recursive def must be fully applied (termination check)")))
                 (let (w r) (InferRes 0 0))
                 (return r))
               (else)))
@@ -2223,6 +2222,10 @@
             (if cond
               (then
                 (assign is_rec_self true)
+                (if (eq32 (get c cur_def_arity) 0)
+                  (then
+                    (err_at (inout c) e "termination check failed: recursive definition with no parameters cannot terminate")
+                    (return (InferRes 0 0))))
                 (let (w ar) (sub32 (get c cur_def_arity) nimp))
                 (let (w bad_ar) (ne32 nargs ar))
                 (if bad_ar
@@ -2231,7 +2234,7 @@
                     (let (w r) (InferRes 0 0))
                     (return r))
                   (else))
-                (var ok_decr Bool false)
+                (var call_mask U64 0)
                 (var i U32 0)
                 (while true
                   (let (w done) (ge32 i nargs))
@@ -2246,19 +2249,33 @@
                       (let (w found_a) (ne32 alvl none))
                       (if found_a
                         (then
-                          (let (w hd) (ctx_has_decr (read c) ctx alvl (add32 i nimp)))
-                          (if hd (then (assign ok_decr true) (break)) (else)))
+                          (let (w p) (add32 i nimp))
+                          (let (w hd) (ctx_has_decr (read c) ctx alvl p))
+                          (if (andb hd (lt32 p 64))
+                            (then (assign call_mask (or64 call_mask (shl64 1 (cast U64 p)))))
+                            (else)))
                         (else)))
                     (else))
                   (let (w i2) (add32 i 1))
                   (assign i i2))
-                (let (w fail_term) (notb ok_decr))
-                (if fail_term
+                (if (eq64 call_mask 0)
                   (then
                     (err_at (inout c) e "termination check failed: recursive call has no argument that is a structural subterm of the matching parameter")
                     (let (w r) (InferRes 0 0))
                     (return r))
-                  (else)))
+                  (else))
+                (if (notb (get c cur_def_has_rec))
+                  (then
+                    (set! c cur_def_has_rec true)
+                    (set! c cur_def_decr_mask call_mask))
+                  (else
+                    (let (w next_mask) (and64 (get c cur_def_decr_mask) call_mask))
+                    (if (eq64 next_mask 0)
+                      (then
+                        (err_at (inout c) e "termination check failed: all recursive calls must decrease the same structural parameter")
+                        (let (w r) (InferRes 0 0))
+                        (return r)))
+                    (set! c cur_def_decr_mask next_mask))))
               (else)))
           (else)))
       (else))
@@ -2731,7 +2748,7 @@
 ; How a field type mentions the inductive `name` being declared: 0 not at
 ; all, 1 exactly as (name params...), 2 as the result of a function field,
 ; 3 anywhere else (not strictly positive: rejected).
-(fn ind_occurrence (params (read c Comp) (w s U32) (w name U32) (read pnames (DynBuf U32))) (ret U32)
+(fn ind_occurrence (params (read c Comp) (w s U32) (w name U32) (read pnames (DynBuf U32)) (w shadow_mask U64)) (ret U32)
   (body
     (let (w none) (none_id))
     (if (notb (sexp_mentions (read c) s name)) (then (return 0)))
@@ -2752,14 +2769,29 @@
               (let (w asp) (sexp_atom_span (read c) (sexp_list_get (read c) s (add32 i 1))))
               (if (eq32 asp none) (then (return 3)))
               (if (notb (span_eq (read c) asp (dbuf_get pnames i))) (then (return 3)))
+              (if (ne64 (and64 (shr64 shadow_mask (cast U64 i)) 1) 0) (then (return 3)))
               (assign i (add32 i 1)))
             (return 1)))))
     (var is_fun Bool false)
     (if (eq32 len 3) (then (assign is_fun (orb (sexp_head_is (read c) s "->") (sexp_head_is (read c) s "Pi")))))
     (if is_fun
       (then
-        (if (sexp_mentions (read c) (sexp_list_get (read c) s 1) name) (then (return 3)))
-        (let (w r) (ind_occurrence (read c) (sexp_list_get (read c) s 2) name (read pnames)))
+        (let (w arg1) (sexp_list_get (read c) s 1))
+        (if (sexp_mentions (read c) arg1 name) (then (return 3)))
+        (var next_shadow U64 shadow_mask)
+        (if (sexp_head_is (read c) s "Pi")
+          (then
+            (if (andb (sexp_is_list (read c) arg1) (eq32 (sexp_list_len (read c) arg1) 3))
+              (then
+                (let (w bx) (sexp_atom_span (read c) (sexp_list_get (read c) arg1 1)))
+                (if (ne32 bx none)
+                  (then
+                    (var j U32 0)
+                    (while (lt32 j np)
+                      (if (span_eq (read c) bx (dbuf_get pnames j))
+                        (then (assign next_shadow (or64 next_shadow (shl64 1 (cast U64 j))))))
+                      (assign j (add32 j 1)))))))))
+        (let (w r) (ind_occurrence (read c) (sexp_list_get (read c) s 2) name (read pnames) next_shadow))
         (if (eq32 r 3) (then (return 3)))
         (return 2)))
     (return 3)))
@@ -2783,6 +2815,7 @@
     (let (1 fnames) (dbuf_new U32 8))
     (let (1 ftms) (dbuf_new U32 8))
     (var recmask U32 0)
+    (var shadow_mask U64 0)
     (var all_prop Bool true)
     (var bad Bool false)
     (var f U32 0)
@@ -2794,7 +2827,7 @@
       (let (w x) (check_name (inout c) (sexp_list_get (read c) b 0)))
       (if (get c has_err) (then (assign bad true) (break)))
       (let (w ts) (sexp_list_get (read c) b 1))
-      (let (w occ) (ind_occurrence (read c) ts iname (read pnames)))
+      (let (w occ) (ind_occurrence (read c) ts iname (read pnames) shadow_mask))
       (if (eq32 occ 3)
         (then
           (if (err_at_start (inout c) ts)
@@ -2830,6 +2863,11 @@
               (break)))))
       (let (w tv) (core_eval (inout c) (get cc env) (get fs term)))
       (assign cc (ctx_bind (inout c) cc x tv))
+      (var si U32 0)
+      (while (lt32 si np)
+        (if (span_eq (read c) x (dbuf_get pnames si))
+          (then (assign shadow_mask (or64 shadow_mask (shl64 1 (cast U64 si))))))
+        (assign si (add32 si 1)))
       (dbuf_push fnames x)
       (dbuf_push ftms (get fs term))
       (assign f (add32 f 1)))
@@ -2886,11 +2924,31 @@
     (let (w ctx) (elab_params (inout c) ctx0 (sexp_list_get (read c) d 2) false (inout ps)))
     (if (get c has_err) (then (dbuf_free ps) (return (ind_fail (inout c) name))))
     (let (w np) (dbuf_len ps))
+    (if (gt32 np 64)
+      (then
+        (err_at (inout c) (sexp_list_get (read c) d 2) "expected at most 64 parameters in an inductive")
+        (dbuf_free ps)
+        (return (ind_fail (inout c) name))))
     (let (1 pnames) (dbuf_new U32 8))
     (var k U32 0)
     (var bad_mode Bool false)
     (while (lt32 k np)
       (let (w pp) (dbuf_get ps k))
+      (var pj U32 0)
+      (var dup_p Bool false)
+      (while (lt32 pj k)
+        (if (span_eq (read c) (get pp name) (dbuf_get pnames pj))
+          (then (assign dup_p true) (break)))
+        (assign pj (add32 pj 1)))
+      (if dup_p
+        (then
+          (if (err_at_start (inout c) (get pp sexp))
+            (then
+              (err_append_str (inout c) "positivity: duplicate parameter name '")
+              (err_append_span (inout c) (get pp name))
+              (err_append_str (inout c) "'")))
+          (assign bad_mode true)
+          (break)))
       (dbuf_push pnames (get pp name))
       (if (andb (ne32 (get pp mode) 0) (ne32 (get pp mode) 5))
         (then
@@ -3435,7 +3493,7 @@
             (let (w tl) (get c2 depth))
             (let (w vt_ty) (mk_val (inout c) VlVec kval va 0 0))
             (let (w c3) (ctx_bind (inout c) c2 v2 vt_ty))
-            (let (w c4) (add_decr_for (inout c) ctx c3 svar kl))
+            (let (w c4) (add_decr_for (inout c) ctx c3 nvar kl))
             (let (w c5) (add_decr_for (inout c) ctx c4 svar tl))
             (let (w vk_var) (vl_var (inout c) kl))
             (let (w vsk) (mk_val (inout c) VlSucc vk_var 0 0 0))
@@ -3586,6 +3644,8 @@
     (set! c has_cur_def true)
     (set! c cur_def_name name)
     (set! c cur_def_arity nps)
+    (set! c cur_def_has_rec false)
+    (set! c cur_def_decr_mask 0)
     (var nimp U32 0)
     (while (lt32 nimp nps)
       (if (ne32 (get (dbuf_get ps nimp) mode) 5) (then (break)))
@@ -3595,6 +3655,8 @@
     (let (w rv) (core_eval (inout c) _a190 rt))
     (let (w body0) (elab_check (inout c) ctx s_body rv))
     (set! c has_cur_def false)
+    (set! c cur_def_has_rec false)
+    (set! c cur_def_decr_mask 0)
     (set! c cur_def_nimp 0)
     (let (w _a191) (get c has_err))
     (if _a191

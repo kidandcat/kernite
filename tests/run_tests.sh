@@ -4982,6 +4982,34 @@ assert_fails lg_pattern_arity "$LG_IND
 (theorem f (params (0 p (Or True True))) (ret True) (match p (inl I) (_ I)))" "expected the pattern of 'inl' to bind its 1 field(s)"
 assert_fails lg_termination "$LG_IND
 (def g (params (w xs (List Nat))) (ret Nat) (match xs (lnil Z) ((lcons h t) (g xs))))" "termination check failed"
+assert_fails lg_cve1_zero_arity_def "$LG_IND
+(def bad (params) (ret False) bad)
+(theorem bogus_lt (params) (ret (Lt 100 4)) (match bad))
+(fn main (params) (ret U32) (body (local a (Array 4 U32) 7) (let (w v) (arr_get a 100 (bogus_lt))) (return v)))" "termination check failed: recursive definition with no parameters cannot terminate"
+assert_fails lg_zero_arity_thm "$LG_IND
+(theorem bad (params) (ret False) bad)" "termination check failed: recursive definition with no parameters cannot terminate"
+assert_fails lg_zero_arity_call "$LG_IND
+(def bad (params) (ret False) (bad))" "termination check failed: recursive definition with no parameters cannot terminate"
+assert_fails lg_zero_arity_explicit "$LG_IND
+(def bad (params) (ret False) (@ bad))" "termination check failed: recursive definition with no parameters cannot terminate"
+assert_fails lg_zero_arity_type_alias "$LG_IND
+(def BadType (params) (ret Prop) (-> BadType False))" "termination check failed: recursive definition with no parameters cannot terminate"
+assert_fails lg_mutual_rec_prop "$LG_IND
+(def a (params) (ret False) b)
+(def b (params) (ret False) a)" "unknown identifier 'b'"
+assert_fails lg_pingpong_rec "$LG_IND
+(def BothZero (params (w x Nat) (w y Nat)) (ret Prop) (match x (Z (match y (Z True) ((S k) False))) ((S k) False)))
+(def loop (params (w x Nat) (w y Nat)) (ret (BothZero x y)) (match x (Z (match y (Z I) ((S k) (loop (S k) k)))) ((S k) (match k (Z (loop k (S y))) ((S j) (loop k (S y)))))))" "termination check failed: all recursive calls must decrease the same structural parameter"
+assert_fails lg_positivity_fn "$LG_IND
+(inductive Bad (params) (ret Prop) (mk (f (Fn (Bad) False))))" "positivity: 'Bad'"
+assert_fails lg_positivity_double_neg "$LG_IND
+(inductive Bad (params) (ret Prop) (mk (f (-> (-> Bad False) False))))" "positivity: 'Bad'"
+assert_fails lg_positivity_alias "$LG_IND
+(def Neg (params (0 P Prop)) (ret Prop) (-> P False))
+(inductive Bad (params) (ret Prop) (mk (f (Neg Bad))))" "positivity: 'Bad'"
+assert_fails lg_ind_dup_param "(inductive Bad (params (0 A Prop) (0 A Prop)) (ret Prop) (mk (x (Bad A A))))" "positivity: duplicate parameter name 'A'"
+assert_fails lg_ind_field_shadow "(inductive Bad (params (0 A Prop)) (ret Prop) (mk (A Prop) (x (Bad A))))" "positivity: 'Bad'"
+assert_fails lg_ind_pi_shadow "(inductive Bad (params (0 A Prop)) (ret Prop) (mk (f (Pi (0 A Prop) (Bad A)))))" "positivity: 'Bad'"
 assert_fails lg_wrong_ctor "$LG_IND
 (theorem t (params) (ret (Or True False)) (inr I))" "type mismatch in 'I': expected False, found True"
 assert_fails lg_wrong_refl "$LG_IND

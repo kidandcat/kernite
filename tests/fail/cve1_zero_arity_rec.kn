@@ -1,0 +1,9 @@
+; expect: termination check failed: recursive definition with no parameters cannot terminate
+(inductive False (params) (ret Prop))
+(def bad (params) (ret False) bad)
+(theorem bogus_lt (params) (ret (Lt 100 4)) (match bad))
+(fn main (params) (ret U32)
+  (body
+    (local a (Array 4 U32) 7)
+    (let (w v) (arr_get a 100 (bogus_lt)))
+    (return v)))
