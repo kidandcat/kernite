@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**32 modules, 32,138 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**32 modules, 33,513 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -16,7 +16,7 @@ Pure Kernite standard library (**32 modules, 32,138 lines**) with no `extern` ca
 
 ---
 
-## Modules (32 modules, 32,138 lines)
+## Modules (32 modules, 33,513 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -25,8 +25,8 @@ Pure Kernite standard library (**32 modules, 32,138 lines**) with no `extern` ca
 | [`map.kn`](map.kn) | 914 | `result.kn`, `str.kn` | `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) with open addressing and compaction |
 | [`json.kn`](json.kn) | 1,568 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors (`F64` + O(1) iterators), and compact/pretty serializer |
 | [`io.kn`](io.kn) | 192 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
-| [`fs.kn`](fs.kn) | 317 | `result.kn`, `str.kn` | Linear `(Res File)`, read/write/append/copy/remove/rename, and path utilities |
-| [`crypto.kn`](crypto.kn) | 1,873 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `(Secret T)` `crypto_ct_eq`/`crypto_ct_eq_secret`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (`ct_select`) + AEAD (RFC 8439) with `secure_zero` |
+| [`fs.kn`](fs.kn) | 357 | `result.kn`, `str.kn` | Linear `(Res File)`, read/write/append/copy/remove/rename, and path utilities |
+| [`crypto.kn`](crypto.kn) | 1,882 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `(Secret T)` `crypto_ct_eq`/`crypto_ct_eq_secret`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (`ct_select`) + AEAD (RFC 8439) with `secure_zero` |
 | [`sha512.kn`](sha512.kn) | 473 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 180-4 SHA-512 and SHA-384, `(with_hardware_dit ...)` HMAC-SHA-512 and HMAC-SHA-384 (RFC 4231) on native `U64` |
 | [`aes.kn`](aes.kn) | 801 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 197 AES-128 and AES-256 (block + key expansion) and `(with_hardware_dit ...)` NIST SP 800-38D GHASH + AES-128/256-GCM |
 | [`curve25519.kn`](curve25519.kn) | 1,046 | `result.kn`, `str.kn`, `sha512.kn` *(zero-stdio/POSIX)* | Zero-heap 5×51-bit `Field25519` over `(Secret U64)` with ARM64 `PSTATE.DIT` `asm_ct` + C99 `ct_barrier` fallback, `(with_hardware_dit ...)` RFC 7748 X25519 & RFC 8032 Ed25519 (`EdPoint linear`) |
@@ -45,13 +45,13 @@ Pure Kernite standard library (**32 modules, 32,138 lines**) with no `extern` ca
 | [`env.kn`](env.kn) | 137 | `result.kn`, `str.kn` (+ `getenv`, `sigaction`) | Environment variables (`env_get`, `env_get_u32`, `env_get_bool`, defaults) and pollable signal flags (`sig_watch_shutdown`, `sig_shutdown_requested`, `sig_take`; SIGINT/SIGTERM/SIGHUP, SIGPIPE ignored) |
 | [`ws.kn`](ws.kn) | 1,138 | `result.kn`, `str.kn`, `net.kn`, `crypto.kn`, `http.kn`, `https.kn` | WebSockets (RFC 6455) over plain TCP (`ws://`, `WsConn`) and verified TLS 1.3 (`wss://`, `WssConn`): URL parser, client/server handshakes, frame codec (text/binary/ping/pong/close, masking, 7/16/64-bit lengths, fragmentation, UTF-8), blocking (`ws_recv`/`wss_recv`), and event-loop (`ws_feed`/`ws_next`) APIs |
 | [`time.kn`](time.kn) | 290 | `result.kn`, `str.kn` (+ `<time.h>`) | Unix/monotonic clocks (`ms` & `us`), leap years, `U32` Gregorian calendar (`1970`–`2106`), ISO-8601 UTC formatting and parsing |
-| [`math3d.kn`](math3d.kn) | 608 | `result.kn` *(zero-stdio/POSIX)* | IEEE 754 `f32`/`f16` bit conversion, LE binary pack/unpack, `Vec2`, `Vec3`, segment/sphere collision, and `Quat` (`slerp`, YXZ Euler) |
+| [`math3d.kn`](math3d.kn) | 1,440 | `result.kn` *(zero-stdio/POSIX)* | IEEE 754 `f32`/`f16` bit conversion, LE binary pack/unpack, `Vec2`..`Vec4f`, `Quat`/`Quatf`, `Mat3f`/`Mat4f`, Reverse-Z, CSM, Frustum, Ray, collision, and deterministic trig |
 | [`pager.kn`](pager.kn) | 1,004 | `result.kn`, `str.kn`, `fs.kn` (+ `io_{open_rw,seek,file_size,read_buf,fsync,truncate}`) | Fixed 4096 B pages, 256-entry table CRC32 IEEE 802.3, WAL (`-wal`), `SyncFull`/`SyncNormal`, auto-checkpoint, bounded zero-copy page cache, transactional persistent freelist (`pager_free_page`), atomic compaction truncation, crash recovery, and `PagerStats` |
 | [`db.kn`](db.kn) | 4,988 | `result.kn`, `str.kn`, `map.kn`, `pager.kn` | Persistent KV engine and SQL engine (`CREATE/DROP TABLE`, `CREATE/DROP INDEX`, `PRAGMA`, `VACUUM`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, `COUNT(*)`, transactions) with >4 KB overflow pages (rows & KV), freelist reuse, crash-safe `db_vacuum`, automatic PK & secondary indexes, in-place `UPDATE`, and `DbStats` |
 | [`chan.kn`](chan.kn) | 162 | `result.kn` (+ POSIX `pthread`) | Linear bounded channels (`(Sender T)`, `(Receiver T)`, `(ChanPair T)`, `(ChanMsg T)`, `(ChanSend T)`, `(ChanTryRecv T)`, `(ChanTrySend T)`) and typed `U32`/`U64`/linear-bytes (`(DynBuf U8)`) helpers with zero-copy ownership transfer |
-| [`thread.kn`](thread.kn) | 370 | `chan.kn` (+ POSIX `pthread`) | Verified POSIX multithreading: `cpu_count`, `sleep_ms`, `thread_yield_now`, `thread_id`, `ChunkRange`, zero-copy structured parallel reducers (`par_reduce_u64`, `par_reduce_bytes_u64`, `par_reduce_u32_buf`, `par_for_ranges`), and linear worker pools (`ThreadPool`, `ComputePool`) |
-| [`ui.kn`](ui.kn) | 2,386 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | Pure Kernite UI core: 2-pass Flexbox (`Row`/`Column`/`Stack`), `UiEvent`, hit-testing, desktop widgets (tabs, split/panes, toolbar, statusbar, lists/tables, badges, tooltips, 2D pan+zoom CAD canvas), and `DrawCmd` (rects, borders, text, lines, circles, clips) |
-| [`ui_sw.kn`](ui_sw.kn) | 609 | `result.kn`, `str.kn`, `deflate.kn`, `ui.kn` *(zero-stdio/POSIX)* | Pure Kernite software rasterizer over `DrawCmd`: RGBA8888, rounded rects, thick lines, filled/stroked circles, 8×8 ASCII font, clipping, `RGB565` SPI export, and `PPM`/`PNG` encoders |
+| [`thread.kn`](thread.kn) | 394 | `chan.kn` (+ POSIX `pthread`) | Verified POSIX multithreading: `cpu_count`, `sleep_ms`, `thread_yield_now`, `thread_id`, `ChunkRange`, zero-copy structured parallel reducers (`par_reduce_u64`, `par_reduce_bytes_u64`, `par_reduce_u32_buf`, `par_for_ranges`), and linear worker pools (`ThreadPool`, `ComputePool`) |
+| [`ui.kn`](ui.kn) | 2,696 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | Pure Kernite UI core: 2-pass Flexbox (`Row`/`Column`/`Stack`), `UiEvent` (including mobile multitouch `UiEvtTouch*` / `UiTouchPoint`), `safe_area` & `dpi_scale`, hit-testing, desktop widgets (tabs, split/panes, toolbar, statusbar, lists/tables, badges, tooltips, 2D pan+zoom CAD canvas), and `DrawCmd` |
+| [`ui_sw.kn`](ui_sw.kn) | 778 | `result.kn`, `str.kn`, `deflate.kn`, `ui.kn` *(zero-stdio/POSIX)* | Pure Kernite software rasterizer over `DrawCmd`: RGBA8888, rounded rects, thick lines, filled/stroked circles, 8×8 ASCII font, clipping, `RGB565` SPI export, and `PPM`/`PNG` encoders |
 
 ---
 
@@ -360,7 +360,7 @@ Architecture: **1 Pure Kernite Core + Thin Swappable Backends** (see [`docs/ui.m
 * **Core (`std/ui.kn`)**:
   * **Lifecycle & theming**: `UiContext linear` (`ui_new`, `ui_free`, `ui_begin_frame`, `ui_end_frame`, `ui_set_theme`, `ui_theme_dark`, `ui_theme_light`, `ui_id`, `ui_id_index`).
   * **2-pass Flexbox layout**: `UiLayout` (`UiLayoutRow`/`UiLayoutColumn`/`UiLayoutStack`), `UiSize` (`UiSizeFit`/`UiSizeFixed`/`UiSizeGrow`), `UiEdge` (`ui_edge_all`/`ui_edge_xy`), `UiAlign`, `UiJustify`, `UiStyle` (`ui_style_default`/`ui_style_row`/`ui_style_col`/`ui_style_stack`).
-  * **Normalized `UiEvent` contract**: `UiEvtPointerMove`, `UiEvtPointerDown`, `UiEvtPointerUp`, `UiEvtScroll` (positive `dy` scrolls down in logical px), `UiEvtKeyDown`/`UiEvtKeyUp` (`UI_KEY_*`), `UiEvtText` (codepoint), `UiEvtResize`; `ui_push_event`, `ui_is_hovered`, `ui_is_active`, `ui_is_focused`, `ui_was_clicked`, `ui_scroll_offset`, `ui_find_rect`.
+  * **Normalized `UiEvent` contract**: `UiEvtPointerMove`, `UiEvtPointerDown`, `UiEvtPointerUp`, `UiEvtScroll` (positive `dy` scrolls down in logical px), `UiEvtKeyDown`/`UiEvtKeyUp` (`UI_KEY_*`), `UiEvtText` (codepoint), `UiEvtResize`, plus mobile multitouch events `UiEvtTouchDown` (`9`), `UiEvtTouchMove` (`10`), `UiEvtTouchUp` (`11`), and `UiEvtTouchCancel` (`12`) (`ui_event_touch_down`/`move`/`up`/`cancel`). `UiEvent` appends `pointer_id: U32` and `pressure: F32` (fields 10–11; `ui_event_*` constructors are unaffected); `UiTouchPoint` tracks active fingers in `UiContext.touches` (`ui_touch_count`, `ui_touch_get`, `ui_touch_find`). Removing the primary touch (`index 0`) promotes touch `1 -> 0` without triggering a spurious click (`pointer_down` resets to `false`). Also includes `safe_area: UiEdge` (`ui_set_safe_area`, `ui_safe_area`), `dpi_scale: F32` (`ui_set_dpi_scale`, `ui_dpi_scale`, non-positive/NaN → `1.0`), `ui_push_event`, `ui_is_hovered`, `ui_is_active`, `ui_is_focused`, `ui_was_clicked`, `ui_scroll_offset`, `ui_find_rect`.
   * **Base widgets**: `ui_begin_box`, `ui_begin_panel`, `ui_begin_row`, `ui_begin_column`, `ui_begin_stack`, `ui_begin_card`, `ui_begin_scroll`, `ui_end`, `ui_text`, `ui_text_buf`, `ui_text_styled`, `ui_button`, `ui_checkbox`, `ui_progress`, `ui_input`, `ui_image`, `ui_spacer`.
   * **Backend-agnostic `DrawCmd` contract**: flat `(DynBuf DrawCmd)` + `(DynBuf U8)` `text_pool` (`ui_cmd_count`, `ui_cmd_get`, `ui_text_pool_len`, `ui_text_pool_get`) with 6 command kinds: `DrawCmdRect` (0), `DrawCmdBorder` (1), `DrawCmdText` (2), `DrawCmdClipPush` (3), `DrawCmdClipPop` (4), `DrawCmdImage` (5); colors packed `0xRRGGBBAA`.
 * **Software backend (`std/ui_sw.kn`, Embedded & GPU-less tests)**:
@@ -374,4 +374,4 @@ Architecture: **1 Pure Kernite Core + Thin Swappable Backends** (see [`docs/ui.m
 
 ## Future Directions
 
-Potential additions under consideration: `wss://` (WebSockets over `TlsConn`), TLS 1.2 interoperability, X.509 CRL/OCSP revocation, P-521 and Ed448 curves, RSA/ECDSA TLS server keys and client certificates, TLS `KeyUpdate` and session resumption, HTTP keep-alive, `kqueue`/`epoll` backends, and IPv6 networking.
+Potential additions under consideration: TLS 1.2 interoperability, X.509 CRL/OCSP revocation, P-521 and Ed448 curves, RSA/ECDSA TLS server keys and client certificates, TLS `KeyUpdate` and session resumption, HTTP keep-alive, `kqueue`/`epoll` backends, and IPv6 networking.

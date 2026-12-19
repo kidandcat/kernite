@@ -144,6 +144,7 @@ Backends translate native OS/touch/hardware inputs into flat `UiEvent` structs a
 - `UiEvent` appends `pointer_id: U32` and `pressure: F32` (default `0` and `0.0` for mouse/key/text/resize events).
 - `UiTouchPoint` stores `(pointer_id, x, y, start_x, start_y, pressure, hit_id)` for every active finger; query with `ui_touch_count`, `ui_touch_get`, and `ui_touch_find`.
 - `UiContext` exposes `safe_area: UiEdge` (`ui_set_safe_area`, `ui_safe_area`) and `dpi_scale: F32` (`ui_set_dpi_scale`, `ui_dpi_scale`, defaulting non-positive/NaN values to `1.0`).
+- Removing the primary touch (index `0`) promotes any remaining touch (`1 -> 0`) without triggering a spurious click because `pointer_down` resets to `false`.
 
 ### Normalized Key Codes & Modifiers
 

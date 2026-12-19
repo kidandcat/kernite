@@ -57,7 +57,7 @@ TOOLS = [
     },
     {
         "name": "kernc_explain",
-        "description": "Explain an error code (E0001..E0801): title and the usual fix. Use \"all\" to list every code.",
+        "description": "Explain an error code (E0001..E0901): title and the usual fix. Use \"all\" to list every code.",
         "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
     },
     {
@@ -207,7 +207,7 @@ def handle(msg):
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "kernc", "version": "0.8.0"},
+            "serverInfo": {"name": "kernc", "version": "0.12.0"},
             "instructions": "Kernite compiler tools. Read AGENTS.md in the repository for the language rules; "
                             "use kernc_check after every edit and kernc_explain for error codes.",
         }

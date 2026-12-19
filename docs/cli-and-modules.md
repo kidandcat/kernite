@@ -14,12 +14,12 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 | Command | Description |
 |---|---|
 | `kern build [--json] [--emit-c] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [--fast-math] [file.kn] [-o out]` | Compiles `file.kn` (defaults to `main.kn`) to a native binary or shared library (`--emit-lib`, default entry `kn_app_main`, `-fPIC -shared`) via `${CC:-cc}` or auto-discovered Android NDK / Xcode iOS SDK clang, linking `-lm` and (except on Android, where Bionic provides pthreads in `libc`) `-lpthread`. Use `--emit-c` or `-o file.c` to emit C99 directly. |
-| `kern emit-c [--json] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [file.kn] [-o out.c]` | Alias for `kern build --emit-c` (always emits ISO C99 source). |
-| `kern run [file.kn] [-- args...]` | Compiles `file.kn` (defaults to `main.kn` when omitted or `.`) into a temporary binary, executes it with forwarded `args...`, and cleans up temporary files. |
+| `kern emit-c [--json] [--emit-lib] [--entry <sym>] [file.kn] [-o out.c]` | Alias for `kern build --emit-c` (always emits ISO C99 source; `--target` applies only to native compilation/linking). |
+| `kern run [--fast-math] [file.kn] [-- args...]` | Compiles `file.kn` (defaults to `main.kn` when omitted or `.`) into a temporary binary, executes it with forwarded `args...`, and cleans up temporary files. |
 | `kern check [--json] [file.kn]` | Type, linearity, borrow, constant-time, and proof checks `file.kn` (defaults to `main.kn`). |
-| `kern test [--emit-c] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
+| `kern test [--emit-c] [--fast-math] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
 | `kern fmt [--check \| -w] <file.kn>...` | Formats Kernite files into canonical layout (`--check` exits 1 if unformatted, `-w` rewrites in place). |
-| `kern version` | Prints the toolchain version (`kern 0.11.1`). |
+| `kern version` | Prints the toolchain version (`kern 0.12.0`). |
 | `kern help` | Prints command reference. |
 
 ### Inspection & IDE
@@ -59,7 +59,7 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 ```text
 module example.com/myapp
 
-kern 0.11
+kern 0.12
 
 require (
 	example.com/corelib v0.1.0
@@ -74,8 +74,38 @@ replace github.com/user/mathlib => ../local-mathlib
 - `require` (single-line or `require ( ... )` block): direct and transitive module requirements with SemVer tags (`vX.Y.Z`) or commit pseudo-versions (`v0.0.0-YYYYMMDDHHMMSS-<12hex>`).
 - `replace` (single-line or `replace ( ... )` block): optional local filesystem override (`=> ../path`) for local development without modifying `kern.sum`.
 - `c_source <os> <rel-path...>`, `c_framework <os> <name...>`, `c_lib <os> <name...>`: declarative native build directives. Valid `<os>` selectors are `darwin`, `linux`, `windows`, `android`, `ios`, and `all`.
-- `--target <os>-<arch>` accepts `os` in `android`/`ios`/`darwin`/`linux`/`windows` and `arch` in `arm64`/`aarch64`, `x86_64`/`amd64`, or `armv7`. On `android` (when `CC` is unset), `kern` auto-discovers `<triple><api>-clang` from `$ANDROID_NDK_HOME`, `$ANDROID_NDK_ROOT`, `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, or platform defaults (default `ANDROID_API=26`) and omits `-lpthread`. On `ios`, `kern` invokes `xcrun -sdk iphoneos` (or `iphonesimulator` for `x86_64`) with `-arch` and `-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET:-15.0}` and forwards `c_framework ios ...`.
 - Comments starting with `//`, `;`, or `#` are ignored.
+
+---
+
+## Cross-Compilation & Shared Libraries
+
+### `--target <os>-<arch>` (also `--target=<os>-<arch>`)
+
+- Valid `<os>` values: `android`, `ios`, `darwin`, `linux`, `windows`.
+- Valid `<arch>` values: `arm64` (alias `aarch64`), `x86_64` (alias `amd64`), and `armv7` (`ios-armv7` and `darwin-armv7` are rejected).
+- `--target` applies only to native compilation and linking (it is a no-op for `kern emit-c`, `kern build --emit-c`, `-o *.c`, and `kernc build`).
+- **Android** (when `CC` is unset): auto-discovers `<triple><api>-clang` from `$ANDROID_NDK_HOME`, `$ANDROID_NDK_ROOT`, `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, or platform defaults (`~/Library/Android/sdk`, `/opt/homebrew/share/android-ndk`, `~/Android/Sdk`) using `ANDROID_API` (default `26`), enables `-fPIC`, keeps `-lm` when `<math.h>` is included, and omits `-lpthread` (Bionic integrates pthreads in `libc`).
+- **iOS** (when `CC` is unset): resolves `clang` and sysroot via `xcrun -sdk iphoneos` (`ios-arm64`) or `xcrun -sdk iphonesimulator` (`ios-x86_64`), forwards `-arch`, `-isysroot`, and `-miphoneos-version-min` / `-mios-simulator-version-min` using `IPHONEOS_DEPLOYMENT_TARGET` (default `15.0`), and links `c_framework ios ...` entries. When `CC` is set explicitly, `SDKROOT` is forwarded if present.
+- **Linux / Windows**: cross-compiling requires setting `CC` explicitly.
+- Content-addressed `.o` cache keys for `c_source` include `target_os`, `target_arch`, `use_pic`, `arch_flag`, `sdk_path`, and `min_ver_flag`.
+
+### `--emit-lib` & `--entry <sym>` (also `--entry=<sym>`)
+
+- `--emit-lib` compiles with `-fPIC -shared`. Default output names are `lib<name>.dylib` on `darwin`/`ios` and `lib<name>.so` elsewhere.
+- Default exported entry symbol under `--emit-lib` is `kn_app_main`; override with `--entry <sym>` (or `--entry main` to emit standard `main`). Pure library files without `(fn main ...)` emit no synthetic entry point.
+- `--entry` validates `[A-Za-z_][A-Za-z0-9_]*`, rejects C99/C11 keywords (e.g., `int`, `return`, `void`), and rejects collisions (`E0202`) against `extern` declarations.
+
+```sh
+# Android arm64 shared library using auto-discovered NDK
+kern build --target android-arm64 --emit-lib app.kn -o libapp.so
+
+# iOS arm64 shared library with custom entry symbol
+kern build --target ios-arm64 --emit-lib --entry=ios_app_main app.kn
+
+# Emit ISO C99 with custom entry symbol (for external build systems)
+kern emit-c --emit-lib --entry android_main app.kn -o app.c
+```
 
 ### `kern.sum`
 

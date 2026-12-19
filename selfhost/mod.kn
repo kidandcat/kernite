@@ -1274,7 +1274,7 @@
     (buf_push_str (inout out) "\n\nkern ")
     (if (gt32 (get (get mf kern_ver_sp) len) 0)
       (then (mod_buf_push_span (inout out) (read (field mf pool)) (get mf kern_ver_sp)))
-      (else (buf_push_str (inout out) "0.11")))
+      (else (buf_push_str (inout out) "0.12")))
     (dbuf_push out '\n')
     (let (w nr) (dbuf_len (field mf reqs)))
     (if (gt32 nr 0)

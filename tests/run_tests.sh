@@ -5998,7 +5998,8 @@ ln -sf "$KERN_REAL" "$KERN_BIN_DIR/kernc"
 KERN_CLI="$KERN_BIN_DIR/kern"
 KERNC_COMPAT="$KERN_BIN_DIR/kernc"
 
-"$KERN_CLI" version | grep -Fq "kern 0.11.1"
+"$KERN_CLI" version | grep -Fq "kern 0.12.0"
+"$KERN_CLI" help | grep -Fq "Emit ISO C99"
 "$KERN_CLI" help | grep -Fq "kern mod init"
 "$KERN_CLI" --help | grep -Fq "kern generate"
 
@@ -6866,7 +6867,7 @@ mkdir -p "$MOB_DIR/hal" "$MOB_KPATH"
 cat <<'MODEOF' > "$MOB_DIR/kern.mod"
 module example.com/mobiletest
 
-kern 0.11
+kern 0.12
 
 c_source all hal/common.c
 c_source android hal/android_only.c
@@ -6941,7 +6942,7 @@ mkdir -p "$MOB_BADMOD"
 cat <<'EOF' > "$MOB_BADMOD/kern.mod"
 module example.com/badmod
 
-kern 0.11
+kern 0.12
 
 c_source freebsd foo.c
 EOF
@@ -7026,13 +7027,13 @@ HOSTEOF
         exit 1
     fi
 
-    # Collision check: user fn kn_app_main + --emit-lib must fail
+    # Collision check: extern kn_app_main + --emit-lib must fail
     set +e
     "$KERN_CLI" build --emit-lib --emit-c collide.kn -o collide.c >/dev/null 2>&1
     col_rc=$?
     set -e
     if [ "$col_rc" -eq 0 ]; then
-        echo "FAIL: K-2 collision between user fn kn_app_main and --emit-lib entry must fail" >&2
+        echo "FAIL: K-2 collision between extern kn_app_main and --emit-lib entry must fail" >&2
         exit 1
     fi
 
@@ -7042,13 +7043,21 @@ HOSTEOF
     tbad1=$?
     "$KERN_CLI" build --target badtarget --emit-c nomain.kn >/dev/null 2>&1
     tbad2=$?
+    "$KERN_CLI" build --target ios-armv7 --emit-c nomain.kn >/dev/null 2>&1
+    tbad3=$?
+    "$KERN_CLI" build --target darwin-armv7 --emit-c nomain.kn >/dev/null 2>&1
+    tbad4=$?
     "$KERN_CLI" build --entry 123bad --emit-c nomain.kn >/dev/null 2>&1
     ebad1=$?
     "$KERN_CLI" build --entry "a;b" --emit-c nomain.kn >/dev/null 2>&1
     ebad2=$?
+    "$KERN_CLI" build --entry int --emit-c nomain.kn >/dev/null 2>&1
+    ebad3=$?
+    "$KERN_CLI" build --entry return --emit-c nomain.kn >/dev/null 2>&1
+    ebad4=$?
     set -e
-    if [ "$tbad1" -ne 2 ] || [ "$tbad2" -ne 2 ] || [ "$ebad1" -ne 2 ] || [ "$ebad2" -ne 2 ]; then
-        echo "FAIL: K-1/K-2 invalid --target/--entry should exit 2 (got $tbad1,$tbad2,$ebad1,$ebad2)" >&2
+    if [ "$tbad1" -ne 2 ] || [ "$tbad2" -ne 2 ] || [ "$tbad3" -ne 2 ] || [ "$tbad4" -ne 2 ] || [ "$ebad1" -ne 2 ] || [ "$ebad2" -ne 2 ] || [ "$ebad3" -ne 2 ] || [ "$ebad4" -ne 2 ]; then
+        echo "FAIL: K-1/K-2 invalid --target/--entry should exit 2 (got $tbad1,$tbad2,$tbad3,$tbad4,$ebad1,$ebad2,$ebad3,$ebad4)" >&2
         exit 1
     fi
 
@@ -7096,17 +7105,27 @@ HOSTEOF
     fi
 
     # Conditional real Android NDK arm64 .so build (exercises auto-discovery when NDK is installed)
-    ndk_found=""
+    ndk_root=""
     for cand in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" /opt/homebrew/share/android-ndk; do
         if [ -n "$cand" ] && [ -d "$cand/toolchains/llvm/prebuilt" ]; then
-            ndk_found="$cand"
+            ndk_root="$cand"
             break
         fi
     done
-    if [ -z "$ndk_found" ] && [ -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk" ]; then
-        ndk_found="${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk"
+    if [ -z "$ndk_root" ]; then
+        for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+            [ -n "$sdk" ] && [ -d "$sdk/ndk" ] || continue
+            for ver_dir in "$sdk/ndk"/*; do
+                if [ -d "$ver_dir/toolchains/llvm/prebuilt" ]; then
+                    ndk_root="$ver_dir"
+                fi
+            done
+            if [ -n "$ndk_root" ]; then
+                break
+            fi
+        done
     fi
-    if [ -n "$ndk_found" ]; then
+    if [ -n "$ndk_root" ]; then
         (
             unset CC
             "$KERN_CLI" build --target android-arm64 --emit-lib app.kn -o libkn_android_test.so
@@ -7117,11 +7136,15 @@ HOSTEOF
         echo "$so_info" | grep -qiE "aarch64|ARM aarch64"
         echo "$so_info" | grep -qi "shared object"
         nm_bin=""
-        if [ -x "$HOME/Library/Android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm" ]; then
-            nm_bin="$HOME/Library/Android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm"
-        elif [ -x "/opt/homebrew/share/android-ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm" ]; then
-            nm_bin="/opt/homebrew/share/android-ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm"
-        elif command -v nm >/dev/null 2>&1; then
+        for host_tag in darwin-arm64 darwin-x86_64 linux-x86_64 linux-aarch64; do
+            if [ -x "$ndk_root/toolchains/llvm/prebuilt/$host_tag/bin/llvm-nm" ]; then
+                nm_bin="$ndk_root/toolchains/llvm/prebuilt/$host_tag/bin/llvm-nm"
+                break
+            fi
+        done
+        if [ -z "$nm_bin" ] && command -v llvm-nm >/dev/null 2>&1; then
+            nm_bin="$(command -v llvm-nm)"
+        elif [ -z "$nm_bin" ] && [ "$(uname -s)" != "Darwin" ] && command -v nm >/dev/null 2>&1; then
             nm_bin="nm"
         fi
         if [ -n "$nm_bin" ]; then

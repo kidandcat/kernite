@@ -1514,7 +1514,7 @@
 
 (fn print_usage (params) (ret Unit)
   (body
-    (print_err_str "usage: kernc check [--json] <file.kn>\n       kernc build [--json] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] <file.kn> [-o out.c]\n       kernc sig <file.kn> [name-prefix]\n       kernc doc <file.kn> [name-prefix]\n       kernc explain <CODE|all>\n       kernc test <file.kn> [-o runner.c]\n       kernc fmt [--check | -w] <file.kn>...\n       kernc lsp   (Language Server Protocol on stdin/stdout)\n")))
+    (print_err_str "usage: kernc check [--json] <file.kn>\n       kernc build [--json] [--emit-lib] [--entry <sym>] <file.kn> [-o out.c]\n       kernc sig <file.kn> [name-prefix]\n       kernc doc <file.kn> [name-prefix]\n       kernc explain <CODE|all>\n       kernc test <file.kn> [-o runner.c]\n       kernc fmt [--check | -w] <file.kn>...\n       kernc lsp   (Language Server Protocol on stdin/stdout)\n")))
 
 ; `kernc test`: every top-level `(fn test_NAME (params) (ret Bool))` of the
 ; main file becomes a test. test_prepare appends a generated `main` that runs

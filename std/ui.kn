@@ -509,6 +509,8 @@
   (UiEvtTouchUp)
   (UiEvtTouchCancel))
 
+; ABI note: pointer_id and pressure are appended as fields 10-11 (v0.12.0).
+; Callers using ui_event_* are unaffected; direct (UiEvent ...) or C mirrors must include them.
 (struct UiEvent
   (kind UiEventKind)
   (x I32)
@@ -1008,6 +1010,8 @@
                   (else
                     (let (w he) (dbuf_get (field ctx hit_entries) hi))
                     (set! ctx hover_id (get he id)))))))))
+      ; Removing primary touch (index 0) promotes any remaining touch (1 -> 0)
+      ; without triggering a spurious click because pointer_down resets to false.
       (UiEvtTouchUp
         (dbuf_push (field ctx pending_events) evt)
         (let (w pid) (get evt pointer_id))
