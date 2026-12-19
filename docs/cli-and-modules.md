@@ -13,7 +13,8 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 
 | Command | Description |
 |---|---|
-| `kern build [--json] [--emit-c] [file.kn] [-o out]` | Compiles `file.kn` (defaults to `main.kn`) to a native binary via `${CC:-cc} -std=c99 -Wall -O2`, automatically linking `-lpthread` / `-lm` when needed. Use `--emit-c` or `-o file.c` to emit C99 source directly. |
+| `kern build [--json] [--emit-c] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [--fast-math] [file.kn] [-o out]` | Compiles `file.kn` (defaults to `main.kn`) to a native binary or shared library (`--emit-lib`, default entry `kn_app_main`, `-fPIC -shared`) via `${CC:-cc}` or auto-discovered Android NDK / Xcode iOS SDK clang, linking `-lm` and (except on Android, where Bionic provides pthreads in `libc`) `-lpthread`. Use `--emit-c` or `-o file.c` to emit C99 directly. |
+| `kern emit-c [--json] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [file.kn] [-o out.c]` | Alias for `kern build --emit-c` (always emits ISO C99 source). |
 | `kern run [file.kn] [-- args...]` | Compiles `file.kn` (defaults to `main.kn` when omitted or `.`) into a temporary binary, executes it with forwarded `args...`, and cleans up temporary files. |
 | `kern check [--json] [file.kn]` | Type, linearity, borrow, constant-time, and proof checks `file.kn` (defaults to `main.kn`). |
 | `kern test [--emit-c] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
@@ -72,6 +73,8 @@ replace github.com/user/mathlib => ../local-mathlib
 - `kern <major.minor>`: Kernite toolchain version.
 - `require` (single-line or `require ( ... )` block): direct and transitive module requirements with SemVer tags (`vX.Y.Z`) or commit pseudo-versions (`v0.0.0-YYYYMMDDHHMMSS-<12hex>`).
 - `replace` (single-line or `replace ( ... )` block): optional local filesystem override (`=> ../path`) for local development without modifying `kern.sum`.
+- `c_source <os> <rel-path...>`, `c_framework <os> <name...>`, `c_lib <os> <name...>`: declarative native build directives. Valid `<os>` selectors are `darwin`, `linux`, `windows`, `android`, `ios`, and `all`.
+- `--target <os>-<arch>` accepts `os` in `android`/`ios`/`darwin`/`linux`/`windows` and `arch` in `arm64`/`aarch64`, `x86_64`/`amd64`, or `armv7`. On `android` (when `CC` is unset), `kern` auto-discovers `<triple><api>-clang` from `$ANDROID_NDK_HOME`, `$ANDROID_NDK_ROOT`, `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, or platform defaults (default `ANDROID_API=26`) and omits `-lpthread`. On `ios`, `kern` invokes `xcrun -sdk iphoneos` (or `iphonesimulator` for `x86_64`) with `-arch` and `-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET:-15.0}` and forwards `c_framework ios ...`.
 - Comments starting with `//`, `;`, or `#` are ignored.
 
 ### `kern.sum`

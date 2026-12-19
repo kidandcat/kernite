@@ -720,3 +720,72 @@
     (ui_end (inout ctx))
     (ui_end_frame (inout ctx))
     (return clicked)))
+
+; 10. Multitouch tracking, touch button activation/cancel, safe_area, and dpi_scale.
+(fn test_ui_multitouch_and_mobile_metrics (params) (ret Bool)
+  (body
+    (let (1 ctx) (ui_new 400 240))
+    (defer (ui_free ctx))
+
+    ; Defaults and guards for safe_area & dpi_scale
+    (let (w sa0) (ui_safe_area (read ctx)))
+    (if (orb (ne32 (cast U32 (get sa0 top)) 0) (ne32 (cast U32 (get sa0 bottom)) 0))
+      (then (return false)))
+    (if (nef32 (ui_dpi_scale (read ctx)) 1.0) (then (return false)))
+    (ui_set_safe_area (inout ctx) (UiEdge 44 -5 34 12))
+    (let (w sa1) (ui_safe_area (read ctx)))
+    (if (notb (andb (andb (eqi32 (get sa1 top) 44) (eqi32 (get sa1 right) 0))
+          (andb (eqi32 (get sa1 bottom) 34) (eqi32 (get sa1 left) 12))))
+      (then (return false)))
+    (ui_set_dpi_scale (inout ctx) 3.0)
+    (if (nef32 (ui_dpi_scale (read ctx)) 3.0) (then (return false)))
+    (ui_set_dpi_scale (inout ctx) 0.0)
+    (if (nef32 (ui_dpi_scale (read ctx)) 1.0) (then (return false)))
+
+    ; Lay out a button for primary touch verification
+    (let (w btn_id) (ui_id "touch_btn"))
+    (ui_begin_frame (inout ctx))
+    (let (w _c) (ui_button (inout ctx) btn_id "Fire"))
+    (ui_end_frame (inout ctx))
+    (var bx I32 0)
+    (var by I32 0)
+    (match (ui_find_rect (read ctx) btn_id)
+      (None (return false))
+      ((Some r)
+        (assign bx (addi32 (get r x) (divi32 (get r width) 2)))
+        (assign by (addi32 (get r y) (divi32 (get r height) 2)))))
+
+    ; Two simultaneous touches (e.g. thumb stick id=10 + button id=20)
+    (ui_push_event (inout ctx) (ui_event_touch_down 10 bx by 0.5))
+    (ui_push_event (inout ctx) (ui_event_touch_down 20 300 180 0.8))
+    (if (ne32 (ui_touch_count (read ctx)) 2) (then (return false)))
+    (ui_push_event (inout ctx) (ui_event_touch_move 20 320 190 0.9))
+    (match (ui_touch_find (read ctx) 20)
+      (None (return false))
+      ((Some tp)
+        (if (notb (andb (andb (eqi32 (get tp start_x) 300) (eqi32 (get tp start_y) 180))
+              (andb (eqi32 (get tp x) 320) (eqi32 (get tp y) 190))))
+          (then (return false)))
+        (if (nef32 (get tp pressure) 0.9) (then (return false)))))
+
+    ; Release secondary touch first -> primary remains active
+    (ui_push_event (inout ctx) (ui_event_touch_up 20 320 190))
+    (if (ne32 (ui_touch_count (read ctx)) 1) (then (return false)))
+    (if (notb (ui_is_active (read ctx) btn_id)) (then (return false)))
+
+    ; Release primary touch on button -> clicked
+    (ui_push_event (inout ctx) (ui_event_touch_up 10 bx by))
+    (if (ne32 (ui_touch_count (read ctx)) 0) (then (return false)))
+    (if (notb (ui_was_clicked (read ctx) btn_id)) (then (return false)))
+
+    ; Clear click, then press and cancel -> must NOT click
+    (ui_begin_frame (inout ctx))
+    (let (w clicked1) (ui_button (inout ctx) btn_id "Fire"))
+    (ui_end_frame (inout ctx))
+    (if (notb clicked1) (then (return false)))
+    (ui_push_event (inout ctx) (ui_event_touch_down 30 bx by 0.6))
+    (ui_push_event (inout ctx) (ui_event_touch_cancel 30 bx by))
+    (if (ne32 (ui_touch_count (read ctx)) 0) (then (return false)))
+    (if (orb (ui_is_active (read ctx) btn_id) (ui_was_clicked (read ctx) btn_id))
+      (then (return false)))
+    (return true)))

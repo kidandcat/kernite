@@ -591,43 +591,33 @@
     (err_at (inout c) d "expected a top-level (def ...), (theorem ...), (const ...), (struct ...), (enum ...), (extern ...), (c_include ...), (import ...) or (fn ...)")
     (return false)))
 
-(fn emit_bodies_with_args (params (read bodies (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
+(fn emit_bodies_replace_once (params (read bodies (DynBuf U8)) (read pat (DynBuf U8)) (read repl (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
   (body
-    (let (w pat) "int main(void) {\n")
-    (let (w plen) (str_len pat))
+    (let (w plen) (dbuf_len pat))
     (let (w blen) (dbuf_len bodies))
+    (var done Bool false)
     (var i U32 0)
-    (while true
-      (let (w _a82) (ge32 i blen))
-      (if _a82 (then (break)) (else))
+    (while (lt32 i blen)
       (var matched Bool false)
-      (let (w _a83) (add32 i plen))
-      (let (w _a84) (le32 _a83 blen))
-      (if _a84
+      (var at_bol Bool true)
+      (if (gt32 i 0)
+        (then (assign at_bol (eq8 (dbuf_get bodies (sub32 i 1)) '\n'))))
+      (if (andb (notb done) (andb at_bol (andb (gt32 plen 0) (le32 (add32 i plen) blen))))
         (then
           (assign matched true)
           (var j U32 0)
-          (while true
-            (let (w _a85) (ge32 j plen))
-            (if _a85 (then (break)) (else))
-            (let (w _a86) (add32 i j))
-            (let (w _a87) (dbuf_get bodies _a86))
-            (let (w _a88) (str_get pat j))
-            (let (w _a89) (ne8 _a87 _a88))
-            (if _a89 (then (assign matched false) (break)) (else))
-            (let (w _a90) (add32 j 1))
-            (assign j _a90)))
-        (else))
+          (while (lt32 j plen)
+            (if (ne8 (dbuf_get bodies (add32 i j)) (dbuf_get pat j))
+              (then (assign matched false) (break)))
+            (assign j (add32 j 1)))))
       (if matched
         (then
-          (buf_push_str (inout out) "int main(int kn_argc, char** kn_argv) {\n    kn_g_argc = kn_argc;\n    kn_g_argv = kn_argv;\n")
-          (let (w _a91) (add32 i plen))
-          (assign i _a91))
+          (buf_push_buf (inout out) (read repl))
+          (assign done true)
+          (assign i (add32 i plen)))
         (else
-          (let (w _a92) (dbuf_get bodies i))
-          (dbuf_push out _a92)
-          (let (w _a93) (add32 i 1))
-          (assign i _a93))))))
+          (dbuf_push out (dbuf_get bodies i))
+          (assign i (add32 i 1)))))))
 
 (fn ast_has_thread_trap (params (read c Comp)) (ret Bool)
   (body
@@ -1246,9 +1236,32 @@
     (let (w _a139) (orb _a136 _a138))
     (if _a139 (then (dbuf_push (field c out_c) '\n')) (else))
     (let (w _a140) (get c used_args))
-    (if _a140
-      (then (emit_bodies_with_args (read (field c bodies_c)) (inout (field c out_c))))
-      (else (buf_push_buf (inout (field c out_c)) (read (field c bodies_c)))))
+    (let (w _has_entry) (gt32 (dbuf_len (field c entry_sym)) 0))
+    (if _has_entry
+      (then
+        (let (1 epat) (dbuf_new U8 64))
+        (buf_push_str (inout epat) "int ")
+        (buf_push_buf (inout epat) (read (field c entry_sym)))
+        (buf_push_str (inout epat) "(int kn_argc, char** kn_argv) {\n")
+        (let (1 erepl) (dbuf_new U8 128))
+        (buf_push_buf (inout erepl) (read epat))
+        (if _a140
+          (then (buf_push_str (inout erepl) "    kn_g_argc = kn_argc;\n    kn_g_argv = kn_argv;\n"))
+          (else (buf_push_str (inout erepl) "    (void)kn_argc;\n    (void)kn_argv;\n")))
+        (emit_bodies_replace_once (read (field c bodies_c)) (read epat) (read erepl) (inout (field c out_c)))
+        (dbuf_free erepl)
+        (dbuf_free epat))
+      (else
+        (if _a140
+          (then
+            (let (1 mpat) (dbuf_new U8 24))
+            (buf_push_str (inout mpat) "int main(void) {\n")
+            (let (1 mrepl) (dbuf_new U8 96))
+            (buf_push_str (inout mrepl) "int main(int kn_argc, char** kn_argv) {\n    kn_g_argc = kn_argc;\n    kn_g_argv = kn_argv;\n")
+            (emit_bodies_replace_once (read (field c bodies_c)) (read mpat) (read mrepl) (inout (field c out_c)))
+            (dbuf_free mrepl)
+            (dbuf_free mpat))
+          (else (buf_push_buf (inout (field c out_c)) (read (field c bodies_c)))))))
     (return true)))
 
 (fn print_err_str (params (w s Str)) (ret Unit)
@@ -1501,7 +1514,7 @@
 
 (fn print_usage (params) (ret Unit)
   (body
-    (print_err_str "usage: kernc check [--json] <file.kn>\n       kernc build [--json] <file.kn> [-o out.c]\n       kernc sig <file.kn> [name-prefix]\n       kernc doc <file.kn> [name-prefix]\n       kernc explain <CODE|all>\n       kernc test <file.kn> [-o runner.c]\n       kernc fmt [--check | -w] <file.kn>...\n       kernc lsp   (Language Server Protocol on stdin/stdout)\n")))
+    (print_err_str "usage: kernc check [--json] <file.kn>\n       kernc build [--json] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] <file.kn> [-o out.c]\n       kernc sig <file.kn> [name-prefix]\n       kernc doc <file.kn> [name-prefix]\n       kernc explain <CODE|all>\n       kernc test <file.kn> [-o runner.c]\n       kernc fmt [--check | -w] <file.kn>...\n       kernc lsp   (Language Server Protocol on stdin/stdout)\n")))
 
 ; `kernc test`: every top-level `(fn test_NAME (params) (ret Bool))` of the
 ; main file becomes a test. test_prepare appends a generated `main` that runs

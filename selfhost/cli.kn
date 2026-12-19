@@ -31,7 +31,8 @@
     (let (1 m) (dbuf_new U8 1024))
     (buf_push_str (inout m) "Kernite unified toolchain (kern / kernc)\n\n")
     (buf_push_str (inout m) "Build & Execute:\n")
-    (buf_push_str (inout m) "  kern build [--json] [--emit-c] [--fast-math] [file.kn] [-o out]   Compile to binary (or C99)\n")
+    (buf_push_str (inout m) "  kern build [--json] [--emit-c] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [--fast-math] [file.kn] [-o out]\n")
+    (buf_push_str (inout m) "  kern emit-c [--json] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [file.kn] [-o out.c]\n")
     (buf_push_str (inout m) "  kern run [--fast-math] [file.kn] [-- args...]                     Compile and execute\n")
     (buf_push_str (inout m) "  kern check [--json] [file.kn]                                     Type, linearity, borrow, and proof check\n")
     (buf_push_str (inout m) "  kern test [--emit-c] [--fast-math] [file.kn...] [-o runner.c]     Run test_* functions\n")
@@ -216,8 +217,240 @@
       (assign line_start (add32 line_end 1)))
     (return true)))
 
+(fn cli_trim_ws_end (params (inout b (DynBuf U8))) (ret Unit)
+  (body
+    (while (gt32 (dbuf_len b) 0)
+      (let (w last) (dbuf_get b (sub32 (dbuf_len b) 1)))
+      (if (orb (orb (eq8 last '\n') (eq8 last '\r')) (orb (eq8 last ' ') (eq8 last '\t')))
+        (then (let (w _p) (dbuf_pop b)))
+        (else (break))))))
+
+(fn cli_valid_entry_sym (params (read s (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len s))
+    (if (eq32 n 0) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w ch) (dbuf_get s i))
+      (let (w is_alpha) (orb (andb (ge8 ch 'a') (le8 ch 'z')) (andb (ge8 ch 'A') (le8 ch 'Z'))))
+      (let (w is_digit) (andb (ge8 ch '0') (le8 ch '9')))
+      (let (w is_u) (eq8 ch '_'))
+      (if (eq32 i 0)
+        (then (if (notb (orb is_alpha is_u)) (then (return false))))
+        (else (if (notb (orb (orb is_alpha is_digit) is_u)) (then (return false)))))
+      (assign i (add32 i 1)))
+    (return true)))
+
+(fn cli_parse_target (params (read raw (DynBuf U8)) (inout out_os (DynBuf U8)) (inout out_arch (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear out_os)
+    (dbuf_clear out_arch)
+    (let (w n) (dbuf_len raw))
+    (var dash U32 n)
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (eq8 (dbuf_get raw i) '-')
+        (then (assign dash i) (break)))
+      (assign i (add32 i 1)))
+    (if (orb (eq32 dash 0) (ge32 (add32 dash 1) n))
+      (then (return false)))
+    (mod_buf_push_slice (inout out_os) (read raw) 0 dash)
+    (let (1 arch_raw) (dbuf_new U8 32))
+    (mod_buf_push_slice (inout arch_raw) (read raw) (add32 dash 1) (sub32 n (add32 dash 1)))
+    (let (w os_ok) (orb (orb (buf_eq_str (read out_os) "android") (buf_eq_str (read out_os) "ios"))
+        (orb (buf_eq_str (read out_os) "darwin") (orb (buf_eq_str (read out_os) "linux") (buf_eq_str (read out_os) "windows")))))
+    (var arch_ok Bool false)
+    (if (orb (buf_eq_str (read arch_raw) "arm64") (buf_eq_str (read arch_raw) "aarch64"))
+      (then (buf_push_str (inout out_arch) "arm64") (assign arch_ok true))
+      (else
+        (if (orb (buf_eq_str (read arch_raw) "x86_64") (buf_eq_str (read arch_raw) "amd64"))
+          (then (buf_push_str (inout out_arch) "x86_64") (assign arch_ok true))
+          (else
+            (if (buf_eq_str (read arch_raw) "armv7")
+              (then (buf_push_str (inout out_arch) "armv7") (assign arch_ok true)))))))
+    (dbuf_free arch_raw)
+    (if (andb os_ok arch_ok) (then (return true)))
+    (dbuf_clear out_os)
+    (dbuf_clear out_arch)
+    (return false)))
+
+(fn cli_get_env_str (params (w name Str) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear out)
+    (let (1 k) (dbuf_new U8 32))
+    (buf_push_str (inout k) name)
+    (let (w ok) (os_getenv k out))
+    (dbuf_free k)
+    (return (andb ok (gt32 (dbuf_len out) 0)))))
+
+(fn cli_is_digits_buf (params (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len b))
+    (if (orb (lt32 n 2) (gt32 n 3)) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w ch) (dbuf_get b i))
+      (if (orb (lt8 ch '0') (gt8 ch '9')) (then (return false)))
+      (assign i (add32 i 1)))
+    (return true)))
+
+(fn cli_try_ndk_tag (params (read ndk_dir (DynBuf U8)) (w tag Str) (w triple Str) (read api (DynBuf U8)) (inout out_cc (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear out_cc)
+    (buf_push_buf (inout out_cc) (read ndk_dir))
+    (if (gt32 (dbuf_len out_cc) 0)
+      (then
+        (if (ne8 (dbuf_get out_cc (sub32 (dbuf_len out_cc) 1)) '/')
+          (then (dbuf_push out_cc '/')))))
+    (buf_push_str (inout out_cc) "toolchains/llvm/prebuilt/")
+    (buf_push_str (inout out_cc) tag)
+    (buf_push_str (inout out_cc) "/bin/")
+    (buf_push_str (inout out_cc) triple)
+    (buf_push_buf (inout out_cc) (read api))
+    (buf_push_str (inout out_cc) "-clang")
+    (if (eq32 (os_stat_kind out_cc) 1) (then (return true)))
+    (dbuf_clear out_cc)
+    (return false)))
+
+(fn cli_try_ndk_dir (params (read ndk_dir (DynBuf U8)) (read host_os (DynBuf U8)) (w triple Str) (read api (DynBuf U8)) (inout out_cc (DynBuf U8))) (ret Bool)
+  (body
+    (if (eq32 (dbuf_len ndk_dir) 0) (then (return false)))
+    (if (buf_eq_str (read host_os) "darwin")
+      (then
+        (if (cli_try_ndk_tag (read ndk_dir) "darwin-arm64" triple (read api) (inout out_cc)) (then (return true)))
+        (return (cli_try_ndk_tag (read ndk_dir) "darwin-x86_64" triple (read api) (inout out_cc)))))
+    (if (cli_try_ndk_tag (read ndk_dir) "linux-x86_64" triple (read api) (inout out_cc)) (then (return true)))
+    (return (cli_try_ndk_tag (read ndk_dir) "linux-aarch64" triple (read api) (inout out_cc)))))
+
+(fn cli_try_android_sdk (params (read sdk_dir (DynBuf U8)) (read host_os (DynBuf U8)) (w triple Str) (read api (DynBuf U8)) (inout out_cc (DynBuf U8))) (ret Bool)
+  (body
+    (if (eq32 (dbuf_len sdk_dir) 0) (then (return false)))
+    (let (1 ndk_root) (dbuf_new U8 256))
+    (mod_path_join_str (read sdk_dir) "ndk" (inout ndk_root))
+    (let (1 listing) (dbuf_new U8 512))
+    (if (notb (os_list_dir ndk_root listing))
+      (then
+        (dbuf_free listing)
+        (dbuf_free ndk_root)
+        (return false)))
+    (let (1 pool) (dbuf_new U8 256))
+    (let (1 spans) (dbuf_new Span 8))
+    (let (w n) (dbuf_len listing))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w ek) (dbuf_get listing i))
+      (var nl U32 i)
+      (while (andb (lt32 nl n) (ne8 (mod_at (read listing) nl) '\n'))
+        (assign nl (add32 nl 1)))
+      (if (andb (eq8 ek 'd') (gt32 nl (add32 i 2)))
+        (then
+          (let (1 ename) (dbuf_new U8 64))
+          (mod_buf_push_slice (inout ename) (read listing) (add32 i 2) (sub32 nl (add32 i 2)))
+          (let (w sp) (mod_pool_push_buf (inout pool) (read ename)))
+          (dbuf_push spans sp)
+          (dbuf_free ename)))
+      (assign i (add32 nl 1)))
+    (dbuf_free listing)
+    (mod_sort_spans (read pool) (inout spans))
+    (var found Bool false)
+    (var idx U32 (dbuf_len spans))
+    (while (gt32 idx 0)
+      (assign idx (sub32 idx 1))
+      (let (1 ver) (dbuf_new U8 64))
+      (mod_buf_push_span (inout ver) (read pool) (dbuf_get spans idx))
+      (let (1 cand) (dbuf_new U8 256))
+      (mod_path_join (read ndk_root) (read ver) (inout cand))
+      (dbuf_free ver)
+      (if (cli_try_ndk_dir (read cand) (read host_os) triple (read api) (inout out_cc))
+        (then
+          (assign found true)
+          (dbuf_free cand)
+          (break)))
+      (dbuf_free cand))
+    (dbuf_free spans)
+    (dbuf_free pool)
+    (dbuf_free ndk_root)
+    (return found)))
+
+(fn cli_resolve_android_cc (params (read host_os (DynBuf U8)) (read target_arch (DynBuf U8)) (inout out_cc (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear out_cc)
+    (var triple Str "aarch64-linux-android")
+    (if (buf_eq_str (read target_arch) "x86_64")
+      (then (assign triple "x86_64-linux-android"))
+      (else
+        (if (buf_eq_str (read target_arch) "armv7")
+          (then (assign triple "armv7a-linux-androideabi")))))
+    (let (1 api) (dbuf_new U8 16))
+    (var api_ok Bool false)
+    (if (cli_get_env_str "ANDROID_API" (inout api))
+      (then (assign api_ok (cli_is_digits_buf (read api)))))
+    (if (notb api_ok)
+      (then
+        (dbuf_clear api)
+        (buf_push_str (inout api) "26")))
+    (let (1 probe) (dbuf_new U8 256))
+    (if (cli_get_env_str "ANDROID_NDK_HOME" (inout probe))
+      (then
+        (if (cli_try_ndk_dir (read probe) (read host_os) triple (read api) (inout out_cc))
+          (then (dbuf_free probe) (dbuf_free api) (return true)))))
+    (if (cli_get_env_str "ANDROID_NDK_ROOT" (inout probe))
+      (then
+        (if (cli_try_ndk_dir (read probe) (read host_os) triple (read api) (inout out_cc))
+          (then (dbuf_free probe) (dbuf_free api) (return true)))))
+    (if (cli_get_env_str "ANDROID_HOME" (inout probe))
+      (then
+        (if (cli_try_android_sdk (read probe) (read host_os) triple (read api) (inout out_cc))
+          (then (dbuf_free probe) (dbuf_free api) (return true)))))
+    (if (cli_get_env_str "ANDROID_SDK_ROOT" (inout probe))
+      (then
+        (if (cli_try_android_sdk (read probe) (read host_os) triple (read api) (inout out_cc))
+          (then (dbuf_free probe) (dbuf_free api) (return true)))))
+    (let (1 home) (dbuf_new U8 128))
+    (let (w has_home) (cli_get_env_str "HOME" (inout home)))
+    (if (buf_eq_str (read host_os) "darwin")
+      (then
+        (if has_home
+          (then
+            (mod_path_join_str (read home) "Library/Android/sdk" (inout probe))
+            (if (cli_try_android_sdk (read probe) (read host_os) triple (read api) (inout out_cc))
+              (then (dbuf_free home) (dbuf_free probe) (dbuf_free api) (return true)))))
+        (dbuf_clear probe)
+        (buf_push_str (inout probe) "/opt/homebrew/share/android-ndk")
+        (if (cli_try_ndk_dir (read probe) (read host_os) triple (read api) (inout out_cc))
+          (then (dbuf_free home) (dbuf_free probe) (dbuf_free api) (return true))))
+      (else
+        (if has_home
+          (then
+            (mod_path_join_str (read home) "Android/Sdk" (inout probe))
+            (if (cli_try_android_sdk (read probe) (read host_os) triple (read api) (inout out_cc))
+              (then (dbuf_free home) (dbuf_free probe) (dbuf_free api) (return true)))))))
+    (dbuf_free home)
+    (dbuf_free probe)
+    (dbuf_free api)
+    (return false)))
+
+(fn cli_run_xcrun (params (w sdk_name Str) (w flag Str) (w extra Str) (inout out (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear out)
+    (let (1 argv) (dbuf_new U8 128))
+    (mod_argv_push_str (inout argv) "xcrun")
+    (mod_argv_push_str (inout argv) "-sdk")
+    (mod_argv_push_str (inout argv) sdk_name)
+    (mod_argv_push_str (inout argv) flag)
+    (if (gt32 (str_len extra) 0)
+      (then (mod_argv_push_str (inout argv) extra)))
+    (let (1 empty_cwd) (dbuf_new U8 1))
+    (let (1 se) (dbuf_new U8 128))
+    (let (w rc) (os_exec argv empty_cwd out se))
+    (dbuf_free se)
+    (dbuf_free empty_cwd)
+    (dbuf_free argv)
+    (cli_trim_ws_end (inout out))
+    (return (andb (eq32 rc 0) (gt32 (dbuf_len out) 0)))))
+
 ; Compile one declarative c_source (.c/.m) to a content-addressed cached .o file.
-(fn cli_compile_c_source_cached (params (read cc (DynBuf U8)) (read host_os (DynBuf U8)) (read mod_root (DynBuf U8)) (read rel_path (DynBuf U8)) (w fast_math Bool) (inout out_obj (DynBuf U8))) (ret Bool)
+(fn cli_compile_c_source_cached (params (read cc (DynBuf U8)) (read target_os (DynBuf U8)) (read target_arch (DynBuf U8)) (w use_pic Bool) (read arch_flag (DynBuf U8)) (read sdk_path (DynBuf U8)) (read min_ver_flag (DynBuf U8)) (read mod_root (DynBuf U8)) (read rel_path (DynBuf U8)) (w fast_math Bool) (inout out_obj (DynBuf U8))) (ret Bool)
   (body
     (dbuf_clear out_obj)
     (let (1 norm_root) (dbuf_new U8 256))
@@ -249,7 +482,19 @@
     (let (1 key_in) (dbuf_new U8 (add32 (dbuf_len src_data) 256)))
     (buf_push_buf (inout key_in) (read cc))
     (dbuf_push key_in 0)
-    (buf_push_buf (inout key_in) (read host_os))
+    (buf_push_buf (inout key_in) (read target_os))
+    (dbuf_push key_in 0)
+    (buf_push_buf (inout key_in) (read target_arch))
+    (dbuf_push key_in 0)
+    (if use_pic
+      (then (buf_push_str (inout key_in) "pic"))
+      (else (buf_push_str (inout key_in) "nopic")))
+    (dbuf_push key_in 0)
+    (buf_push_buf (inout key_in) (read arch_flag))
+    (dbuf_push key_in 0)
+    (buf_push_buf (inout key_in) (read sdk_path))
+    (dbuf_push key_in 0)
+    (buf_push_buf (inout key_in) (read min_ver_flag))
     (dbuf_push key_in 0)
     (if fast_math
       (then (buf_push_str (inout key_in) "fast-math"))
@@ -308,6 +553,18 @@
     (mod_argv_push_str (inout argv) "-O2")
     (if (notb fast_math)
       (then (mod_argv_push_str (inout argv) "-ffp-contract=off")))
+    (if use_pic
+      (then (mod_argv_push_str (inout argv) "-fPIC")))
+    (if (gt32 (dbuf_len arch_flag) 0)
+      (then
+        (mod_argv_push_str (inout argv) "-arch")
+        (mod_argv_push_buf (inout argv) (read arch_flag))))
+    (if (gt32 (dbuf_len sdk_path) 0)
+      (then
+        (mod_argv_push_str (inout argv) "-isysroot")
+        (mod_argv_push_buf (inout argv) (read sdk_path))))
+    (if (gt32 (dbuf_len min_ver_flag) 0)
+      (then (mod_argv_push_buf (inout argv) (read min_ver_flag))))
     (mod_argv_push_buf (inout argv) (read inc_root))
     (dbuf_free inc_root)
     (if has_sd
@@ -343,19 +600,70 @@
 
 ; Compile a generated C99 source file (plus any declarative kern.mod c_source/c_framework/c_lib)
 ; to a native executable using $CC (default: cc). Passes -ffp-contract=off unless fast_math is true.
-(fn cli_cc_compile (params (read in_path (DynBuf U8)) (read c_path (DynBuf U8)) (read bin_path (DynBuf U8)) (read c_src (DynBuf U8)) (w fast_math Bool)) (ret Bool)
+(fn cli_cc_compile (params (read in_path (DynBuf U8)) (read c_path (DynBuf U8)) (read bin_path (DynBuf U8)) (read c_src (DynBuf U8)) (w fast_math Bool) (read target_os (DynBuf U8)) (read target_arch (DynBuf U8)) (w emit_lib Bool)) (ret Bool)
   (body
-    (let (1 cc_env) (dbuf_new U8 8))
-    (buf_push_str (inout cc_env) "CC")
-    (let (1 cc) (dbuf_new U8 32))
-    (let (w has_cc) (os_getenv cc_env cc))
-    (dbuf_free cc_env)
-    (if (orb (notb has_cc) (eq32 (dbuf_len cc) 0))
-      (then
-        (dbuf_clear cc)
-        (buf_push_str (inout cc) "cc")))
     (let (1 host_os) (dbuf_new U8 16))
     (mod_host_os (inout host_os))
+    (let (1 eff_os) (dbuf_new U8 16))
+    (if (gt32 (dbuf_len target_os) 0)
+      (then (buf_push_buf (inout eff_os) (read target_os)))
+      (else (buf_push_buf (inout eff_os) (read host_os))))
+    (let (1 cc) (dbuf_new U8 256))
+    (let (w has_env_cc) (cli_get_env_str "CC" (inout cc)))
+    (let (1 arch_flag) (dbuf_new U8 32))
+    (let (1 sdk_path) (dbuf_new U8 256))
+    (let (1 min_ver_flag) (dbuf_new U8 64))
+    (if (buf_eq_str (read eff_os) "android")
+      (then
+        (if (notb has_env_cc)
+          (then
+            (if (notb (cli_resolve_android_cc (read host_os) (read target_arch) (inout cc)))
+              (then
+                (let (1 em) (dbuf_new U8 160))
+                (buf_push_str (inout em) "Android NDK clang not found (set CC, ANDROID_NDK_HOME, or ANDROID_HOME)")
+                (cli_print_err (read em))
+                (dbuf_free em)
+                (dbuf_free min_ver_flag) (dbuf_free sdk_path) (dbuf_free arch_flag)
+                (dbuf_free cc) (dbuf_free eff_os) (dbuf_free host_os)
+                (return false))))))
+      (else
+        (if (buf_eq_str (read eff_os) "ios")
+          (then
+            (var is_sim Bool false)
+            (if (buf_eq_str (read target_arch) "x86_64")
+              (then (buf_push_str (inout arch_flag) "x86_64") (assign is_sim true))
+              (else (buf_push_str (inout arch_flag) "arm64")))
+            (if (notb has_env_cc)
+              (then
+                (var sdk_name Str "iphoneos")
+                (if is_sim (then (assign sdk_name "iphonesimulator")))
+                (if (notb (cli_run_xcrun sdk_name "--find" "clang" (inout cc)))
+                  (then
+                    (let (1 em) (dbuf_new U8 160))
+                    (buf_push_str (inout em) "iOS SDK clang not found via xcrun (install Xcode or set CC)")
+                    (cli_print_err (read em))
+                    (dbuf_free em)
+                    (dbuf_free min_ver_flag) (dbuf_free sdk_path) (dbuf_free arch_flag)
+                    (dbuf_free cc) (dbuf_free eff_os) (dbuf_free host_os)
+                    (return false)))
+                (let (w _sp_ok) (cli_run_xcrun sdk_name "--show-sdk-path" "" (inout sdk_path)))
+                (let (1 dep) (dbuf_new U8 16))
+                (if (notb (cli_get_env_str "IPHONEOS_DEPLOYMENT_TARGET" (inout dep)))
+                  (then (buf_push_str (inout dep) "15.0")))
+                (if is_sim
+                  (then (buf_push_str (inout min_ver_flag) "-mios-simulator-version-min="))
+                  (else (buf_push_str (inout min_ver_flag) "-miphoneos-version-min=")))
+                (buf_push_buf (inout min_ver_flag) (read dep))
+                (dbuf_free dep))
+              (else (let (w _sr) (cli_get_env_str "SDKROOT" (inout sdk_path))))))
+          (else
+            (if (notb has_env_cc)
+              (then
+                (dbuf_clear cc)
+                (buf_push_str (inout cc) "cc")))
+            (if (andb (buf_eq_str (read eff_os) "darwin") (gt32 (dbuf_len target_arch) 0))
+              (then (buf_push_buf (inout arch_flag) (read target_arch))))))))
+    (let (w use_pic) (orb emit_lib (buf_eq_str (read eff_os) "android")))
     ; Locate nearest kern.mod from in_path directory (falling back to CWD).
     (let (1 start_dir) (dbuf_new U8 256))
     (let (1 abs_in) (dbuf_new U8 256))
@@ -383,7 +691,9 @@
               (else
                 (cli_print_err (read perr))
                 (dbuf_free perr) (dbuf_free msrc) (dbuf_free mp)
-                (mod_file_free mf) (dbuf_free mod_root) (dbuf_free host_os) (dbuf_free cc)
+                (mod_file_free mf) (dbuf_free mod_root)
+                (dbuf_free min_ver_flag) (dbuf_free sdk_path) (dbuf_free arch_flag)
+                (dbuf_free cc) (dbuf_free eff_os) (dbuf_free host_os)
                 (return false)))
             (dbuf_free perr)))
         (dbuf_free msrc)
@@ -400,12 +710,12 @@
           (let (w cs) (dbuf_get (field mf c_srcs) ci))
           (let (1 os_b) (dbuf_new U8 16))
           (mod_buf_push_span (inout os_b) (read (field mf pool)) (get cs os_sp))
-          (if (mod_os_matches (read os_b) (read host_os))
+          (if (mod_os_matches (read os_b) (read eff_os))
             (then
               (let (1 rel_p) (dbuf_new U8 128))
               (mod_buf_push_span (inout rel_p) (read (field mf pool)) (get cs path_sp))
               (let (1 obj_p) (dbuf_new U8 256))
-              (if (cli_compile_c_source_cached (read cc) (read host_os) (read mod_root) (read rel_p) fast_math (inout obj_p))
+              (if (cli_compile_c_source_cached (read cc) (read eff_os) (read target_arch) use_pic (read arch_flag) (read sdk_path) (read min_ver_flag) (read mod_root) (read rel_p) fast_math (inout obj_p))
                 (then
                   (let (w osp) (mod_pool_push_buf (inout obj_pool) (read obj_p)))
                   (dbuf_push obj_spans osp))
@@ -417,7 +727,9 @@
     (if (notb csrc_ok)
       (then
         (dbuf_free obj_spans) (dbuf_free obj_pool) (mod_file_free mf)
-        (dbuf_free mod_root) (dbuf_free host_os) (dbuf_free cc)
+        (dbuf_free mod_root)
+        (dbuf_free min_ver_flag) (dbuf_free sdk_path) (dbuf_free arch_flag)
+        (dbuf_free cc) (dbuf_free eff_os) (dbuf_free host_os)
         (return false)))
     (let (1 argv) (dbuf_new U8 512))
     (mod_argv_push_buf (inout argv) (read cc))
@@ -427,6 +739,23 @@
     (mod_argv_push_str (inout argv) "-O2")
     (if (notb fast_math)
       (then (mod_argv_push_str (inout argv) "-ffp-contract=off")))
+    (if use_pic
+      (then (mod_argv_push_str (inout argv) "-fPIC")))
+    (if emit_lib
+      (then (mod_argv_push_str (inout argv) "-shared")))
+    (if (gt32 (dbuf_len arch_flag) 0)
+      (then
+        (mod_argv_push_str (inout argv) "-arch")
+        (mod_argv_push_buf (inout argv) (read arch_flag))))
+    (if (gt32 (dbuf_len sdk_path) 0)
+      (then
+        (mod_argv_push_str (inout argv) "-isysroot")
+        (mod_argv_push_buf (inout argv) (read sdk_path))))
+    (if (gt32 (dbuf_len min_ver_flag) 0)
+      (then (mod_argv_push_buf (inout argv) (read min_ver_flag))))
+    (dbuf_free min_ver_flag)
+    (dbuf_free sdk_path)
+    (dbuf_free arch_flag)
     (if has_mod
       (then
         (let (1 inc_m) (dbuf_new U8 256))
@@ -447,13 +776,13 @@
     (dbuf_free obj_pool)
     (mod_argv_push_str (inout argv) "-o")
     (mod_argv_push_buf (inout argv) (read bin_path))
-    (if (buf_contains (read c_src) "<pthread.h>")
+    (if (andb (buf_contains (read c_src) "<pthread.h>") (notb (buf_eq_str (read eff_os) "android")))
       (then (mod_argv_push_str (inout argv) "-lpthread")))
     (if (buf_contains (read c_src) "<math.h>")
       (then (mod_argv_push_str (inout argv) "-lm")))
     (if mf_ok
       (then
-        (if (buf_eq_str (read host_os) "darwin")
+        (if (orb (buf_eq_str (read eff_os) "darwin") (buf_eq_str (read eff_os) "ios"))
           (then
             (let (w ncf) (dbuf_len (field mf c_fws)))
             (var fi U32 0)
@@ -461,7 +790,7 @@
               (let (w cf) (dbuf_get (field mf c_fws) fi))
               (let (1 os_b) (dbuf_new U8 16))
               (mod_buf_push_span (inout os_b) (read (field mf pool)) (get cf os_sp))
-              (if (mod_os_matches (read os_b) (read host_os))
+              (if (mod_os_matches (read os_b) (read eff_os))
                 (then
                   (let (1 fnm) (dbuf_new U8 64))
                   (mod_buf_push_span (inout fnm) (read (field mf pool)) (get cf name_sp))
@@ -476,7 +805,7 @@
           (let (w cl) (dbuf_get (field mf c_libs) li))
           (let (1 os_b) (dbuf_new U8 16))
           (mod_buf_push_span (inout os_b) (read (field mf pool)) (get cl os_sp))
-          (if (mod_os_matches (read os_b) (read host_os))
+          (if (mod_os_matches (read os_b) (read eff_os))
             (then
               (let (1 lflag) (dbuf_new U8 64))
               (buf_push_str (inout lflag) "-l")
@@ -487,6 +816,7 @@
           (assign li (add32 li 1)))))
     (mod_file_free mf)
     (dbuf_free mod_root)
+    (dbuf_free eff_os)
     (dbuf_free host_os)
     (let (1 empty_cwd) (dbuf_new U8 1))
     (let (w rc) (os_exec_inherit argv empty_cwd))
@@ -495,7 +825,7 @@
     (return (eq32 rc 0))))
 
 ; Compile a .kn file into C99 in out_c. Prints diagnostics on failure.
-(fn cli_compile_kn (params (read in_path (DynBuf U8)) (w is_test Bool) (w json Bool) (inout out_c (DynBuf U8))) (ret U32)
+(fn cli_compile_kn (params (read in_path (DynBuf U8)) (w is_test Bool) (w json Bool) (read entry_sym (DynBuf U8)) (inout out_c (DynBuf U8))) (ret U32)
   (body
     (let (1 src) (dbuf_new U8 4096))
     (if (notb (read_file_to_buf (read in_path) (inout src)))
@@ -517,6 +847,8 @@
     (dbuf_free norm_in)
     (dbuf_push (field comp visited_imports) ip_sp)
     (let (w disp_sp) (pool_intern_buf (inout comp) (read in_path)))
+    (if (gt32 (dbuf_len entry_sym) 0)
+      (then (buf_push_buf (inout (field comp entry_sym)) (read entry_sym))))
     (if is_test
       (then
         (if (notb (test_prepare (read in_path) (inout src)))
@@ -640,7 +972,9 @@
           (then (assign prog_arg_start (add32 prog_arg_start 1))))
         (dbuf_free sep)))
     (let (1 c_src) (dbuf_new U8 16384))
-    (let (w crc) (cli_compile_kn (read in_path) false false (inout c_src)))
+    (let (1 empty_entry) (dbuf_new U8 1))
+    (let (w crc) (cli_compile_kn (read in_path) false false (read empty_entry) (inout c_src)))
+    (dbuf_free empty_entry)
     (if (ne32 crc 0)
       (then
         (dbuf_free in_path)
@@ -655,7 +989,11 @@
         (print_err_str "error: cannot write temporary C file\n")
         (dbuf_free in_path) (dbuf_free tmp_c) (dbuf_free tmp_bin) (dbuf_free c_src)
         (return 2)))
-    (let (w cok) (cli_cc_compile (read in_path) (read tmp_c) (read tmp_bin) (read c_src) fast_math))
+    (let (1 empty_os) (dbuf_new U8 1))
+    (let (1 empty_arch) (dbuf_new U8 1))
+    (let (w cok) (cli_cc_compile (read in_path) (read tmp_c) (read tmp_bin) (read c_src) fast_math (read empty_os) (read empty_arch) false))
+    (dbuf_free empty_arch)
+    (dbuf_free empty_os)
     (dbuf_free in_path)
     (let (w _rc) (io_remove tmp_c))
     (dbuf_free tmp_c)
@@ -742,7 +1080,9 @@
     (io_flush_stdout)
     (dbuf_free hdr)
     (let (1 c_src) (dbuf_new U8 16384))
-    (let (w crc) (cli_compile_kn (read path) true false (inout c_src)))
+    (let (1 empty_entry) (dbuf_new U8 1))
+    (let (w crc) (cli_compile_kn (read path) true false (read empty_entry) (inout c_src)))
+    (dbuf_free empty_entry)
     (if (ne32 crc 0)
       (then
         (dbuf_free c_src)
@@ -756,7 +1096,11 @@
         (print_err_str "error: cannot write temporary test C file\n")
         (dbuf_free tmp_c) (dbuf_free tmp_bin) (dbuf_free c_src)
         (return false)))
-    (let (w cok) (cli_cc_compile (read path) (read tmp_c) (read tmp_bin) (read c_src) fast_math))
+    (let (1 empty_os) (dbuf_new U8 1))
+    (let (1 empty_arch) (dbuf_new U8 1))
+    (let (w cok) (cli_cc_compile (read path) (read tmp_c) (read tmp_bin) (read c_src) fast_math (read empty_os) (read empty_arch) false))
+    (dbuf_free empty_arch)
+    (dbuf_free empty_os)
     (let (w _rc) (io_remove tmp_c))
     (dbuf_free tmp_c)
     (dbuf_free c_src)
@@ -1807,7 +2151,8 @@
     (let (w is_list_mod) (buf_eq_str (read cmd) "list"))
     (let (w is_gen) (buf_eq_str (read cmd) "generate"))
     (let (w is_check) (buf_eq_str (read cmd) "check"))
-    (let (w is_build) (buf_eq_str (read cmd) "build"))
+    (let (w is_emit_c_cmd) (buf_eq_str (read cmd) "emit-c"))
+    (let (w is_build) (orb (buf_eq_str (read cmd) "build") is_emit_c_cmd))
     (let (w is_explain) (buf_eq_str (read cmd) "explain"))
     (let (w is_sig) (buf_eq_str (read cmd) "sig"))
     (let (w is_doc) (buf_eq_str (read cmd) "doc"))
@@ -1855,20 +2200,32 @@
     (let (1 in_path) (dbuf_new U8 128))
     (let (1 out_path) (dbuf_new U8 128))
     (let (1 filter) (dbuf_new U8 32))
+    (let (1 target_raw) (dbuf_new U8 64))
+    (let (1 target_os) (dbuf_new U8 16))
+    (let (1 target_arch) (dbuf_new U8 32))
+    (let (1 entry_arg) (dbuf_new U8 64))
     (var have_filter Bool false)
     (var json Bool false)
-    (var emit_c_flag Bool false)
+    (var emit_c_flag Bool is_emit_c_cmd)
+    (var emit_lib Bool false)
+    (var have_target Bool false)
+    (var have_entry Bool false)
     (var fast_math Bool false)
     (var have_in Bool false)
     (var have_out Bool false)
     (var bad_args Bool false)
     (var ai U32 2)
     (while (lt32 ai argc)
-      (let (1 arg) (dbuf_new U8 64))
+      (let (1 arg) (dbuf_new U8 128))
       (let (w _ga) (io_argv ai arg))
       (let (w is_json) (buf_eq_str (read arg) "--json"))
       (let (w is_ec) (buf_eq_str (read arg) "--emit-c"))
+      (let (w is_el) (buf_eq_str (read arg) "--emit-lib"))
       (let (w is_fm) (buf_eq_str (read arg) "--fast-math"))
+      (let (w is_tgt) (buf_eq_str (read arg) "--target"))
+      (let (w is_tgt_eq) (buf_starts_with (read arg) "--target="))
+      (let (w is_ent) (buf_eq_str (read arg) "--entry"))
+      (let (w is_ent_eq) (buf_starts_with (read arg) "--entry="))
       (let (w is_o) (buf_eq_str (read arg) "-o"))
       (if is_json
         (then (assign json true))
@@ -1876,31 +2233,102 @@
           (if is_ec
             (then (assign emit_c_flag true))
             (else
-              (if is_fm
-                (then (assign fast_math true))
+              (if is_el
+                (then
+                  (if (notb is_build)
+                    (then (assign bad_args true))
+                    (else (assign emit_lib true))))
                 (else
-                  (if is_o
-                    (then
-                      (let (w oi) (add32 ai 1))
-                      (if (orb (ge32 oi argc) (orb have_out (notb emits_c_cmd)))
-                        (then (assign bad_args true))
-                        (else
-                          (let (w _go) (io_argv oi out_path))
-                          (assign have_out true)
-                          (assign ai oi))))
+                  (if is_fm
+                    (then (assign fast_math true))
                     (else
-                      (if (andb have_in (andb is_list (notb have_filter)))
+                      (if is_tgt
                         (then
-                          (buf_push_buf (inout filter) (read arg))
-                          (assign have_filter true))
-                        (else
-                          (if have_in
+                          (let (w ti2) (add32 ai 1))
+                          (if (orb (ge32 ti2 argc) (orb have_target (notb is_build)))
                             (then (assign bad_args true))
                             (else
-                              (buf_push_buf (inout in_path) (read arg))
-                              (assign have_in true)))))))))))))
+                              (let (w _gt) (io_argv ti2 target_raw))
+                              (assign have_target true)
+                              (assign ai ti2))))
+                        (else
+                          (if is_tgt_eq
+                            (then
+                              (if (orb have_target (notb is_build))
+                                (then (assign bad_args true))
+                                (else
+                                  (mod_buf_push_slice (inout target_raw) (read arg) 9 (sub32 (dbuf_len arg) 9))
+                                  (assign have_target true))))
+                            (else
+                              (if is_ent
+                                (then
+                                  (let (w ei2) (add32 ai 1))
+                                  (if (orb (ge32 ei2 argc) (orb have_entry (notb is_build)))
+                                    (then (assign bad_args true))
+                                    (else
+                                      (let (w _ge) (io_argv ei2 entry_arg))
+                                      (assign have_entry true)
+                                      (assign ai ei2))))
+                                (else
+                                  (if is_ent_eq
+                                    (then
+                                      (if (orb have_entry (notb is_build))
+                                        (then (assign bad_args true))
+                                        (else
+                                          (mod_buf_push_slice (inout entry_arg) (read arg) 8 (sub32 (dbuf_len arg) 8))
+                                          (assign have_entry true))))
+                                    (else
+                                      (if is_o
+                                        (then
+                                          (let (w oi) (add32 ai 1))
+                                          (if (orb (ge32 oi argc) (orb have_out (notb emits_c_cmd)))
+                                            (then (assign bad_args true))
+                                            (else
+                                              (let (w _go) (io_argv oi out_path))
+                                              (assign have_out true)
+                                              (assign ai oi))))
+                                        (else
+                                          (if (andb have_in (andb is_list (notb have_filter)))
+                                            (then
+                                              (buf_push_buf (inout filter) (read arg))
+                                              (assign have_filter true))
+                                            (else
+                                              (if have_in
+                                                (then (assign bad_args true))
+                                                (else
+                                                  (buf_push_buf (inout in_path) (read arg))
+                                                  (assign have_in true)))))))))))))))))))))))
       (dbuf_free arg)
       (assign ai (add32 ai 1)))
+    (var target_bad Bool false)
+    (if have_target
+      (then (assign target_bad (notb (cli_parse_target (read target_raw) (inout target_os) (inout target_arch))))))
+    (if target_bad
+      (then
+        (let (1 em) (dbuf_new U8 160))
+        (buf_push_str (inout em) "invalid --target '")
+        (buf_push_buf (inout em) (read target_raw))
+        (buf_push_str (inout em) "' (expected <os>-<arch>, os in android/ios/darwin/linux/windows, arch in arm64/x86_64/armv7)")
+        (cli_print_err (read em))
+        (dbuf_free em)
+        (dbuf_free entry_arg) (dbuf_free target_arch) (dbuf_free target_os) (dbuf_free target_raw)
+        (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
+        (return 2)))
+    (dbuf_free target_raw)
+    (var entry_bad Bool false)
+    (if have_entry
+      (then (assign entry_bad (notb (cli_valid_entry_sym (read entry_arg))))))
+    (if entry_bad
+      (then
+        (let (1 em) (dbuf_new U8 128))
+        (buf_push_str (inout em) "invalid --entry symbol '")
+        (buf_push_buf (inout em) (read entry_arg))
+        (buf_push_str (inout em) "' (expected C identifier [A-Za-z_][A-Za-z0-9_]*)")
+        (cli_print_err (read em))
+        (dbuf_free em)
+        (dbuf_free entry_arg) (dbuf_free target_arch) (dbuf_free target_os)
+        (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
+        (return 2)))
     ; Under `kern`, build/check with no input file default to main.kn if present.
     (if (andb is_kern (andb (notb have_in) (orb is_build is_check)))
       (then
@@ -1914,6 +2342,7 @@
     (if (orb bad_args (notb have_in))
       (then
         (if is_kern (then (cli_print_help)) (else (print_usage)))
+        (dbuf_free entry_arg) (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (return 2)))
     (if is_list
@@ -1927,6 +2356,7 @@
             (dbuf_push em '\n')
             (io_print_stderr em)
             (dbuf_free em) (dbuf_free src)
+            (dbuf_free entry_arg) (dbuf_free target_arch) (dbuf_free target_os)
             (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
             (return 2)))
         (let (1 norm_in) (dbuf_new U8 128))
@@ -1959,12 +2389,24 @@
                 (assign lrc 1))
               (else (io_print_stdout lo)))))
         (dbuf_free lo) (comp_free comp)
+        (dbuf_free entry_arg) (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (return lrc)))
+    (let (1 eff_entry) (dbuf_new U8 64))
+    (if have_entry
+      (then
+        (if (notb (buf_eq_str (read entry_arg) "main"))
+          (then (buf_push_buf (inout eff_entry) (read entry_arg)))))
+      (else
+        (if emit_lib
+          (then (buf_push_str (inout eff_entry) "kn_app_main")))))
+    (dbuf_free entry_arg)
     (let (1 c_src) (dbuf_new U8 16384))
-    (let (w crc) (cli_compile_kn (read in_path) is_test json (inout c_src)))
+    (let (w crc) (cli_compile_kn (read in_path) is_test json (read eff_entry) (inout c_src)))
+    (dbuf_free eff_entry)
     (if (ne32 crc 0)
       (then
+        (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free c_src) (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (return crc)))
     (if is_check
@@ -1981,9 +2423,10 @@
             (dbuf_push om '\n')))
         (io_print_stdout om)
         (dbuf_free om) (dbuf_free c_src)
+        (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (return 0)))
-    ; Native binary output when invoked as `kern build` without --emit-c and -o not ending in .c.
+    ; Native binary / shared library output when invoked as `kern build` without --emit-c and -o not ending in .c.
     (let (w out_is_c) (andb have_out (mod_buf_ends_with (read out_path) ".c")))
     (let (w native_build) (andb is_kern (andb is_build (andb (notb emit_c_flag) (notb out_is_c)))))
     (if native_build
@@ -1991,21 +2434,41 @@
         (let (1 bin_path) (dbuf_new U8 128))
         (if have_out
           (then (buf_push_buf (inout bin_path) (read out_path)))
-          (else (cli_default_bin_name (read in_path) (inout bin_path))))
+          (else
+            (let (1 base_nm) (dbuf_new U8 128))
+            (cli_default_bin_name (read in_path) (inout base_nm))
+            (if emit_lib
+              (then
+                (let (1 def_os) (dbuf_new U8 16))
+                (if (gt32 (dbuf_len target_os) 0)
+                  (then (buf_push_buf (inout def_os) (read target_os)))
+                  (else (mod_host_os (inout def_os))))
+                (buf_push_str (inout bin_path) "lib")
+                (buf_push_buf (inout bin_path) (read base_nm))
+                (if (orb (buf_eq_str (read def_os) "darwin") (buf_eq_str (read def_os) "ios"))
+                  (then (buf_push_str (inout bin_path) ".dylib"))
+                  (else (buf_push_str (inout bin_path) ".so")))
+                (dbuf_free def_os))
+              (else (buf_push_buf (inout bin_path) (read base_nm))))
+            (dbuf_free base_nm)))
         (let (1 tmp_c) (dbuf_new U8 128))
         (let (w _t) (mod_make_temp_path "kern_build_" ".c" (inout tmp_c)))
         (if (notb (mod_write_file (read tmp_c) (read c_src)))
           (then
             (print_err_str "error: cannot write temporary C file\n")
             (dbuf_free tmp_c) (dbuf_free bin_path) (dbuf_free c_src)
+            (dbuf_free target_arch) (dbuf_free target_os)
             (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
             (return 2)))
-        (let (w cok) (cli_cc_compile (read in_path) (read tmp_c) (read bin_path) (read c_src) fast_math))
+        (let (w cok) (cli_cc_compile (read in_path) (read tmp_c) (read bin_path) (read c_src) fast_math (read target_os) (read target_arch) emit_lib))
         (let (w _rm) (io_remove tmp_c))
         (dbuf_free tmp_c) (dbuf_free bin_path) (dbuf_free c_src)
+        (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (if cok (then (return 0)))
         (return 1)))
+    (dbuf_free target_arch)
+    (dbuf_free target_os)
     ; Emit C99 to stdout or -o file (100% kernc-compatible).
     (if (notb have_out)
       (then

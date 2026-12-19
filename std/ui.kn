@@ -492,7 +492,8 @@
 
 ; Explicit tag order (ABI contract for C99 / native backends):
 ;   0=None, 1=PointerMove, 2=PointerDown, 3=PointerUp, 4=Scroll,
-;   5=KeyDown, 6=KeyUp, 7=Text, 8=Resize.
+;   5=KeyDown, 6=KeyUp, 7=Text, 8=Resize,
+;   9=TouchDown, 10=TouchMove, 11=TouchUp, 12=TouchCancel.
 (enum UiEventKind
   (UiEvtNone)
   (UiEvtPointerMove)
@@ -502,7 +503,11 @@
   (UiEvtKeyDown)
   (UiEvtKeyUp)
   (UiEvtText)
-  (UiEvtResize))
+  (UiEvtResize)
+  (UiEvtTouchDown)
+  (UiEvtTouchMove)
+  (UiEvtTouchUp)
+  (UiEvtTouchCancel))
 
 (struct UiEvent
   (kind UiEventKind)
@@ -513,35 +518,58 @@
   (button U32)
   (key U32)
   (mods U32)
-  (codepoint U32))
+  (codepoint U32)
+  (pointer_id U32)
+  (pressure F32))
+
+(struct UiTouchPoint
+  (pointer_id U32)
+  (x I32)
+  (y I32)
+  (start_x I32)
+  (start_y I32)
+  (pressure F32)
+  (hit_id U32))
 
 (fn ui_event_none (params) (ret UiEvent)
-  (body (return (UiEvent UiEvtNone 0 0 0 0 0 0 0 0))))
+  (body (return (UiEvent UiEvtNone 0 0 0 0 0 0 0 0 0 0.0))))
 
 (fn ui_event_pointer_move (params (w x I32) (w y I32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtPointerMove x y 0 0 0 0 0 0))))
+  (body (return (UiEvent UiEvtPointerMove x y 0 0 0 0 0 0 0 0.0))))
 
 (fn ui_event_pointer_down (params (w x I32) (w y I32) (w button U32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtPointerDown x y 0 0 button 0 0 0))))
+  (body (return (UiEvent UiEvtPointerDown x y 0 0 button 0 0 0 0 0.0))))
 
 (fn ui_event_pointer_up (params (w x I32) (w y I32) (w button U32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtPointerUp x y 0 0 button 0 0 0))))
+  (body (return (UiEvent UiEvtPointerUp x y 0 0 button 0 0 0 0 0.0))))
 
 ; Positive dy scrolls content down (increases scroll_y in pixels).
 (fn ui_event_scroll (params (w x I32) (w y I32) (w dx I32) (w dy I32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtScroll x y dx dy 0 0 0 0))))
+  (body (return (UiEvent UiEvtScroll x y dx dy 0 0 0 0 0 0.0))))
 
 (fn ui_event_key_down (params (w key U32) (w mods U32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtKeyDown 0 0 0 0 0 key mods 0))))
+  (body (return (UiEvent UiEvtKeyDown 0 0 0 0 0 key mods 0 0 0.0))))
 
 (fn ui_event_key_up (params (w key U32) (w mods U32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtKeyUp 0 0 0 0 0 key mods 0))))
+  (body (return (UiEvent UiEvtKeyUp 0 0 0 0 0 key mods 0 0 0.0))))
 
 (fn ui_event_text (params (w codepoint U32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtText 0 0 0 0 0 0 0 codepoint))))
+  (body (return (UiEvent UiEvtText 0 0 0 0 0 0 0 codepoint 0 0.0))))
 
 (fn ui_event_resize (params (w width I32) (w height I32)) (ret UiEvent)
-  (body (return (UiEvent UiEvtResize width height 0 0 0 0 0 0))))
+  (body (return (UiEvent UiEvtResize width height 0 0 0 0 0 0 0 0.0))))
+
+(fn ui_event_touch_down (params (w pointer_id U32) (w x I32) (w y I32) (w pressure F32)) (ret UiEvent)
+  (body (return (UiEvent UiEvtTouchDown x y 0 0 0 0 0 0 pointer_id pressure))))
+
+(fn ui_event_touch_move (params (w pointer_id U32) (w x I32) (w y I32) (w pressure F32)) (ret UiEvent)
+  (body (return (UiEvent UiEvtTouchMove x y 0 0 0 0 0 0 pointer_id pressure))))
+
+(fn ui_event_touch_up (params (w pointer_id U32) (w x I32) (w y I32)) (ret UiEvent)
+  (body (return (UiEvent UiEvtTouchUp x y 0 0 0 0 0 0 pointer_id 0.0))))
+
+(fn ui_event_touch_cancel (params (w pointer_id U32) (w x I32) (w y I32)) (ret UiEvent)
+  (body (return (UiEvent UiEvtTouchCancel x y 0 0 0 0 0 0 pointer_id 0.0))))
 
 ; ---- Internal UI tree & hit-test structures ---------------------------------
 
@@ -596,6 +624,8 @@
 (struct UiContext linear
   (viewport_w I32)
   (viewport_h I32)
+  (safe_area UiEdge)
+  (dpi_scale F32)
   (theme UiTheme)
   (root_bg U32)
   (pointer_x I32)
@@ -628,7 +658,8 @@
   (text_pool (DynBuf U8))
   (canvas_cmds (DynBuf DrawCmd))
   (canvas_texts (DynBuf U8))
-  (tooltip_text (DynBuf U8)))
+  (tooltip_text (DynBuf U8))
+  (touches (DynBuf UiTouchPoint)))
 
 ; Creates a new UiContext for a viewport of width x height pixels.
 (fn ui_new (params (w width I32) (w height I32)) (ret UiContext)
@@ -637,6 +668,8 @@
     (return (UiContext
         :viewport_w (ui_i32_max width 1)
         :viewport_h (ui_i32_max height 1)
+        :safe_area (ui_edge_zero)
+        :dpi_scale 1.0
         :theme th
         :root_bg (get th bg)
         :pointer_x -1
@@ -669,12 +702,14 @@
         :text_pool (dbuf_new U8 256)
         :canvas_cmds (dbuf_new DrawCmd 256)
         :canvas_texts (dbuf_new U8 256)
-        :tooltip_text (dbuf_new U8 64)))))
+        :tooltip_text (dbuf_new U8 64)
+        :touches (dbuf_new UiTouchPoint 8)))))
 
 ; Deterministically frees all heap buffers owned by UiContext.
 (fn ui_free (params (1 ctx UiContext)) (ret Unit)
   (body
-    (unpack ctx (:nodes nodes :open_stack open_stack :node_texts node_texts :hit_entries hit_entries :scroll_states scroll_states :pending_events pending_events :cmds cmds :text_pool text_pool :canvas_cmds canvas_cmds :canvas_texts canvas_texts :tooltip_text tooltip_text))
+    (unpack ctx (:nodes nodes :open_stack open_stack :node_texts node_texts :hit_entries hit_entries :scroll_states scroll_states :pending_events pending_events :cmds cmds :text_pool text_pool :canvas_cmds canvas_cmds :canvas_texts canvas_texts :tooltip_text tooltip_text :touches touches))
+    (dbuf_free touches)
     (dbuf_free nodes)
     (dbuf_free open_stack)
     (dbuf_free node_texts)
@@ -695,6 +730,26 @@
 (fn ui_set_root_bg (params (inout ctx UiContext) (w color U32)) (ret Unit)
   (body
     (set! ctx root_bg color)))
+
+(fn ui_set_safe_area (params (inout ctx UiContext) (w insets UiEdge)) (ret Unit)
+  (body
+    (set! ctx safe_area (UiEdge
+        (ui_i32_max (get insets top) 0)
+        (ui_i32_max (get insets right) 0)
+        (ui_i32_max (get insets bottom) 0)
+        (ui_i32_max (get insets left) 0)))))
+
+(fn ui_safe_area (params (read ctx UiContext)) (ret UiEdge)
+  (body (return (get ctx safe_area))))
+
+(fn ui_set_dpi_scale (params (inout ctx UiContext) (w scale F32)) (ret Unit)
+  (body
+    (if (gtf32 scale 0.0)
+      (then (set! ctx dpi_scale scale))
+      (else (set! ctx dpi_scale 1.0)))))
+
+(fn ui_dpi_scale (params (read ctx UiContext)) (ret F32)
+  (body (return (get ctx dpi_scale))))
 
 ; ---- Text metric helpers (8x8 base bitmap cell scaled cleanly) --------------
 
@@ -763,6 +818,26 @@
         (return sy)))))
 
 ; ---- Hit-testing & event dispatch -------------------------------------------
+
+(fn ui_touch_find_idx (params (read touches (DynBuf UiTouchPoint)) (w pointer_id U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len touches))
+    (for (i 0..n)
+      (let (w tp) (dbuf_get touches i))
+      (if (eq32 (get tp pointer_id) pointer_id)
+        (then (return i))))
+    (return UI_NONE)))
+
+(fn ui_touch_remove_at (params (inout touches (DynBuf UiTouchPoint)) (w idx U32)) (ret Unit)
+  (body
+    (let (w n) (dbuf_len touches))
+    (if (ge32 idx n) (then (return)))
+    (var i U32 idx)
+    (while (lt32 (add32 i 1) n)
+      (let (w nxt) (dbuf_get touches (add32 i 1)))
+      (dbuf_set touches i nxt)
+      (assign i (add32 i 1)))
+    (let (w _p) (dbuf_pop touches))))
 
 (fn ui_hit_test_flags (params (read hits (DynBuf UiHitEntry)) (w px I32) (w py I32) (w req_flag U32)) (ret U32)
   (body
@@ -875,7 +950,101 @@
       (UiEvtKeyUp
         (dbuf_push (field ctx pending_events) evt))
       (UiEvtText
-        (dbuf_push (field ctx pending_events) evt)))))
+        (dbuf_push (field ctx pending_events) evt))
+      (UiEvtTouchDown
+        (dbuf_push (field ctx pending_events) evt)
+        (let (w pid) (get evt pointer_id))
+        (let (w px) (get evt x))
+        (let (w py) (get evt y))
+        (let (w prs) (get evt pressure))
+        (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
+        (var hit_id U32 0)
+        (var focusable Bool false)
+        (if (ne32 hi UI_NONE)
+          (then
+            (let (w he) (dbuf_get (field ctx hit_entries) hi))
+            (assign hit_id (get he id))
+            (assign focusable (ne32 (and32 (get he flags) UI_FLAG_FOCUSABLE) 0))))
+        (var tidx U32 (ui_touch_find_idx (read (field ctx touches)) pid))
+        (if (eq32 tidx UI_NONE)
+          (then
+            (assign tidx (dbuf_len (field ctx touches)))
+            (dbuf_push (field ctx touches) (UiTouchPoint pid px py px py prs hit_id)))
+          (else
+            (dbuf_set (field ctx touches) tidx (UiTouchPoint pid px py px py prs hit_id))))
+        (if (eq32 tidx 0)
+          (then
+            (set! ctx pointer_x px)
+            (set! ctx pointer_y py)
+            (set! ctx pointer_down true)
+            (set! ctx pointer_button UI_BUTTON_LEFT)
+            (set! ctx hover_id hit_id)
+            (set! ctx active_id hit_id)
+            (if focusable
+              (then (set! ctx focus_id hit_id))
+              (else (set! ctx focus_id 0))))))
+      (UiEvtTouchMove
+        (dbuf_push (field ctx pending_events) evt)
+        (let (w pid) (get evt pointer_id))
+        (let (w px) (get evt x))
+        (let (w py) (get evt y))
+        (let (w prs) (get evt pressure))
+        (let (w tidx) (ui_touch_find_idx (read (field ctx touches)) pid))
+        (if (ne32 tidx UI_NONE)
+          (then
+            (let (w cur) (dbuf_get (field ctx touches) tidx))
+            (dbuf_set (field ctx touches) tidx (UiTouchPoint pid px py (get cur start_x) (get cur start_y) prs (get cur hit_id)))
+            (if (eq32 tidx 0)
+              (then
+                (if (get ctx pointer_down)
+                  (then
+                    (set! ctx drag_dx (addi32 (get ctx drag_dx) (subi32 px (get ctx pointer_x))))
+                    (set! ctx drag_dy (addi32 (get ctx drag_dy) (subi32 py (get ctx pointer_y))))))
+                (set! ctx pointer_x px)
+                (set! ctx pointer_y py)
+                (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
+                (if (eq32 hi UI_NONE)
+                  (then (set! ctx hover_id 0))
+                  (else
+                    (let (w he) (dbuf_get (field ctx hit_entries) hi))
+                    (set! ctx hover_id (get he id)))))))))
+      (UiEvtTouchUp
+        (dbuf_push (field ctx pending_events) evt)
+        (let (w pid) (get evt pointer_id))
+        (let (w px) (get evt x))
+        (let (w py) (get evt y))
+        (let (w tidx) (ui_touch_find_idx (read (field ctx touches)) pid))
+        (if (ne32 tidx UI_NONE)
+          (then
+            (ui_touch_remove_at (inout (field ctx touches)) tidx)
+            (if (eq32 tidx 0)
+              (then
+                (set! ctx pointer_x px)
+                (set! ctx pointer_y py)
+                (set! ctx pointer_down false)
+                (let (w hi) (ui_hit_test_flags (read (field ctx hit_entries)) px py UI_FLAG_INTERACTIVE))
+                (var hit_id U32 0)
+                (if (ne32 hi UI_NONE)
+                  (then
+                    (let (w he) (dbuf_get (field ctx hit_entries) hi))
+                    (assign hit_id (get he id))))
+                (set! ctx hover_id hit_id)
+                (let (w act) (get ctx active_id))
+                (if (andb (ne32 act 0) (eq32 act hit_id))
+                  (then (set! ctx clicked_id act)))
+                (set! ctx active_id 0))))))
+      (UiEvtTouchCancel
+        (dbuf_push (field ctx pending_events) evt)
+        (let (w pid) (get evt pointer_id))
+        (let (w tidx) (ui_touch_find_idx (read (field ctx touches)) pid))
+        (if (ne32 tidx UI_NONE)
+          (then
+            (ui_touch_remove_at (inout (field ctx touches)) tidx)
+            (if (eq32 tidx 0)
+              (then
+                (set! ctx pointer_down false)
+                (set! ctx active_id 0)
+                (set! ctx hover_id 0)))))))))
 
 ; ---- Interaction state queries ----------------------------------------------
 
@@ -911,6 +1080,18 @@
 
 (fn ui_pointer_button (params (read ctx UiContext)) (ret U32)
   (body (return (get ctx pointer_button))))
+
+(fn ui_touch_count (params (read ctx UiContext)) (ret U32)
+  (body (return (dbuf_len (field ctx touches)))))
+
+(fn ui_touch_get (params (read ctx UiContext) (w idx U32)) (ret UiTouchPoint)
+  (body (return (dbuf_get (field ctx touches) idx))))
+
+(fn ui_touch_find (params (read ctx UiContext) (w pointer_id U32)) (ret (Opt UiTouchPoint))
+  (body
+    (let (w idx) (ui_touch_find_idx (read (field ctx touches)) pointer_id))
+    (if (eq32 idx UI_NONE) (then (return None)))
+    (return (Some (dbuf_get (field ctx touches) idx)))))
 
 (fn ui_is_dragging (params (read ctx UiContext) (w id U32)) (ret Bool)
   (body (return (andb (get ctx pointer_down) (andb (ne32 id 0) (eq32 (get ctx active_id) id))))))

@@ -2617,7 +2617,14 @@
     (if failed (then (dbuf_free cparams) (dbuf_free ps) (return 0)) (else))
     (var reg_fnc U32 name)
     (if is_main
-      (then (assign reg_fnc (pool_intern_str (inout c) "main")))
+      (then
+        (if (gt32 (dbuf_len (field c entry_sym)) 0)
+          (then
+            (let (1 ebuf) (dbuf_new U8 64))
+            (buf_push_buf (inout ebuf) (read (field c entry_sym)))
+            (assign reg_fnc (pool_intern_buf (inout c) (read ebuf)))
+            (dbuf_free ebuf))
+          (else (assign reg_fnc (pool_intern_str (inout c) "main")))))
       (else (if (notb is_extern) (then (assign reg_fnc (c_ident_span (inout c) name))))))
     (if (notb (rt_register_global_cname (inout c) s_name name reg_fnc))
       (then (dbuf_free cparams) (dbuf_free ps) (return 0)))
@@ -2645,7 +2652,16 @@
     (dbuf_push (field c fns) sig)
     (var proto_sp U32 0)
     (if is_main
-      (then (let (w mp) (pool_intern_str (inout c) "int main(void)")) (assign proto_sp mp))
+      (then
+        (if (gt32 (dbuf_len (field c entry_sym)) 0)
+          (then
+            (let (1 eb) (dbuf_new U8 64))
+            (buf_push_str (inout eb) "int ")
+            (buf_push_buf (inout eb) (read (field c entry_sym)))
+            (buf_push_str (inout eb) "(int kn_argc, char** kn_argv)")
+            (assign proto_sp (pool_intern_buf (inout c) (read eb)))
+            (dbuf_free eb))
+          (else (let (w mp) (pool_intern_str (inout c) "int main(void)")) (assign proto_sp mp))))
       (else
         (var fnc U32 name)
         (if (notb is_extern) (then (assign fnc (c_ident_span (inout c) name))))

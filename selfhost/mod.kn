@@ -817,6 +817,8 @@
     (if (buf_eq_str (read s) "darwin") (then (return true)))
     (if (buf_eq_str (read s) "linux") (then (return true)))
     (if (buf_eq_str (read s) "windows") (then (return true)))
+    (if (buf_eq_str (read s) "android") (then (return true)))
+    (if (buf_eq_str (read s) "ios") (then (return true)))
     (return (buf_eq_str (read s) "all"))))
 
 (fn mod_os_matches (params (read target (DynBuf U8)) (read host (DynBuf U8))) (ret Bool)
@@ -1184,7 +1186,7 @@
                                         (then
                                           (buf_push_str (inout err) "kern.mod:")
                                           (buf_push_u32 (inout err) line)
-                                          (buf_push_str (inout err) ": expected os 'darwin', 'linux', 'windows', or 'all'")
+                                          (buf_push_str (inout err) ": expected os 'darwin', 'linux', 'windows', 'android', 'ios', or 'all'")
                                           (assign ok false))
                                         (else
                                           (let (w is_cs) (mod_tok_eq (read tp) (read ts) 0 "c_source"))

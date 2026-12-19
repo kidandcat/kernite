@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=98
+TOTAL=99
 
 check_no_runtime() {
     local cfile="$1"
@@ -6406,7 +6406,7 @@ compile_c "$OUT_DIR/ce_pidalive.c" "$OUT_DIR/ce_pidalive" "-Wextra -Wconversion 
 echo "  [91/$TOTAL] ok: phase0_conditional_emission (zero extra helpers/headers when unused; strict C99 clean)"
 
 # 92. ui_test: std/ui.kn (Flexbox, UiEvent, widgets, DrawCmd) + std/ui_sw.kn (RGBA8888, RGB565, 8x8 font, clipping, PPM/PNG)
-unit_suite 92 ui_test "9 passed, 0 failed" "std_ui + std_ui_sw (Flexbox, tabs/split/tables/badges/tooltips, 2D canvas pan/zoom, lines/circles, RGBA8888/RGB565, PPM/PNG)"
+unit_suite 92 ui_test "10 passed, 0 failed" "std_ui + std_ui_sw (Flexbox, tabs/split/tables/badges/tooltips, 2D canvas pan/zoom, lines/circles, multitouch/safe_area/dpi_scale, RGBA8888/RGB565, PPM/PNG)"
 for uimod in ui ui_sw; do
     "$KERNC" build "$ROOT/std/${uimod}.kn" -o "$OUT_DIR/std_${uimod}_only.c"
     if grep -Fq "_POSIX_C_SOURCE" "$OUT_DIR/std_${uimod}_only.c" || grep -Fq "#include <stdio.h>" "$OUT_DIR/std_${uimod}_only.c"; then
@@ -6855,6 +6855,286 @@ else
     fi
 fi
 echo "  [98/$TOTAL] ok: redteam_soundness_regression (RT-01..RT-09: 23 negative fail tests + RT-07 no hijack + RT-08 injective C99 mangling + RT-09 strict -std=c99 PSTATE.DIT)"
+
+# 99. mobile_target_and_emit_lib: K-1 (android/ios in kern.mod, --target <os>-<arch>, omit -lpthread on Android)
+#     and K-2 (--emit-lib, --entry <sym>, kern emit-c, strict C99, collision & invalid flag checks).
+MOB_DIR="$OUT_DIR/mobile_k1_k2"
+MOB_KPATH="$OUT_DIR/mobile_kernpath"
+rm -rf "$MOB_DIR" "$MOB_KPATH"
+mkdir -p "$MOB_DIR/hal" "$MOB_KPATH"
+
+cat <<'MODEOF' > "$MOB_DIR/kern.mod"
+module example.com/mobiletest
+
+kern 0.11
+
+c_source all hal/common.c
+c_source android hal/android_only.c
+c_source ios hal/ios_only.c
+c_source linux hal/linux_only.c
+c_framework ios Metal
+c_lib android log
+MODEOF
+
+cat <<'EOF' > "$MOB_DIR/hal/common.c"
+#include <stdint.h>
+uint32_t mob_common_val(void) { return 10u; }
+EOF
+cat <<'EOF' > "$MOB_DIR/hal/android_only.c"
+#include <stdint.h>
+uint32_t mob_plat_val(void) { return 32u; }
+EOF
+cat <<'EOF' > "$MOB_DIR/hal/ios_only.c"
+#include <stdint.h>
+uint32_t mob_plat_val(void) { return 32u; }
+EOF
+cat <<'EOF' > "$MOB_DIR/hal/linux_only.c"
+#include <stdint.h>
+uint32_t mob_plat_val(void) { return 32u; }
+EOF
+
+cat <<'EOF' > "$MOB_DIR/app.kn"
+(import "std/thread.kn")
+(import "std/math3d.kn")
+(import "std/ui.kn")
+(extern mob_common_val (params) (ret U32))
+(extern mob_plat_val (params) (ret U32))
+(fn worker_id (params (w x U32)) (ret U32) (body (return x)))
+(fn main (params) (ret U32)
+  (body
+    (let (1 ctx) (ui_new 320 240))
+    (ui_set_safe_area (inout ctx) (UiEdge 24 0 16 0))
+    (ui_set_dpi_scale (inout ctx) 2.0)
+    (let (1 h) (thread_spawn worker_id (add32 (mob_common_val) (mob_plat_val))))
+    (let (w v) (thread_join h))
+    (let (w s) (sin_det_f32 0.0))
+    (ui_free ctx)
+    (if (ltf32 s -10.0) (then (return 1)))
+    (return v)))
+EOF
+
+# Helper fn calling io_argc/io_argv defined AFTER main (must still wire kn_g_argc/kn_g_argv)
+cat <<'EOF' > "$MOB_DIR/args_after.kn"
+(fn main (params) (ret U32)
+  (body (return (read_arg_count))))
+(fn read_arg_count (params) (ret U32)
+  (body (return (io_argc))))
+EOF
+
+# Pure library file with no main
+cat <<'EOF' > "$MOB_DIR/nomain.kn"
+(fn lib_add (params (w a U32) (w b U32)) (ret U32)
+  (body (return (add32 a b))))
+EOF
+
+# Collision file: extern kn_app_main collides with --emit-lib default entry kn_app_main
+# (user fn kn_app_main is safely hygiene-prefixed to knu_kn_app_main)
+cat <<'EOF' > "$MOB_DIR/collide.kn"
+(extern kn_app_main (params) (ret U32))
+(fn main (params) (ret U32) (body (return 0)))
+EOF
+
+# Bad OS in kern.mod
+MOB_BADMOD="$OUT_DIR/mobile_badmod"
+rm -rf "$MOB_BADMOD"
+mkdir -p "$MOB_BADMOD"
+cat <<'EOF' > "$MOB_BADMOD/kern.mod"
+module example.com/badmod
+
+kern 0.11
+
+c_source freebsd foo.c
+EOF
+cat <<'EOF' > "$MOB_BADMOD/main.kn"
+(fn main (params) (ret U32) (body (return 0)))
+EOF
+
+# Mock CC capturing invocations to verify K-1 flags & conditional filtering
+cat <<'MOCKEOF' > "$MOB_DIR/mock_cc.sh"
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$MOCK_CC_LOG"
+out=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "-o" ]; then out="$a"; fi
+    prev="$a"
+done
+if [ -n "$out" ]; then : > "$out"; fi
+MOCKEOF
+chmod +x "$MOB_DIR/mock_cc.sh"
+
+(
+    cd "$MOB_DIR"
+    export KERNROOT="$ROOT"
+    export KERNPATH="$MOB_KPATH"
+
+    # kern mod tidy preserves android and ios directives
+    cp kern.mod kern.mod.orig
+    "$KERN_CLI" mod tidy
+    grep -Fq "c_source android hal/android_only.c" kern.mod
+    grep -Fq "c_source ios hal/ios_only.c" kern.mod
+    grep -Fq "c_framework ios Metal" kern.mod
+    grep -Fq "c_lib android log" kern.mod
+
+    # Invalid OS in kern.mod rejected
+    set +e
+    (cd "$MOB_BADMOD" && "$KERN_CLI" build -o bad_out >/dev/null 2>&1)
+    badmod_rc=$?
+    set -e
+    if [ "$badmod_rc" -eq 0 ]; then
+        echo "FAIL: K-1 invalid OS 'freebsd' in kern.mod should be rejected" >&2
+        exit 1
+    fi
+
+    # --emit-lib emits kn_app_main with unused parameter casts and no int main(
+    "$KERN_CLI" build --emit-lib app.kn -o app_lib.c
+    grep -Fq "int kn_app_main(int kn_argc, char** kn_argv)" app_lib.c
+    grep -Fq "(void)kn_argc;" app_lib.c
+    if grep -Fq "int main(" app_lib.c; then
+        echo "FAIL: K-2 --emit-lib must not emit int main(" >&2
+        exit 1
+    fi
+    # Strict C99 compile-only check on emitted library C
+    $CC -std=c99 -Wall -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -Werror -O2 -c app_lib.c -o app_lib_strict.o
+
+    # --entry android_main and kern emit-c alias
+    "$KERN_CLI" emit-c --entry android_main app.kn -o app_android_main.c
+    grep -Fq "int android_main(int kn_argc, char** kn_argv)" app_android_main.c
+    "$KERN_CLI" emit-c --entry=custom_entry app.kn -o app_custom.c
+    grep -Fq "int custom_entry(int kn_argc, char** kn_argv)" app_custom.c
+
+    # --emit-lib with io_argc in helper defined after main, linked against a C host and executed
+    "$KERN_CLI" build --emit-lib args_after.kn -o args_after.c
+    grep -Fq "kn_g_argc = kn_argc;" args_after.c
+    cat <<'HOSTEOF' > args_host.c
+#include <stdio.h>
+extern int kn_app_main(int argc, char** argv);
+int main(int argc, char** argv) {
+    (void)argc; (void)argv;
+    char* fake[] = { "prog", "one", "two", "three" };
+    return kn_app_main(4, fake) == 4 ? 0 : 1;
+}
+HOSTEOF
+    $CC -std=c99 -Wall -Wextra -Werror -O2 args_after.c args_host.c -o args_host
+    "$MOB_DIR/args_host"
+
+    # --emit-lib on library file with no main
+    "$KERN_CLI" build --emit-lib --emit-c nomain.kn -o nomain.c
+    grep -Fq "uint32_t lib_add(" nomain.c
+    if grep -Fq "kn_app_main" nomain.c || grep -Fq "int main(" nomain.c; then
+        echo "FAIL: K-2 --emit-lib on nomain.kn must not synthesize an entry point" >&2
+        exit 1
+    fi
+
+    # Collision check: user fn kn_app_main + --emit-lib must fail
+    set +e
+    "$KERN_CLI" build --emit-lib --emit-c collide.kn -o collide.c >/dev/null 2>&1
+    col_rc=$?
+    set -e
+    if [ "$col_rc" -eq 0 ]; then
+        echo "FAIL: K-2 collision between user fn kn_app_main and --emit-lib entry must fail" >&2
+        exit 1
+    fi
+
+    # Invalid --target and --entry rejected with exit code 2
+    set +e
+    "$KERN_CLI" build --target android-mips --emit-c nomain.kn >/dev/null 2>&1
+    tbad1=$?
+    "$KERN_CLI" build --target badtarget --emit-c nomain.kn >/dev/null 2>&1
+    tbad2=$?
+    "$KERN_CLI" build --entry 123bad --emit-c nomain.kn >/dev/null 2>&1
+    ebad1=$?
+    "$KERN_CLI" build --entry "a;b" --emit-c nomain.kn >/dev/null 2>&1
+    ebad2=$?
+    set -e
+    if [ "$tbad1" -ne 2 ] || [ "$tbad2" -ne 2 ] || [ "$ebad1" -ne 2 ] || [ "$ebad2" -ne 2 ]; then
+        echo "FAIL: K-1/K-2 invalid --target/--entry should exit 2 (got $tbad1,$tbad2,$ebad1,$ebad2)" >&2
+        exit 1
+    fi
+
+    # Native host shared library build (-shared -fPIC) + default output naming
+    CC="$CC" "$KERN_CLI" build --emit-lib nomain.kn
+    if [ "$(uname -s)" = "Darwin" ]; then
+        [ -f "$MOB_DIR/libnomain.dylib" ]
+    else
+        [ -f "$MOB_DIR/libnomain.so" ]
+    fi
+
+    # Mock CC verification for --target android-arm64 --emit-lib
+    export MOCK_CC_LOG="$MOB_DIR/mock_android.log"
+    : > "$MOCK_CC_LOG"
+    CC="$MOB_DIR/mock_cc.sh" "$KERN_CLI" build --target android-arm64 --emit-lib app.kn -o libmock_android.so
+    grep -Fxq -- "-fPIC" "$MOCK_CC_LOG"
+    grep -Fxq -- "-shared" "$MOCK_CC_LOG"
+    grep -Fxq -- "-lm" "$MOCK_CC_LOG"
+    grep -Fxq -- "-llog" "$MOCK_CC_LOG"
+    grep -Fq -- "hal/common.c" "$MOCK_CC_LOG"
+    grep -Fq -- "hal/android_only.c" "$MOCK_CC_LOG"
+    if grep -Fxq -- "-lpthread" "$MOCK_CC_LOG"; then
+        echo "FAIL: K-1 Android target must omit -lpthread" >&2
+        exit 1
+    fi
+    if grep -Fq -- "hal/ios_only.c" "$MOCK_CC_LOG" || grep -Fq -- "hal/linux_only.c" "$MOCK_CC_LOG" || grep -Fxq -- "-framework" "$MOCK_CC_LOG"; then
+        echo "FAIL: K-1 Android target leaked non-Android sources or frameworks" >&2
+        exit 1
+    fi
+
+    # Mock CC verification for --target ios-arm64 --emit-lib
+    export MOCK_CC_LOG="$MOB_DIR/mock_ios.log"
+    : > "$MOCK_CC_LOG"
+    CC="$MOB_DIR/mock_cc.sh" "$KERN_CLI" build --target ios-arm64 --emit-lib app.kn -o libmock_ios.dylib
+    grep -Fxq -- "-arch" "$MOCK_CC_LOG"
+    grep -Fxq -- "arm64" "$MOCK_CC_LOG"
+    grep -Fxq -- "-fPIC" "$MOCK_CC_LOG"
+    grep -Fxq -- "-shared" "$MOCK_CC_LOG"
+    grep -Fq -- "hal/ios_only.c" "$MOCK_CC_LOG"
+    grep -Fxq -- "-framework" "$MOCK_CC_LOG"
+    grep -Fxq -- "Metal" "$MOCK_CC_LOG"
+    if grep -Fq -- "hal/android_only.c" "$MOCK_CC_LOG" || grep -Fxq -- "-llog" "$MOCK_CC_LOG"; then
+        echo "FAIL: K-1 iOS target leaked Android sources or libs" >&2
+        exit 1
+    fi
+
+    # Conditional real Android NDK arm64 .so build (exercises auto-discovery when NDK is installed)
+    ndk_found=""
+    for cand in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" /opt/homebrew/share/android-ndk; do
+        if [ -n "$cand" ] && [ -d "$cand/toolchains/llvm/prebuilt" ]; then
+            ndk_found="$cand"
+            break
+        fi
+    done
+    if [ -z "$ndk_found" ] && [ -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk" ]; then
+        ndk_found="${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk"
+    fi
+    if [ -n "$ndk_found" ]; then
+        (
+            unset CC
+            "$KERN_CLI" build --target android-arm64 --emit-lib app.kn -o libkn_android_test.so
+        )
+        [ -f "$MOB_DIR/libkn_android_test.so" ]
+        so_info="$(file "$MOB_DIR/libkn_android_test.so")"
+        echo "$so_info" | grep -qi "ELF 64-bit"
+        echo "$so_info" | grep -qiE "aarch64|ARM aarch64"
+        echo "$so_info" | grep -qi "shared object"
+        nm_bin=""
+        if [ -x "$HOME/Library/Android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm" ]; then
+            nm_bin="$HOME/Library/Android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm"
+        elif [ -x "/opt/homebrew/share/android-ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm" ]; then
+            nm_bin="/opt/homebrew/share/android-ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm"
+        elif command -v nm >/dev/null 2>&1; then
+            nm_bin="nm"
+        fi
+        if [ -n "$nm_bin" ]; then
+            syms="$("$nm_bin" -D "$MOB_DIR/libkn_android_test.so")"
+            echo "$syms" | grep -Eq ' T kn_app_main$'
+            if echo "$syms" | grep -Eq ' T main$'; then
+                echo "FAIL: K-2 Android .so must not export main" >&2
+                exit 1
+            fi
+        fi
+    fi
+)
+echo "  [99/$TOTAL] ok: mobile_target_and_emit_lib (K-1: android/ios kern.mod, --target, no -lpthread on Android, NDK .so; K-2: --emit-lib, --entry, emit-c)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.
