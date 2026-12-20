@@ -21,6 +21,7 @@
   (kind SexpKind)
   (line U32)
   (col U32)
+  (lcol U32)
   (a U32)
   (b U32)
   (eline U32)
@@ -495,6 +496,10 @@
   (diag_text (DynBuf U8))
   (diag_json (DynBuf U8))
   (diag_count U32)
+  (warn_text (DynBuf U8))
+  (warn_count U32)
+  (warn_indent Bool)
+  (warn_as_error Bool)
   ; Loops: (label id, match nesting at loop entry, label used) per open loop.
   ; A break inside a match (a C switch) jumps to the loop's label instead.
   (brk_stack (DynBuf U32))
@@ -624,6 +629,7 @@
     (let (1 err_fnd) (dbuf_new U8 64))
     (let (1 diag_text) (dbuf_new U8 256))
     (let (1 diag_json) (dbuf_new U8 256))
+    (let (1 warn_text) (dbuf_new U8 256))
     (let (1 brk_stack) (dbuf_new U32 16))
     (let (1 generics) (dbuf_new GenericDef 16))
     (let (1 gen_stack) (dbuf_new U32 8))
@@ -680,7 +686,7 @@
         false false false false false false false false
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 brk_stack 0 0 0 0 0 false false false 0 4294967295 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
+        src_files 0 0 0 0 0 0 err_exp err_fnd diag_text diag_json 0 warn_text 0 true false brk_stack 0 0 0 0 0 false false false 0 4294967295 0 0 generics gen_stack false 4294967295 gen_fns gen_inst_args
         inds ind_ctors metas 0 0 0 0 false 4294967295 scope_stack scope_borrows borrow_frozen
         defers loop_defers false 4294967295 0 4294967295
         false 0 loop_trap_marks 0 0 0 mod_pool (Span 0 0) (Span 0 0) mod_entries
@@ -707,7 +713,7 @@
         _ _ _ _ _ _ _ _
         dbuf_types dbuf_helpers c_inc_seen c_includes_c types_c helpers_c extern_protos_c protos_c bodies_c
         tmp_u32 tmp_str
-        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ brk_stack _ _ _ _ _ _ _ _ _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
+        src_files _ _ _ _ _ _ err_exp err_fnd diag_text diag_json _ warn_text _ _ _ brk_stack _ _ _ _ _ _ _ _ _ _ _ _ generics gen_stack _ _ gen_fns gen_inst_args
         inds ind_ctors metas _ _ _ _ _ _ scope_stack scope_borrows borrow_frozen
         defers loop_defers _ _ _ _
         _ _ loop_trap_marks _ _ _ mod_pool _ _ mod_entries
@@ -744,6 +750,7 @@
     (dbuf_free err_fnd)
     (dbuf_free diag_text)
     (dbuf_free diag_json)
+    (dbuf_free warn_text)
     (dbuf_free pool)
     (dbuf_free spans)
     (dbuf_free err_buf)

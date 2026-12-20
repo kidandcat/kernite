@@ -13,11 +13,11 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 
 | Command | Description |
 |---|---|
-| `kern build [--json] [--emit-c] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [--fast-math] [file.kn] [-o out]` | Compiles `file.kn` (defaults to `main.kn`) to a native binary or shared library (`--emit-lib`, default entry `kn_app_main`, `-fPIC -shared`) via `${CC:-cc}` or auto-discovered Android NDK / Xcode iOS SDK clang, linking `-lm` and (except on Android, where Bionic provides pthreads in `libc`) `-lpthread`. Use `--emit-c` or `-o file.c` to emit C99 directly. |
-| `kern emit-c [--json] [--emit-lib] [--entry <sym>] [file.kn] [-o out.c]` | Alias for `kern build --emit-c` (always emits ISO C99 source; `--target` applies only to native compilation/linking). |
-| `kern run [--fast-math] [file.kn] [-- args...]` | Compiles `file.kn` (defaults to `main.kn` when omitted or `.`) into a temporary binary, executes it with forwarded `args...`, and cleans up temporary files. |
-| `kern check [--json] [file.kn]` | Type, linearity, borrow, constant-time, and proof checks `file.kn` (defaults to `main.kn`). |
-| `kern test [--emit-c] [--fast-math] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
+| `kern build [--json] [--emit-c] [--emit-lib] [--entry <sym>] [--target <os>-<arch>] [--fast-math] [--no-warn-indent] [-Werror] [file.kn] [-o out]` | Compiles `file.kn` (defaults to `main.kn`) to a native binary or shared library (`--emit-lib`, default entry `kn_app_main`, `-fPIC -shared`) via `${CC:-cc}` or auto-discovered Android NDK / Xcode iOS SDK clang, linking `-lm` and (except on Android, where Bionic provides pthreads in `libc`) `-lpthread`. Use `--emit-c` or `-o file.c` to emit C99 directly. |
+| `kern emit-c [--json] [--emit-lib] [--entry <sym>] [--no-warn-indent] [-Werror] [file.kn] [-o out.c]` | Alias for `kern build --emit-c` (always emits ISO C99 source; `--target` applies only to native compilation/linking). |
+| `kern run [--fast-math] [--no-warn-indent] [-Werror] [file.kn] [-- args...]` | Compiles `file.kn` (defaults to `main.kn` when omitted or `.`) into a temporary binary, executes it with forwarded `args...`, and cleans up temporary files. |
+| `kern check [--json] [--no-warn-indent] [-Werror] [file.kn]` | Type, linearity, borrow, constant-time, proof, and misleading-indentation (`W0001`) checks `file.kn` (defaults to `main.kn`). `--no-warn-indent` suppresses `W0001`; `-Werror` / `--werror` turns warnings into errors. |
+| `kern test [--emit-c] [--fast-math] [--no-warn-indent] [-Werror] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
 | `kern fmt [--check \| -w] <file.kn>...` | Formats Kernite files into canonical layout (`--check` exits 1 if unformatted, `-w` rewrites in place). |
 | `kern version` | Prints the toolchain version (`kern 0.12.0`). |
 | `kern help` | Prints command reference. |
@@ -28,7 +28,7 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 |---|---|
 | `kern sig <file.kn> [name-prefix]` | Prints declarations with parameter modes (bodies omitted). |
 | `kern doc <file.kn> [name-prefix]` | Prints doc comments and signatures. |
-| `kern explain <CODE\|all>` | Explains a diagnostic error code (`E0001`..`E0901`). |
+| `kern explain <CODE\|all>` | Explains a diagnostic error/warning code (`E0001`..`E0901`, `W0001`). |
 | `kern lsp` | Starts the Language Server Protocol server over `stdin`/`stdout`. |
 
 ### Modules & Dependencies (Go-style)

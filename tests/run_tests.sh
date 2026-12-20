@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=99
+TOTAL=100
 
 check_no_runtime() {
     local cfile="$1"
@@ -7158,6 +7158,296 @@ HOSTEOF
     fi
 )
 echo "  [99/$TOTAL] ok: mobile_target_and_emit_lib (K-1: android/ios kern.mod, --target, no -lpthread on Android, NDK .so; K-2: --emit-lib, --entry, emit-c)"
+
+
+# ---- 100. Misleading indentation warning (W0001), -Werror, --no-warn-indent, explain, LSP ----
+MI="$OUT_DIR/misleading_indent"
+rm -rf "$MI"; mkdir -p "$MI"
+
+mi_run() {
+    local errfile="$1"; shift
+    local out_file="$1"; shift
+    set +e
+    "$KERNC" "$@" > "$out_file" 2> "$errfile"
+    local rc=$?
+    set -e
+    echo "$rc"
+}
+
+mi_expect() {
+    local file="$1" needle="$2"
+    if ! grep -Fq -- "$needle" "$file"; then
+        echo "FAIL: misleading_indent: missing '$needle' in $file:" >&2
+        cat "$file" >&2
+        exit 1
+    fi
+}
+
+# Positive 1: `for` with swallowed statement at same col and lesser col (dungeon-brawl shape)
+cat > "$MI/pos_for.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var acc U32 0)
+    (for (i 0..4)
+      (assign acc (add32 acc i))
+    (assign acc (add32 acc 10))
+    (assign acc (add32 acc 20)))
+    (return acc)))
+EOF
+rc=$(mi_run "$MI/pos_for.err" "$MI/pos_for.out" check "$MI/pos_for.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_for warning should exit 0, got $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_for.err" "pos_for.kn:6:5: warning[W0001]: misleading indentation: expression at col 5 is still inside 'for' opened at line 4 col 5 (missing ')'?)"
+mi_expect "$MI/pos_for.err" "  hint: "
+# Consecutive misaligned sibling on line 7 should emit only one warning at the transition.
+wcnt=$(grep -c "warning\[W0001\]" "$MI/pos_for.err" || true)
+if [ "$wcnt" -ne 1 ]; then echo "FAIL: pos_for expected 1 transition warning, got $wcnt" >&2; cat "$MI/pos_for.err" >&2; exit 1; fi
+
+# Positive 1b: lesser column (< opening col)
+cat > "$MI/pos_for_less.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var acc U32 0)
+    (for (i 0..4)
+      (assign acc (add32 acc i))
+  (assign acc (add32 acc 1)))
+    (return acc)))
+EOF
+rc=$(mi_run "$MI/pos_for_less.err" "$MI/pos_for_less.out" check "$MI/pos_for_less.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_for_less exit $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_for_less.err" "pos_for_less.kn:6:3: warning[W0001]: misleading indentation: expression at col 3 is still inside 'for' opened at line 4 col 5 (missing ')'?)"
+
+# Positive 2: `while`
+cat > "$MI/pos_while.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var i U32 0)
+    (while (lt32 i 3)
+      (assign i (add32 i 1))
+    (assign i (add32 i 10)))
+    (return i)))
+EOF
+rc=$(mi_run "$MI/pos_while.err" "$MI/pos_while.out" check "$MI/pos_while.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_while exit $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_while.err" "warning[W0001]: misleading indentation: expression at col 5 is still inside 'while' opened at line 4 col 5"
+
+# Positive 3: `then` (both standalone and inline after `if`)
+cat > "$MI/pos_then.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var x U32 0)
+    (if true (then
+      (assign x 1)
+    (assign x 2)))
+    (return x)))
+EOF
+rc=$(mi_run "$MI/pos_then.err" "$MI/pos_then.out" check "$MI/pos_then.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_then exit $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_then.err" "warning[W0001]: misleading indentation: expression at col 5 is still inside 'then' opened at line 4 col 14"
+
+# Positive 4: `else` (dungeon-brawl/server/sim.kn:2919 shape)
+cat > "$MI/pos_else.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var x U32 0)
+    (if false
+      (then (assign x 1))
+      (else
+        (assign x 2)
+    (assign x 3)))
+    (return x)))
+EOF
+rc=$(mi_run "$MI/pos_else.err" "$MI/pos_else.out" check "$MI/pos_else.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_else exit $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_else.err" "warning[W0001]: misleading indentation: expression at col 5 is still inside 'else' opened at line 6 col 7"
+
+# Positive 5: `match` clause
+cat > "$MI/pos_match.kn" <<'EOF'
+(enum MiTag (MiA) (MiB))
+(fn main (params) (ret U32)
+  (body
+    (var x U32 0)
+    (let (w t) MiA)
+    (match t
+      (MiA (assign x 1)
+      (assign x 2))
+      (MiB (assign x 3)))
+    (return x)))
+EOF
+rc=$(mi_run "$MI/pos_match.err" "$MI/pos_match.out" check "$MI/pos_match.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_match exit $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_match.err" "warning[W0001]: misleading indentation: expression at col 7 is still inside 'match clause' opened at line 7 col 7"
+
+# Positive 6: `defer` and `thread_scope`
+cat > "$MI/pos_defer_scope.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var x U32 0)
+    (defer
+      (assign x 1)
+    (assign x 2))
+    (thread_scope
+      (assign x 3)
+    (assign x 4))
+    (return x)))
+EOF
+rc=$(mi_run "$MI/pos_defer_scope.err" "$MI/pos_defer_scope.out" check "$MI/pos_defer_scope.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_defer_scope exit $rc" >&2; exit 1; fi
+mi_expect "$MI/pos_defer_scope.err" "is still inside 'defer' opened at line 4 col 5"
+mi_expect "$MI/pos_defer_scope.err" "is still inside 'thread_scope' opened at line 7 col 5"
+
+# Positive 7: imported file points to the imported file, line, and col
+cat > "$MI/imp_bad.kn" <<'EOF'
+(fn mi_helper (params) (ret U32)
+  (body
+    (var a U32 0)
+    (for (i 0..2)
+      (assign a i)
+    (assign a (add32 a 5)))
+    (return a)))
+EOF
+cat > "$MI/imp_main.kn" <<'EOF'
+(import "imp_bad.kn")
+(fn main (params) (ret U32) (body (return (mi_helper))))
+EOF
+rc=$(mi_run "$MI/imp_main.err" "$MI/imp_main.out" check "$MI/imp_main.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: imp_main exit $rc" >&2; exit 1; fi
+mi_expect "$MI/imp_main.err" "imp_bad.kn:6:5: warning[W0001]: misleading indentation: expression at col 5 is still inside 'for' opened at line 4 col 5"
+
+# Positive 8: check --json with warning (ok: true, error_count: 0, warning_count: 1, severity: "warning")
+rc=$(mi_run "$MI/pos_for_json.err" "$MI/pos_for_json.out" check --json "$MI/pos_for.kn")
+if [ "$rc" -ne 0 ]; then echo "FAIL: pos_for --json exit $rc" >&2; exit 1; fi
+if [ -s "$MI/pos_for_json.err" ]; then echo "FAIL: pos_for --json wrote stderr" >&2; cat "$MI/pos_for_json.err" >&2; exit 1; fi
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$MI/pos_for_json.out" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["error_count"] == 0 and d["warning_count"] == 1, d
+ds = d["diagnostics"]
+assert len(ds) == 1 and ds[0]["code"] == "W0001" and ds[0]["severity"] == "warning", ds
+assert ds[0]["range"]["start"] == {"line": 6, "col": 5}, ds
+PYEOF
+fi
+
+# Positive 9: -Werror and --werror on check, check --json, and build
+rc=$(mi_run "$MI/werr.err" "$MI/werr.out" check -Werror "$MI/pos_for.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: -Werror check expected exit 1, got $rc" >&2; exit 1; fi
+mi_expect "$MI/werr.err" "error[W0001]: misleading indentation"
+
+rc=$(mi_run "$MI/werr_long.err" "$MI/werr_long.out" check --werror "$MI/pos_for.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: --werror check expected exit 1, got $rc" >&2; exit 1; fi
+mi_expect "$MI/werr_long.err" "error[W0001]: misleading indentation"
+
+rc=$(mi_run "$MI/werr_build.err" "$MI/werr_build.out" build -Werror "$MI/pos_for.kn" -o "$MI/pos_for.c")
+if [ "$rc" -ne 1 ]; then echo "FAIL: -Werror build expected exit 1, got $rc" >&2; exit 1; fi
+mi_expect "$MI/werr_build.err" "error[W0001]: misleading indentation"
+
+rc=$(mi_run "$MI/werr_json.err" "$MI/werr_json.out" check --json -Werror "$MI/pos_for.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: -Werror --json expected exit 1, got $rc" >&2; exit 1; fi
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$MI/werr_json.err" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["error_count"] == 1, d
+assert d["diagnostics"][0]["code"] == "W0001" and d["diagnostics"][0]["severity"] == "error", d
+PYEOF
+fi
+
+# Positive 10: --no-warn-indent (alone and combined with -Werror)
+rc=$(mi_run "$MI/nwi.err" "$MI/nwi.out" check --no-warn-indent "$MI/pos_for.kn")
+if [ "$rc" -ne 0 ] || [ -s "$MI/nwi.err" ]; then echo "FAIL: --no-warn-indent rc=$rc" >&2; cat "$MI/nwi.err" >&2; exit 1; fi
+rc=$(mi_run "$MI/nwi_werr.err" "$MI/nwi_werr.out" check --no-warn-indent -Werror "$MI/pos_for.kn")
+if [ "$rc" -ne 0 ] || [ -s "$MI/nwi_werr.err" ]; then echo "FAIL: --no-warn-indent -Werror rc=$rc" >&2; cat "$MI/nwi_werr.err" >&2; exit 1; fi
+
+# Positive 11: explain W0001 and explain all
+"$KERNC" explain W0001 > "$MI/explain_w.txt"
+mi_expect "$MI/explain_w.txt" "W0001: misleading indentation"
+mi_expect "$MI/explain_w.txt" "  fix: "
+"$KERNC" explain all > "$MI/explain_all.txt"
+mi_expect "$MI/explain_all.txt" "W0001: misleading indentation"
+
+# Positive 12: kernc lsp publishes severity 2 with code W0001
+MI_LSP_URI="file://$MI/pos_for.kn"
+MI_LSP_TEXT='(fn main (params) (ret U32)\n  (body\n    (var acc U32 0)\n    (for (i 0..4)\n      (assign acc (add32 acc i))\n    (assign acc (add32 acc 10)))\n    (return acc)))'
+{
+    lsp_msg '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+    lsp_msg '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$MI_LSP_URI\",\"languageId\":\"kernite\",\"version\":1,\"text\":\"$MI_LSP_TEXT\"}}}"
+    lsp_msg '{"jsonrpc":"2.0","id":2,"method":"shutdown"}'
+    lsp_msg '{"jsonrpc":"2.0","method":"exit"}'
+} > "$MI/lsp_in.bin"
+"$KERNC" lsp < "$MI/lsp_in.bin" > "$MI/lsp_out.bin"
+mi_expect "$MI/lsp_out.bin" '"severity":2,"source":"kernc","code":"W0001"'
+
+# Mixed warning + real error under --json must remain valid JSON (comma between entries)
+cat > "$MI/pos_warn_and_err.kn" <<'EOF'
+(fn main (params) (ret U32)
+  (body
+    (var acc U32 0)
+    (for (i 0..4)
+      (assign acc (add32 acc))
+    (assign acc (add32 acc 1)))
+    (return acc)))
+EOF
+rc=$(mi_run "$MI/warn_err.json" "$MI/warn_err.out" check --json "$MI/pos_warn_and_err.kn")
+if [ "$rc" -ne 1 ]; then echo "FAIL: warn+err expected exit 1, got $rc" >&2; exit 1; fi
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$MI/warn_err.json" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["error_count"] == 1 and d["warning_count"] == 1, d
+assert [(x["code"], x["severity"]) for x in d["diagnostics"]] == [("W0001", "warning"), ("E0301", "error")], d
+PYEOF
+fi
+
+# Negative cases: ALL must pass under -Werror with exit 0 and empty stderr!
+cat > "$MI/neg_clean.kn" <<'EOF'
+(enum MiNegTag (MiN0) (MiN1 U32))
+(struct MiPair (a U32) (b U32))
+
+(fn mi_neg_ok (params (w n U32) (w t MiNegTag)) (ret U32)
+  (body
+; comment at col 1 inside body
+    (var acc U32 0)
+    (for (i 0..n)
+; comment at col 1 inside for
+      (assign acc (add32 acc i))
+    ) ; standalone closing paren at col 5
+    (for (i 0..2) (assign acc (add32 acc i)))
+    (while (lt32 acc 2)
+      (assign acc (add32 acc 1)))
+    (if (gt32 acc 0)
+      (then
+        (assign acc (add32 acc 1)))
+      (else
+        (if (eq32 acc 0)
+          (then (assign acc 2))
+          (else (assign acc 3)))))
+    (if true (then (assign acc (add32 acc 1))) (else (assign acc 0)))
+    (if true (then
+      (assign acc (add32 acc 1))
+      (assign acc (add32 acc 2))))
+    (let (w _p) (MiPair
+      acc
+      (add32 acc 1)))
+    (match t
+      (MiN0 (assign acc (add32 acc 1)))
+      ((MiN1 v)
+        (assign acc (add32 acc v))))
+    (defer
+      (assign acc (add32 acc 0)))
+    (thread_scope
+      (assign acc (add32 acc 0)))
+    (return acc)))
+
+(fn main (params) (ret U32) (body (return (mi_neg_ok 3 (MiN1 4)))))
+EOF
+rc=$(mi_run "$MI/neg_clean.err" "$MI/neg_clean.out" check -Werror "$MI/neg_clean.kn")
+if [ "$rc" -ne 0 ] || [ -s "$MI/neg_clean.err" ]; then
+    echo "FAIL: neg_clean.kn triggered unexpected diagnostic (rc=$rc):" >&2
+    cat "$MI/neg_clean.err" >&2
+    exit 1
+fi
+echo "  [100/$TOTAL] ok: misleading_indentation (W0001 on for/while/then/else/match/defer/thread_scope/import, JSON, -Werror, --no-warn-indent, explain, LSP, 0 false positives)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

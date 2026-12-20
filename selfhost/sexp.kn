@@ -79,6 +79,7 @@
     (let (w nd) (dbuf_get (field c sexps) like))
     (let (w ln) (get nd line))
     (let (w cl) (get nd col))
+    (let (w lcl) (get nd lcol))
     (let (w eln) (get nd eline))
     (let (w ecl) (get nd ecol))
     (let (w nl) (lex_number (read (field c pool)) off len))
@@ -86,11 +87,11 @@
     (if (eq32 (get nl kind) 1)
       (then
         (if (get nl neg)
-          (then (dbuf_push (field c sexps) (SexpNode SkNeg ln cl (get nl lo) (get nl hi) eln ecl)))
-          (else (dbuf_push (field c sexps) (SexpNode SkNum ln cl (get nl lo) (get nl hi) eln ecl))))
+          (then (dbuf_push (field c sexps) (SexpNode SkNeg ln cl lcl (get nl lo) (get nl hi) eln ecl)))
+          (else (dbuf_push (field c sexps) (SexpNode SkNum ln cl lcl (get nl lo) (get nl hi) eln ecl))))
         (return id)))
     (let (w sp) (pool_intern_slice (inout c) off len))
-    (dbuf_push (field c sexps) (SexpNode SkAtom ln cl sp 0 eln ecl))
+    (dbuf_push (field c sexps) (SexpNode SkAtom ln cl lcl sp 0 eln ecl))
     (return id)))
 
 ; Position of ".." inside atom `id`'s pool span (relative offset), or none_id.
@@ -387,15 +388,18 @@
     (let (w line0) (or32 fbase 1))
     (var line U32 line0)
     (var col U32 1)
-    ; Stack of open list frames: start index in items_buf, line, col
+    (var line_col0 U32 0)
+    ; Stack of open list frames: start index in items_buf, line, col, line_col0
     (let (1 items_buf) (dbuf_new U32 256))
     (let (1 frame_starts) (dbuf_new U32 32))
     (let (1 frame_lines) (dbuf_new U32 32))
     (let (1 frame_cols) (dbuf_new U32 32))
+    (let (1 frame_lcols) (dbuf_new U32 32))
     ; Push root frame (depth 0)
     (dbuf_push frame_starts 0)
     (dbuf_push frame_lines line0)
     (dbuf_push frame_cols 1)
+    (dbuf_push frame_lcols 1)
     (var ok Bool true)
     (while true
       (let (w done) (ge32 i n))
@@ -409,6 +413,7 @@
           (let (w l2) (add32 line 1))
           (assign line l2)
           (assign col 1)
+          (assign line_col0 0)
           (let (w i2) (add32 i 1))
           (assign i i2)
           (continue))
@@ -439,6 +444,7 @@
             (assign i i2))
           (continue))
         (else))
+      (if (eq32 line_col0 0) (then (assign line_col0 cur_col)))
       (let (w is_lp) (eq8 b '('))
       (if is_lp
         (then
@@ -446,6 +452,7 @@
           (dbuf_push frame_starts st_idx)
           (dbuf_push frame_lines cur_line)
           (dbuf_push frame_cols cur_col)
+          (dbuf_push frame_lcols line_col0)
           (let (w i2) (add32 i 1))
           (assign i i2)
           (let (w c2) (add32 col 1))
@@ -466,6 +473,7 @@
           (let (w fstart) (dbuf_pop frame_starts))
           (let (w fline) (dbuf_pop frame_lines))
           (let (w fcol) (dbuf_pop frame_cols))
+          (let (w flcol) (dbuf_pop frame_lcols))
           (let (w cur_len) (dbuf_len items_buf))
           (let (w cnt) (sub32 cur_len fstart))
           (let (w kid_start) (dbuf_len (field c sexp_kids)))
@@ -481,7 +489,7 @@
           (dbuf_trunc items_buf fstart)
           (let (w col_end) (add32 col 1))
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkList fline fcol kid_start cnt line col_end))
+          (let (w nd) (SexpNode SkList fline fcol flcol kid_start cnt line col_end))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id)
           (let (w i2) (add32 i 1))
@@ -583,7 +591,7 @@
           (let (w sp_id) (pool_intern_buf (inout c) (read sbuf)))
           (dbuf_free sbuf)
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkStr cur_line cur_col sp_id 0 line col))
+          (let (w nd) (SexpNode SkStr cur_line cur_col line_col0 sp_id 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id)
           (continue))
@@ -668,7 +676,7 @@
           (let (w c5) (add32 col 1))
           (assign col c5)
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkNum cur_line cur_col ch_val 0 line col))
+          (let (w nd) (SexpNode SkNum cur_line cur_col line_col0 ch_val 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id)
           (continue))
@@ -698,7 +706,7 @@
           (let (w node_id) (dbuf_len (field c sexps)))
           (var nkind SexpKind SkNum)
           (if (get nl neg) (then (assign nkind SkNeg)))
-          (let (w nd) (SexpNode nkind cur_line cur_col (get nl lo) (get nl hi) line col))
+          (let (w nd) (SexpNode nkind cur_line cur_col line_col0 (get nl lo) (get nl hi) line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id))
         (else
@@ -714,7 +722,7 @@
                 (assign fj (add32 fj 1)))
               (let (w fsp) (pool_intern_slice (inout c) foff flen))
               (let (w fnode) (dbuf_len (field c sexps)))
-              (dbuf_push (field c sexps) (SexpNode SkFloat cur_line cur_col fsp 0 line col))
+              (dbuf_push (field c sexps) (SexpNode SkFloat cur_line cur_col line_col0 fsp 0 line col))
               (dbuf_push items_buf fnode)
               (continue)))
           (let (w pool_off) (dbuf_len (field c pool)))
@@ -729,7 +737,7 @@
             (assign j j2))
           (let (w sp_id) (pool_intern_slice (inout c) pool_off tlen))
           (let (w node_id) (dbuf_len (field c sexps)))
-          (let (w nd) (SexpNode SkAtom cur_line cur_col sp_id 0 line col))
+          (let (w nd) (SexpNode SkAtom cur_line cur_col line_col0 sp_id 0 line col))
           (dbuf_push (field c sexps) nd)
           (dbuf_push items_buf node_id))))
     (if ok
@@ -740,6 +748,7 @@
           (then
             (let (w fline) (dbuf_pop frame_lines))
             (let (w fcol) (dbuf_pop frame_cols))
+            (let (w _flcol) (dbuf_pop frame_lcols))
             (err_msg (inout c) fline fcol "unclosed '('")
             (assign ok false))
           (else
@@ -757,6 +766,7 @@
     (dbuf_free frame_starts)
     (dbuf_free frame_lines)
     (dbuf_free frame_cols)
+    (dbuf_free frame_lcols)
     (return ok)))
 
 (fn is_visited_import (params (read c Comp) (w path_span U32)) (ret Bool)
@@ -995,3 +1005,125 @@
       (let (w i2) (add32 i 1))
       (assign i i2))
     (return true)))
+
+; Checks sequential body expressions inside `parent_sid` for misleading
+; indentation (a child starting on a new line at col <= the opening line's
+; first non-whitespace column). Consecutive misaligned siblings emit one
+; warning at the transition.
+(fn check_indent_seq (params (inout c Comp) (w parent_sid U32) (w block_name Str) (w start_idx U32) (w skip_if_branches Bool)) (ret Unit)
+  (body
+    (let (w pnd) (dbuf_get (field c sexps) parent_sid))
+    (let (w fl) (get pnd line))
+    (if (eq32 (shr32 fl 20) 0) (then (return)))
+    (let (w fl_num) (and32 fl 1048575))
+    (let (w fc) (get pnd col))
+    (var eff_col U32 (get pnd lcol))
+    (if (eq32 eff_col 0) (then (assign eff_col fc)))
+    (let (w len) (sexp_list_len (read c) parent_sid))
+    (var prev_eline U32 fl_num)
+    (var prev_bad Bool false)
+    (var k U32 1)
+    (while (lt32 k len)
+      (let (w ch) (sexp_list_get (read c) parent_sid k))
+      (let (w cnd) (dbuf_get (field c sexps) ch))
+      (let (w cl_num) (and32 (get cnd line) 1048575))
+      (let (w cel_num) (and32 (get cnd eline) 1048575))
+      (let (w cc) (get cnd col))
+      (if (ge32 k start_idx)
+        (then
+          (var skip Bool false)
+          (if skip_if_branches
+            (then
+              (if (orb (sexp_head_is (read c) ch "then") (sexp_head_is (read c) ch "else"))
+                (then (assign skip true)))))
+          (if (andb (notb skip) (gt32 cl_num prev_eline))
+            (then
+              (if (le32 cc eff_col)
+                (then
+                  (if (notb prev_bad)
+                    (then (diag_emit_indent_warn (inout c) ch block_name fl_num fc)))
+                  (assign prev_bad true))
+                (else (assign prev_bad false)))))))
+      (if (gt32 cel_num prev_eline) (then (assign prev_eline cel_num)))
+      (assign k (add32 k 1)))))
+
+; Recursively checks sequential block forms inside `id`.
+(fn check_indent_node (params (inout c Comp) (w id U32)) (ret Unit)
+  (body
+    (if (notb (sexp_is_list (read c) id)) (then (return)))
+    (let (w len) (sexp_list_len (read c) id))
+    (if (eq32 len 0) (then (return)))
+    (let (w head) (sexp_list_get (read c) id 0))
+    (let (w hsp) (sexp_atom_span (read c) head))
+    (let (w none) (none_id))
+    (if (ne32 hsp none)
+      (then
+        (if (span_eq_str (read c) hsp "for") (then (check_indent_seq (inout c) id "for" 2 false)))
+        (if (span_eq_str (read c) hsp "while") (then (check_indent_seq (inout c) id "while" 2 false)))
+        (if (span_eq_str (read c) hsp "then") (then (check_indent_seq (inout c) id "then" 1 false)))
+        (if (span_eq_str (read c) hsp "else") (then (check_indent_seq (inout c) id "else" 1 false)))
+        (if (span_eq_str (read c) hsp "body") (then (check_indent_seq (inout c) id "body" 1 false)))
+        (if (span_eq_str (read c) hsp "defer") (then (check_indent_seq (inout c) id "defer" 1 false)))
+        (if (span_eq_str (read c) hsp "with_hardware_dit") (then (check_indent_seq (inout c) id "with_hardware_dit" 1 false)))
+        (if (span_eq_str (read c) hsp "fallback") (then (check_indent_seq (inout c) id "fallback" 1 false)))
+        (if (span_eq_str (read c) hsp "dbuf_borrow_read") (then (check_indent_seq (inout c) id "dbuf_borrow_read" 4 false)))
+        (if (span_eq_str (read c) hsp "dbuf_borrow_mut") (then (check_indent_seq (inout c) id "dbuf_borrow_mut" 4 false)))
+        (if (span_eq_str (read c) hsp "slice_split_mut") (then (check_indent_seq (inout c) id "slice_split_mut" 5 false)))
+        (if (span_eq_str (read c) hsp "try") (then (check_indent_seq (inout c) id "try" 3 false)))
+        (if (span_eq_str (read c) hsp "if") (then (check_indent_seq (inout c) id "if" 2 true)))
+        (if (span_eq_str (read c) hsp "if_lt") (then (check_indent_seq (inout c) id "if_lt" 2 true)))
+        (if (span_eq_str (read c) hsp "thread_scope")
+          (then
+            (var ts_start U32 1)
+            (if (ge32 len 2)
+              (then
+                (let (w f1) (sexp_list_get (read c) id 1))
+                (if (sexp_is_list (read c) f1)
+                  (then
+                    (let (w f1n) (sexp_list_len (read c) f1))
+                    (if (eq32 f1n 0)
+                      (then (assign ts_start 2))
+                      (else
+                        (if (sexp_is_list (read c) (sexp_list_get (read c) f1 0))
+                          (then (assign ts_start 2)))))))))
+            (check_indent_seq (inout c) id "thread_scope" ts_start false)))
+        (if (span_eq_str (read c) hsp "match")
+          (then
+            (check_indent_seq (inout c) id "match" 2 false)
+            (var ci U32 2)
+            (while (lt32 ci len)
+              (let (w cl) (sexp_list_get (read c) id ci))
+              (if (andb (sexp_is_list (read c) cl) (ge32 (sexp_list_len (read c) cl) 1))
+                (then (check_indent_seq (inout c) cl "match clause" 1 false)))
+              (assign ci (add32 ci 1)))))))
+    (var k U32 0)
+    (while (lt32 k len)
+      (check_indent_node (inout c) (sexp_list_get (read c) id k))
+      (assign k (add32 k 1)))))
+
+; Runs misleading-indentation checking over all top-level user forms.
+(fn check_misleading_indent (params (inout c Comp) (read forms (DynBuf U32))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len forms))
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w d) (dbuf_get forms i))
+      (if (sexp_head_is (read c) d "fn")
+        (then
+          (check_indent_seq (inout c) d "fn" 2 false)
+          (let (w dlen) (sexp_list_len (read c) d))
+          (var k U32 2)
+          (while (lt32 k dlen)
+            (let (w ch) (sexp_list_get (read c) d k))
+            (if (sexp_head_is (read c) ch "body")
+              (then (check_indent_node (inout c) ch)))
+            (assign k (add32 k 1))))
+        (else
+          (if (orb (sexp_head_is (read c) d "def") (sexp_head_is (read c) d "theorem"))
+            (then
+              (let (w dlen) (sexp_list_len (read c) d))
+              (var k U32 4)
+              (while (lt32 k dlen)
+                (check_indent_node (inout c) (sexp_list_get (read c) d k))
+                (assign k (add32 k 1)))))))
+      (assign i (add32 i 1)))))

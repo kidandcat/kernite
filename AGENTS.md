@@ -156,7 +156,7 @@ Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](s
 
 ## Error codes
 
-Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules, E0901 secret timing violation (branch/index/div/mod/shift/implicit leak on `(Secret T)` or forbidden non-DIT instruction/leak in `asm_ct`).
+Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules, E0901 secret timing violation (branch/index/div/mod/shift/implicit leak on `(Secret T)` or forbidden non-DIT instruction/leak in `asm_ct`), W0001 misleading indentation (warning by default; turn into error with `-Werror` or disable with `--no-warn-indent`).
 
 ## A complete example
 

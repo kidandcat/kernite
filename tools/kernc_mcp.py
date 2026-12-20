@@ -57,7 +57,7 @@ TOOLS = [
     },
     {
         "name": "kernc_explain",
-        "description": "Explain an error code (E0001..E0901): title and the usual fix. Use \"all\" to list every code.",
+        "description": "Explain a diagnostic code (E0001..E0901, W0001): title and the usual fix. Use \"all\" to list every code.",
         "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
     },
     {

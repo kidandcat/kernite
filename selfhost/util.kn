@@ -536,7 +536,7 @@
 ; 10 E0502 termination      11 E0503 match coverage    12 E0601 linearity
 ; 13 E0602 borrow conflict  14 E0603 erased at runtime 15 E0701 non-call compound argument
 ; 16 E0702 control flow     17 E0801 declaration rule  18 E0504 logic rule
-; 19 E0901 secret timing violation
+; 19 E0901 secret timing violation  20 W0001 misleading indentation
 (fn diag_classify (params (read m (DynBuf U8))) (ret U32)
   (body
     (if (buf_starts_with (read m) "secret timing violation") (then (return 19)))
@@ -658,6 +658,7 @@
     (let (w k16) (eq32 k 16)) (if k16 (then (return "E0702")) (else))
     (if (eq32 k 18) (then (return "E0504")))
     (if (eq32 k 19) (then (return "E0901")))
+    (if (eq32 k 20) (then (return "W0001")))
     (return "E0801")))
 
 (fn diag_code_title (params (w k U32)) (ret Str)
@@ -680,6 +681,7 @@
     (let (w k16) (eq32 k 16)) (if k16 (then (return "control flow")) (else))
     (if (eq32 k 18) (then (return "logic rule (universe level, positivity, Prop elimination)")))
     (if (eq32 k 19) (then (return "secret timing violation")))
+    (if (eq32 k 20) (then (return "misleading indentation")))
     (return "declaration or typing rule")))
 
 (fn diag_code_hint (params (w k U32)) (ret Str)
@@ -702,6 +704,7 @@
     (let (w k16) (eq32 k 16)) (if k16 (then (return "every path of a fn must end with (return x); nothing may follow return, break or continue")) (else))
     (if (eq32 k 18) (then (return "Prop : Type, Type = (Type 0) : (Type 1); an inductive may mention itself only as (Name params) in the result of a field; a proof in Prop can only be matched to build another proof, unless its type has at most one constructor whose fields are all proofs")))
     (if (eq32 k 19) (then (return "Secret values cannot control branches, array/DynBuf indices, division/modulo, or shift counts, and cannot mix implicitly with public values (and asm_ct forbids branches, divisions, memory accesses, and non-DIT instructions); use ct_eq/ct_ne/ct_lt/ct_select/ct_cmov/ct_barrier, asm_ct, with_hardware_dit, or explicit secret_wrap/secret_declassify")))
+    (if (eq32 k 20) (then (return "check closing ')' of the enclosing block, or indent the inner expression past the opening column; run 'kern fmt' to canonicalize indentation (disable with --no-warn-indent)")))
     (return "")))
 
 (fn buf_push_json_byte (params (inout dst (DynBuf U8)) (w b U8)) (ret Unit)
@@ -764,10 +767,9 @@
       (assign i i2))
     (dbuf_push dst '"')))
 
-; Path of the file an error points into (empty if unknown).
-(fn diag_path_to (params (read c Comp) (inout dst (DynBuf U8))) (ret Unit)
+; Path of source file index `f` (empty if unknown).
+(fn diag_file_path_to (params (read c Comp) (w f U32) (inout dst (DynBuf U8))) (ret Unit)
   (body
-    (let (w f) (get c err_file))
     (let (w nf) (dbuf_len (field c src_files)))
     (let (w ok) (lt32 f nf))
     (if ok
@@ -775,6 +777,11 @@
         (let (w sp) (dbuf_get (field c src_files) f))
         (span_push_to (read c) (inout dst) sp))
       (else))))
+
+; Path of the file an error points into (empty if unknown).
+(fn diag_path_to (params (read c Comp) (inout dst (DynBuf U8))) (ret Unit)
+  (body
+    (diag_file_path_to (read c) (get c err_file) (inout dst))))
 
 ; Moves the current error (if any) into the diagnostics list.
 (fn diag_flush (params (inout c Comp)) (ret Unit)
@@ -812,7 +819,7 @@
       (else))
     ; json
     (let (w cnt) (get c diag_count))
-    (let (w not_first) (gt32 cnt 0))
+    (let (w not_first) (gt32 (dbuf_len (field c diag_json)) 0))
     (if not_first (then (dbuf_push (field c diag_json) ',')) (else))
     (buf_push_str (inout (field c diag_json)) "\n    {\"code\": ")
     (buf_push_json_str (inout (field c diag_json)) code)
@@ -853,6 +860,83 @@
     (set! c diag_count cnt2)
     (set! c eval_deep false)
     (set! c has_err false)))
+
+; Emits a misleading-indentation diagnostic (W0001) as a warning or, under
+; -Werror, as an error. Capped at 50 diagnostics per run.
+(fn diag_emit_indent_warn (params (inout c Comp) (w child_sid U32) (w block_name Str) (w open_line U32) (w open_col U32)) (ret Unit)
+  (body
+    (let (w as_err) (get c warn_as_error))
+    (if as_err
+      (then (if (ge32 (get c diag_count) 50) (then (return))))
+      (else (if (ge32 (get c warn_count) 50) (then (return)))))
+    (let (w nd) (dbuf_get (field c sexps) child_sid))
+    (let (w fl_raw) (get nd line))
+    (let (w f) (shr32 fl_raw 20))
+    (let (w ln) (and32 fl_raw 1048575))
+    (let (w cl) (get nd col))
+    (let (w eln) (and32 (get nd eline) 1048575))
+    (let (w ecl) (get nd ecol))
+    (let (1 path) (dbuf_new U8 64))
+    (diag_file_path_to (read c) f (inout path))
+    (let (1 msg) (dbuf_new U8 128))
+    (buf_push_str (inout msg) "misleading indentation: expression at col ")
+    (buf_push_u32 (inout msg) cl)
+    (buf_push_str (inout msg) " is still inside '")
+    (buf_push_str (inout msg) block_name)
+    (buf_push_str (inout msg) "' opened at line ")
+    (buf_push_u32 (inout msg) open_line)
+    (buf_push_str (inout msg) " col ")
+    (buf_push_u32 (inout msg) open_col)
+    (buf_push_str (inout msg) " (missing ')'?)")
+    (let (w hint) (diag_code_hint 20))
+    (if as_err
+      (then
+        (buf_push_buf (inout (field c diag_text)) (read path))
+        (dbuf_push (field c diag_text) ':')
+        (buf_push_u32 (inout (field c diag_text)) ln)
+        (dbuf_push (field c diag_text) ':')
+        (buf_push_u32 (inout (field c diag_text)) cl)
+        (buf_push_str (inout (field c diag_text)) ": error[W0001]: ")
+        (buf_push_buf (inout (field c diag_text)) (read msg))
+        (buf_push_str (inout (field c diag_text)) "\n  hint: ")
+        (buf_push_str (inout (field c diag_text)) hint)
+        (dbuf_push (field c diag_text) '\n')
+        (set! c diag_count (add32 (get c diag_count) 1)))
+      (else
+        (buf_push_buf (inout (field c warn_text)) (read path))
+        (dbuf_push (field c warn_text) ':')
+        (buf_push_u32 (inout (field c warn_text)) ln)
+        (dbuf_push (field c warn_text) ':')
+        (buf_push_u32 (inout (field c warn_text)) cl)
+        (buf_push_str (inout (field c warn_text)) ": warning[W0001]: ")
+        (buf_push_buf (inout (field c warn_text)) (read msg))
+        (buf_push_str (inout (field c warn_text)) "\n  hint: ")
+        (buf_push_str (inout (field c warn_text)) hint)
+        (dbuf_push (field c warn_text) '\n')
+        (set! c warn_count (add32 (get c warn_count) 1))))
+    (if (gt32 (dbuf_len (field c diag_json)) 0)
+      (then (dbuf_push (field c diag_json) ',')))
+    (buf_push_str (inout (field c diag_json)) "\n    {\"code\": \"W0001\", \"severity\": ")
+    (if as_err
+      (then (buf_push_str (inout (field c diag_json)) "\"error\""))
+      (else (buf_push_str (inout (field c diag_json)) "\"warning\"")))
+    (buf_push_str (inout (field c diag_json)) ", \"file\": ")
+    (buf_push_json_buf (inout (field c diag_json)) (read path))
+    (buf_push_str (inout (field c diag_json)) ", \"range\": {\"start\": {\"line\": ")
+    (buf_push_u32 (inout (field c diag_json)) ln)
+    (buf_push_str (inout (field c diag_json)) ", \"col\": ")
+    (buf_push_u32 (inout (field c diag_json)) cl)
+    (buf_push_str (inout (field c diag_json)) "}, \"end\": {\"line\": ")
+    (buf_push_u32 (inout (field c diag_json)) eln)
+    (buf_push_str (inout (field c diag_json)) ", \"col\": ")
+    (buf_push_u32 (inout (field c diag_json)) ecl)
+    (buf_push_str (inout (field c diag_json)) "}}, \"title\": \"misleading indentation\", \"message\": ")
+    (buf_push_json_buf (inout (field c diag_json)) (read msg))
+    (buf_push_str (inout (field c diag_json)) ", \"expected\": null, \"found\": null, \"hint\": ")
+    (buf_push_json_str (inout (field c diag_json)) hint)
+    (dbuf_push (field c diag_json) '}')
+    (dbuf_free msg)
+    (dbuf_free path)))
 
 ; ---- Persistent U32List helpers -------------------------------------------
 (fn u32list_push (params (inout c Comp) (w head U32) (w v U32)) (ret U32)

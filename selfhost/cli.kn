@@ -32,11 +32,11 @@
     (buf_push_str (inout m) "Kernite unified toolchain (kern / kernc)\n\n")
     (buf_push_str (inout m) "Build & Execute:\n")
     (buf_push_str (inout m) "  kern build [flags] [file.kn] [-o out]                             Compile to native binary, shared lib, or C99\n")
-    (buf_push_str (inout m) "    flags: --json --emit-c --emit-lib --entry <sym> --target <os>-<arch> --fast-math\n")
-    (buf_push_str (inout m) "  kern emit-c [flags] [file.kn] [-o out.c]                          Emit ISO C99 source (--json --emit-lib --entry <sym>)\n")
-    (buf_push_str (inout m) "  kern run [--fast-math] [file.kn] [-- args...]                     Compile and execute\n")
-    (buf_push_str (inout m) "  kern check [--json] [file.kn]                                     Type, linearity, borrow, and proof check\n")
-    (buf_push_str (inout m) "  kern test [--emit-c] [--fast-math] [file.kn...] [-o runner.c]     Run test_* functions\n")
+    (buf_push_str (inout m) "    flags: --json --emit-c --emit-lib --entry <sym> --target <os>-<arch> --fast-math --no-warn-indent -Werror\n")
+    (buf_push_str (inout m) "  kern emit-c [flags] [file.kn] [-o out.c]                          Emit ISO C99 source (--json --emit-lib --entry <sym> --no-warn-indent -Werror)\n")
+    (buf_push_str (inout m) "  kern run [--fast-math] [--no-warn-indent] [-Werror] [file.kn] [-- args...]  Compile and execute\n")
+    (buf_push_str (inout m) "  kern check [--json] [--no-warn-indent] [-Werror] [file.kn]        Type, linearity, borrow, and proof check\n")
+    (buf_push_str (inout m) "  kern test [--emit-c] [--fast-math] [--no-warn-indent] [-Werror] [file.kn...] [-o runner.c]  Run test_* functions\n")
     (buf_push_str (inout m) "  kern fmt [--check | -w] <file.kn>...                Format source files canonically\n")
     (buf_push_str (inout m) "  kern version                                        Print toolchain version\n\n")
     (buf_push_str (inout m) "Modules & Dependencies (Go-style, zero code execution on install/build):\n")
@@ -829,9 +829,10 @@
     (dbuf_free argv)
     (return (eq32 rc 0))))
 
-; Compile a .kn file into C99 in out_c. Prints diagnostics on failure.
-(fn cli_compile_kn (params (read in_path (DynBuf U8)) (w is_test Bool) (w json Bool) (read entry_sym (DynBuf U8)) (inout out_c (DynBuf U8))) (ret U32)
+; Compile a .kn file into C99 in out_c. Prints warnings/diagnostics.
+(fn cli_compile_kn (params (read in_path (DynBuf U8)) (w is_test Bool) (w is_check Bool) (w json Bool) (w warn_indent Bool) (w warn_as_error Bool) (read entry_sym (DynBuf U8)) (inout out_c (DynBuf U8)) (inout out_warn_json (DynBuf U8))) (ret U32)
   (body
+    (dbuf_clear out_warn_json)
     (let (1 src) (dbuf_new U8 4096))
     (if (notb (read_file_to_buf (read in_path) (inout src)))
       (then
@@ -852,6 +853,8 @@
     (dbuf_free norm_in)
     (dbuf_push (field comp visited_imports) ip_sp)
     (let (w disp_sp) (pool_intern_buf (inout comp) (read in_path)))
+    (set! comp warn_indent warn_indent)
+    (set! comp warn_as_error warn_as_error)
     (if (gt32 (dbuf_len entry_sym) 0)
       (then (buf_push_buf (inout (field comp entry_sym)) (read entry_sym))))
     (if is_test
@@ -880,10 +883,16 @@
             (buf_push_json_buf (inout em) (read in_path))
             (buf_push_str (inout em) ", \"error_count\": ")
             (buf_push_u32 (inout em) (get comp diag_count))
+            (if (gt32 (get comp warn_count) 0)
+              (then
+                (buf_push_str (inout em) ", \"warning_count\": ")
+                (buf_push_u32 (inout em) (get comp warn_count))))
             (buf_push_str (inout em) ", \"diagnostics\": [")
             (buf_push_buf (inout em) (read (field comp diag_json)))
             (buf_push_str (inout em) "\n  ]}\n"))
           (else
+            (if (gt32 (get comp warn_count) 0)
+              (then (buf_push_buf (inout em) (read (field comp warn_text)))))
             (buf_push_buf (inout em) (read (field comp diag_text)))
             (if (gt32 (get comp diag_count) 1)
               (then
@@ -893,6 +902,17 @@
         (dbuf_free em)
         (comp_free comp)
         (return 1)))
+    (if (gt32 (get comp warn_count) 0)
+      (then
+        (if (andb json is_check)
+          (then
+            (buf_push_str (inout out_warn_json) ", \"warning_count\": ")
+            (buf_push_u32 (inout out_warn_json) (get comp warn_count))
+            (buf_push_str (inout out_warn_json) ", \"diagnostics\": [")
+            (buf_push_buf (inout out_warn_json) (read (field comp diag_json)))
+            (buf_push_str (inout out_warn_json) "\n  ]"))
+          (else
+            (io_print_stderr (field comp warn_text))))))
     (dbuf_clear out_c)
     (buf_push_buf (inout out_c) (read (field comp out_c)))
     (comp_free comp)
@@ -945,14 +965,21 @@
   (body
     (let (1 in_path) (dbuf_new U8 128))
     (var fast_math Bool false)
+    (var warn_indent Bool true)
+    (var warn_as_error Bool false)
     (var idx U32 2)
-    (if (lt32 idx argc)
-      (then
-        (let (1 af) (dbuf_new U8 32))
-        (let (w _gf) (io_argv idx af))
-        (if (buf_eq_str (read af) "--fast-math")
-          (then (assign fast_math true) (assign idx (add32 idx 1))))
-        (dbuf_free af)))
+    (while (lt32 idx argc)
+      (let (1 af) (dbuf_new U8 32))
+      (let (w _gf) (io_argv idx af))
+      (var is_flag Bool false)
+      (if (buf_eq_str (read af) "--fast-math")
+        (then (assign fast_math true) (assign is_flag true)))
+      (if (buf_eq_str (read af) "--no-warn-indent")
+        (then (assign warn_indent false) (assign is_flag true)))
+      (if (orb (buf_eq_str (read af) "-Werror") (buf_eq_str (read af) "--werror"))
+        (then (assign warn_as_error true) (assign is_flag true)))
+      (dbuf_free af)
+      (if is_flag (then (assign idx (add32 idx 1))) (else (break))))
     (var prog_arg_start U32 argc)
     (if (lt32 idx argc)
       (then
@@ -977,9 +1004,11 @@
           (then (assign prog_arg_start (add32 prog_arg_start 1))))
         (dbuf_free sep)))
     (let (1 c_src) (dbuf_new U8 16384))
+    (let (1 warn_json) (dbuf_new U8 1))
     (let (1 empty_entry) (dbuf_new U8 1))
-    (let (w crc) (cli_compile_kn (read in_path) false false (read empty_entry) (inout c_src)))
+    (let (w crc) (cli_compile_kn (read in_path) false false false warn_indent warn_as_error (read empty_entry) (inout c_src) (inout warn_json)))
     (dbuf_free empty_entry)
+    (dbuf_free warn_json)
     (if (ne32 crc 0)
       (then
         (dbuf_free in_path)
@@ -1075,7 +1104,7 @@
 
 ; ---- Native `kern test` runner ---------------------------------------------
 
-(fn cli_run_one_test (params (read path (DynBuf U8)) (w fast_math Bool)) (ret Bool)
+(fn cli_run_one_test (params (read path (DynBuf U8)) (w fast_math Bool) (w warn_indent Bool) (w warn_as_error Bool)) (ret Bool)
   (body
     (let (1 hdr) (dbuf_new U8 128))
     (buf_push_str (inout hdr) "==> ")
@@ -1085,9 +1114,11 @@
     (io_flush_stdout)
     (dbuf_free hdr)
     (let (1 c_src) (dbuf_new U8 16384))
+    (let (1 warn_json) (dbuf_new U8 1))
     (let (1 empty_entry) (dbuf_new U8 1))
-    (let (w crc) (cli_compile_kn (read path) true false (read empty_entry) (inout c_src)))
+    (let (w crc) (cli_compile_kn (read path) true false false warn_indent warn_as_error (read empty_entry) (inout c_src) (inout warn_json)))
     (dbuf_free empty_entry)
+    (dbuf_free warn_json)
     (if (ne32 crc 0)
       (then
         (dbuf_free c_src)
@@ -1130,6 +1161,8 @@
     (let (1 spans) (dbuf_new Span 16))
     (var discover Bool false)
     (var fast_math Bool false)
+    (var warn_indent Bool true)
+    (var warn_as_error Bool false)
     (var ai U32 2)
     (while (lt32 ai argc)
       (let (1 arg) (dbuf_new U8 128))
@@ -1137,11 +1170,17 @@
       (if (buf_eq_str (read arg) "--fast-math")
         (then (assign fast_math true))
         (else
-          (if (orb (buf_eq_str (read arg) "./...") (buf_eq_str (read arg) "."))
-            (then (assign discover true))
+          (if (buf_eq_str (read arg) "--no-warn-indent")
+            (then (assign warn_indent false))
             (else
-              (let (w sp) (mod_pool_push_buf (inout pool) (read arg)))
-              (dbuf_push spans sp)))))
+              (if (orb (buf_eq_str (read arg) "-Werror") (buf_eq_str (read arg) "--werror"))
+                (then (assign warn_as_error true))
+                (else
+                  (if (orb (buf_eq_str (read arg) "./...") (buf_eq_str (read arg) "."))
+                    (then (assign discover true))
+                    (else
+                      (let (w sp) (mod_pool_push_buf (inout pool) (read arg)))
+                      (dbuf_push spans sp)))))))))
       (dbuf_free arg)
       (assign ai (add32 ai 1)))
     (if (orb discover (eq32 (dbuf_len spans) 0))
@@ -1163,7 +1202,7 @@
     (while (lt32 i n)
       (let (1 fp) (dbuf_new U8 128))
       (mod_buf_push_span (inout fp) (read pool) (dbuf_get spans i))
-      (if (notb (cli_run_one_test (read fp) fast_math))
+      (if (notb (cli_run_one_test (read fp) fast_math warn_indent warn_as_error))
         (then (assign failed (add32 failed 1))))
       (dbuf_free fp)
       (assign i (add32 i 1)))
@@ -2216,6 +2255,8 @@
     (var have_target Bool false)
     (var have_entry Bool false)
     (var fast_math Bool false)
+    (var warn_indent Bool true)
+    (var warn_as_error Bool false)
     (var have_in Bool false)
     (var have_out Bool false)
     (var bad_args Bool false)
@@ -2227,6 +2268,8 @@
       (let (w is_ec) (buf_eq_str (read arg) "--emit-c"))
       (let (w is_el) (buf_eq_str (read arg) "--emit-lib"))
       (let (w is_fm) (buf_eq_str (read arg) "--fast-math"))
+      (let (w is_nwi) (buf_eq_str (read arg) "--no-warn-indent"))
+      (let (w is_werr) (orb (buf_eq_str (read arg) "-Werror") (buf_eq_str (read arg) "--werror")))
       (let (w is_tgt) (buf_eq_str (read arg) "--target"))
       (let (w is_tgt_eq) (buf_starts_with (read arg) "--target="))
       (let (w is_ent) (buf_eq_str (read arg) "--entry"))
@@ -2244,65 +2287,77 @@
                     (then (assign bad_args true))
                     (else (assign emit_lib true))))
                 (else
-                  (if is_fm
-                    (then (assign fast_math true))
+                  (if is_nwi
+                    (then
+                      (if (notb (orb is_check emits_c_cmd))
+                        (then (assign bad_args true))
+                        (else (assign warn_indent false))))
                     (else
-                      (if is_tgt
+                      (if is_werr
                         (then
-                          (let (w ti2) (add32 ai 1))
-                          (if (orb (ge32 ti2 argc) (orb have_target (notb is_build)))
+                          (if (notb (orb is_check emits_c_cmd))
                             (then (assign bad_args true))
-                            (else
-                              (let (w _gt) (io_argv ti2 target_raw))
-                              (assign have_target true)
-                              (assign ai ti2))))
+                            (else (assign warn_as_error true))))
                         (else
-                          (if is_tgt_eq
-                            (then
-                              (if (orb have_target (notb is_build))
-                                (then (assign bad_args true))
-                                (else
-                                  (mod_buf_push_slice (inout target_raw) (read arg) 9 (sub32 (dbuf_len arg) 9))
-                                  (assign have_target true))))
+                          (if is_fm
+                            (then (assign fast_math true))
                             (else
-                              (if is_ent
+                              (if is_tgt
                                 (then
-                                  (let (w ei2) (add32 ai 1))
-                                  (if (orb (ge32 ei2 argc) (orb have_entry (notb is_build)))
+                                  (let (w ti2) (add32 ai 1))
+                                  (if (orb (ge32 ti2 argc) (orb have_target (notb is_build)))
                                     (then (assign bad_args true))
                                     (else
-                                      (let (w _ge) (io_argv ei2 entry_arg))
-                                      (assign have_entry true)
-                                      (assign ai ei2))))
+                                      (let (w _gt) (io_argv ti2 target_raw))
+                                      (assign have_target true)
+                                      (assign ai ti2))))
                                 (else
-                                  (if is_ent_eq
+                                  (if is_tgt_eq
                                     (then
-                                      (if (orb have_entry (notb is_build))
+                                      (if (orb have_target (notb is_build))
                                         (then (assign bad_args true))
                                         (else
-                                          (mod_buf_push_slice (inout entry_arg) (read arg) 8 (sub32 (dbuf_len arg) 8))
-                                          (assign have_entry true))))
+                                          (mod_buf_push_slice (inout target_raw) (read arg) 9 (sub32 (dbuf_len arg) 9))
+                                          (assign have_target true))))
                                     (else
-                                      (if is_o
+                                      (if is_ent
                                         (then
-                                          (let (w oi) (add32 ai 1))
-                                          (if (orb (ge32 oi argc) (orb have_out (notb emits_c_cmd)))
+                                          (let (w ei2) (add32 ai 1))
+                                          (if (orb (ge32 ei2 argc) (orb have_entry (notb is_build)))
                                             (then (assign bad_args true))
                                             (else
-                                              (let (w _go) (io_argv oi out_path))
-                                              (assign have_out true)
-                                              (assign ai oi))))
+                                              (let (w _ge) (io_argv ei2 entry_arg))
+                                              (assign have_entry true)
+                                              (assign ai ei2))))
                                         (else
-                                          (if (andb have_in (andb is_list (notb have_filter)))
+                                          (if is_ent_eq
                                             (then
-                                              (buf_push_buf (inout filter) (read arg))
-                                              (assign have_filter true))
-                                            (else
-                                              (if have_in
+                                              (if (orb have_entry (notb is_build))
                                                 (then (assign bad_args true))
                                                 (else
-                                                  (buf_push_buf (inout in_path) (read arg))
-                                                  (assign have_in true)))))))))))))))))))))))
+                                                  (mod_buf_push_slice (inout entry_arg) (read arg) 8 (sub32 (dbuf_len arg) 8))
+                                                  (assign have_entry true))))
+                                            (else
+                                              (if is_o
+                                                (then
+                                                  (let (w oi) (add32 ai 1))
+                                                  (if (orb (ge32 oi argc) (orb have_out (notb emits_c_cmd)))
+                                                    (then (assign bad_args true))
+                                                    (else
+                                                      (let (w _go) (io_argv oi out_path))
+                                                      (assign have_out true)
+                                                      (assign ai oi))))
+                                                (else
+                                                  (if (andb have_in (andb is_list (notb have_filter)))
+                                                    (then
+                                                      (buf_push_buf (inout filter) (read arg))
+                                                      (assign have_filter true))
+                                                    (else
+                                                      (if have_in
+                                                        (then (assign bad_args true))
+                                                        (else
+                                                          (buf_push_buf (inout in_path) (read arg))
+                                                          (assign have_in true)))))))))))))))))))))))))))
       (dbuf_free arg)
       (assign ai (add32 ai 1)))
     (var target_bad Bool false)
@@ -2407,10 +2462,12 @@
           (then (buf_push_str (inout eff_entry) "kn_app_main")))))
     (dbuf_free entry_arg)
     (let (1 c_src) (dbuf_new U8 16384))
-    (let (w crc) (cli_compile_kn (read in_path) is_test json (read eff_entry) (inout c_src)))
+    (let (1 warn_json) (dbuf_new U8 256))
+    (let (w crc) (cli_compile_kn (read in_path) is_test is_check json warn_indent warn_as_error (read eff_entry) (inout c_src) (inout warn_json)))
     (dbuf_free eff_entry)
     (if (ne32 crc 0)
       (then
+        (dbuf_free warn_json)
         (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free c_src) (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (return crc)))
@@ -2421,16 +2478,24 @@
           (then
             (buf_push_str (inout om) "{\"version\": 1, \"ok\": true, \"file\": ")
             (buf_push_json_buf (inout om) (read in_path))
-            (buf_push_str (inout om) ", \"error_count\": 0, \"diagnostics\": []}\n"))
+            (if (gt32 (dbuf_len warn_json) 0)
+              (then
+                (buf_push_str (inout om) ", \"error_count\": 0")
+                (buf_push_buf (inout om) (read warn_json))
+                (buf_push_str (inout om) "}\n"))
+              (else
+                (buf_push_str (inout om) ", \"error_count\": 0, \"diagnostics\": []}\n"))))
           (else
             (buf_push_str (inout om) "ok: ")
             (buf_push_buf (inout om) (read in_path))
             (dbuf_push om '\n')))
         (io_print_stdout om)
+        (dbuf_free warn_json)
         (dbuf_free om) (dbuf_free c_src)
         (dbuf_free target_arch) (dbuf_free target_os)
         (dbuf_free in_path) (dbuf_free out_path) (dbuf_free filter)
         (return 0)))
+    (dbuf_free warn_json)
     ; Native binary / shared library output when invoked as `kern build` without --emit-c and -o not ending in .c.
     (let (w out_is_c) (andb have_out (mod_buf_ends_with (read out_path) ".c")))
     (let (w native_build) (andb is_kern (andb is_build (andb (notb emit_c_flag) (notb out_is_c)))))
