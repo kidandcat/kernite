@@ -22,7 +22,7 @@
 (fn cli_print_version (params) (ret Unit)
   (body
     (let (1 m) (dbuf_new U8 64))
-    (buf_push_str (inout m) "kern 0.12.0 (Kernite self-hosted toolchain)\n")
+    (buf_push_str (inout m) "kern 0.12.1 (Kernite self-hosted toolchain)\n")
     (io_print_stdout m)
     (dbuf_free m)))
 

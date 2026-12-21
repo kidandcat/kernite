@@ -53570,7 +53570,7 @@ bool cli_is_kern_name(void) {
 
 void cli_print_version(void) {
     DynBuf_uint8_t m = DynBuf_uint8_t_new(64u);
-    buf_push_str(&m, (KnStr){(const uint8_t*)"kern 0.12.0 (Kernite self-hosted toolchain)\n", 44u});
+    buf_push_str(&m, (KnStr){(const uint8_t*)"kern 0.12.1 (Kernite self-hosted toolchain)\n", 44u});
     kn_write_buf(stdout, &m);
     free(m.data);
 }

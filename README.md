@@ -3,7 +3,7 @@
 [![CI](https://github.com/kidandcat/kernite/actions/workflows/ci.yml/badge.svg)](https://github.com/kidandcat/kernite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Kernite (`v0.12.0`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its unified self-hosted toolchain (`kern`, backward-compatible with `kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
+**Kernite (`v0.12.1`)** is a self-hosted, statically verified systems programming language combining **Quantitative Type Theory (QTT)** and **Mutable Value Semantics (MVS)**. Its unified self-hosted toolchain (`kern`, backward-compatible with `kernc`) compiles `.kn` source files to strict ISO C99 with zero garbage collector, zero reference counting, zero runtime overhead, and zero external dependencies.
 
 > **Case study & benchmarks:** [Rewriting a Production Rust Server in My Own Language](https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html) — head-to-head benchmarks of a real production game backend and deterministic simulator rewritten from Rust (Axum + Tokio + SQLx + SQLite) to pure Kernite.
 
@@ -13,7 +13,7 @@
 * **Self-hosted compiler & unified toolchain (`selfhost/`, 13 modules, 31,060 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
 * **Built-in standard library (`std/`, 32 modules, 33,513 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
 * **Type- & hardware-hardened constant-time cryptography (`(Secret T)`, `with_hardware_dit`, `asm_ct`, `E0901`)**: compile-time taint tracking rejects branching (`if`/`while`/`match`/`for`), memory indexing (`at`/`dbuf_get`/`arr_get`), division/modulo, secret shift counts, and implicit public leaks on `(Secret U8|U16|U32|U64)` and `(DynBuf (Secret U8))`, complemented by `(with_hardware_dit body...)` (ARMv8.4-A `PSTATE.DIT` `mrs`/`msr dit, #1` with LIFO restore on every exit including `return`/`break`/`continue`/`try`/`thread_trap`, `lfence` on `x86_64`, and pure C99 fallback), compile-time whitelisted ARM64 DIT `(asm_ct ...)` blocks (powering 5×51-bit `Field25519` `fe_mul`/`fe_sq`/`fe_cswap`/`fe_cmov` with zero heap and ~40–50× X25519 speedup), branchless `ct_barrier`/`ct_eq`/`ct_ne`/`ct_lt`/`ct_is_zero`/`ct_select`/`ct_cmov`, and DSE-immune `secure_zero`;
-* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **2,346,624 bytes**, SHA-256 `f521964e1330ec7aec252d46efcd56be07d607195d23eb02f054c3f071549150`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
+* **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **2,346,624 bytes**, SHA-256 `6541a037f625152ef5cd988ffb3601ff5f40c5ac8f8fe61c40380e8e03b14b35`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
 Core capabilities:
 
@@ -249,8 +249,8 @@ multi.kn:8:16: error[E0201]: unknown function or operation 'ad32'; did you mean 
 2 errors
 ```
 
-* `--json` outputs `{"version": 1, "ok": false, "file": ..., "error_count": N, "diagnostics": [...]}` with `code`, `severity`, `file`, `range.start`/`range.end`, `title`, `message`, `expected`, `found`, and `hint`.
-* `kernc explain <CODE|all>` documents every error code (`E0001`–`E0901`): `E0001` syntax, `E0002` malformed form, `E0101` import, `E0201` unknown name, `E0202` duplicate definition, `E0301` argument count, `E0401` type mismatch, `E0402` cannot infer, `E0501` proof, `E0502` termination, `E0503` match coverage, `E0504` logic rule, `E0601` linearity, `E0602` borrow conflict, `E0603` erased value at runtime, `E0701` ANF argument, `E0702` control flow, `E0801` declaration/typing rules, and `E0901` secret timing violation.
+* `--json` outputs `{"version": 1, "ok": false, "file": ..., "error_count": N, "diagnostics": [...]}` (plus `"warning_count": M` when warnings are emitted, with `ok: true` and `error_count: 0` when there are warnings only) with `code`, `severity`, `file`, `range.start`/`range.end`, `title`, `message`, `expected`, `found`, and `hint`.
+* `kernc explain <CODE|all>` documents every error/warning code (`E0001`–`E0901`, `W0001`): `E0001` syntax, `E0002` malformed form, `E0101` import, `E0201` unknown name, `E0202` duplicate definition, `E0301` argument count, `E0401` type mismatch, `E0402` cannot infer, `E0501` proof, `E0502` termination, `E0503` match coverage, `E0504` logic rule, `E0601` linearity, `E0602` borrow conflict, `E0603` erased value at runtime, `E0701` ANF argument, `E0702` control flow, `E0801` declaration/typing rules, `E0901` secret timing violation, and `W0001` misleading indentation (warning by default; promote to error with `-Werror`/`--werror` or suppress with `--no-warn-indent`; LSP severity `2`).
 * Module imports are deduplicated by both normalized path and file content.
 
 ### Agent and Editor Tooling
@@ -290,7 +290,7 @@ Emitted C99 uses fixed-width integer types (`uint8_t`..`uint64_t`, `int32_t`, `i
 
 * **Primary verified platforms**:
   * **macOS `arm64`** (Apple Clang): full 3-stage fixed point, `100/100` tests, strict warnings, **ASan+UBSan**, **TSan** (`0 data races` across 11 multithreaded suites including `dit_asm_ct_test`, `secret_ct_test`, `thread_trap_test`, `wss_test`, `compress_http_test`, `net_http_client_test`, `thread_test`, `defer_test`, `gen_fn_test`, `dbuf_borrow_test`, and `slice_bulk_test`), `-O2`/`-std=c99` hardware `PSTATE.DIT` `mrs`/`msr` + `Field25519` `asm_ct` branchless assembly & DSE-immune `secure_zero` verification, and `leaks --atExit` (`0 leaks`);
-  * **Linux `x86_64`** (GitHub Actions CI with both `gcc` and `clang`): `./bootstrap.sh` (`99/99`), strict warnings, canonical formatting check, and ThreadSanitizer (11 suites).
+  * **Linux `x86_64`** (GitHub Actions CI with both `gcc` and `clang`): `./bootstrap.sh` (`100/100`), strict warnings, canonical formatting check, and ThreadSanitizer (11 suites).
 * **Additional tested targets**: `android-arm64` (Android NDK ELF `.so` shared library via `--target android-arm64 --emit-lib`), `ios-arm64` (Xcode `iphoneos` SDK via `--target ios-arm64`), macOS `x86_64`, Linux `aarch64` (GCC/glibc), Linux `i386` (`ILP32`, musl), Linux `x86_64` (`LP64`, musl), and cross-compilation to `riscv64-linux-musl`, `arm-linux-musleabihf`, `s390x-linux-musl`, and `powerpc-linux-musleabihf`.
 
 ## Current Scope & Limitations
