@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=103
+TOTAL=104
 
 check_no_runtime() {
     local cfile="$1"
@@ -7583,6 +7583,134 @@ if grep -qE '<sys/mman\.h>|<arm_neon\.h>|<emmintrin\.h>' "$OUT_DIR/rp2040_guard.
     exit 1
 fi
 echo "  [103/$TOTAL] ok: mmap_simd_safety_neg (13 MVS/linearity/type/CT negatives, LSP ok+E0602, freestanding RP2040 guard)"
+
+# 104. bce: static Bounds Check Elimination (positive zero-check emit-C + runtime,
+#      negative conserved-check emit-C + exit-77 trap checks + thread_join_try).
+"$KERNC" test "$ROOT/tests/unit/bce_test.kn" -o "$OUT_DIR/ut_bce.c"
+compile_c "$OUT_DIR/ut_bce.c" "$OUT_DIR/ut_bce" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+bce_out="$(run_bin "$OUT_DIR/ut_bce")"
+bce_rc=$?
+set -e
+if [ "$bce_rc" -ne 0 ] || ! echo "$bce_out" | grep -Fxq "2 passed, 0 failed"; then
+    echo "FAIL: tests/unit/bce_test.kn (rc=$bce_rc):" >&2
+    echo "$bce_out" >&2
+    exit 1
+fi
+
+BCE_DIR="$OUT_DIR/bce_emit"
+mkdir -p "$BCE_DIR"
+cat > "$BCE_DIR/pos.kn" <<KN
+(struct BceCell (v U8))
+(fn pos_all (params (inout b (DynBuf U8)) (inout cb (DynBuf BceCell)) (w s (SliceMut U8)) (w str Str) (w v U32) (w u U8) (w mvec U8x16)) (ret U64)
+  (body
+    (var acc U64 0)
+    (let (w sn) (slice_len s))
+    (for (i 0..sn)
+      (slice_set s i (cast U8 (and32 i 255)))
+      (assign acc (add64 acc (cast U64 (slice_get s i)))))
+    (let (w bn) (dbuf_len b))
+    (for (j 0..bn)
+      (dbuf_set b j (cast U8 (and32 j 255)))
+      (assign acc (add64 acc (cast U64 (dbuf_get b j)))))
+    (let (w cbn) (dbuf_len cb))
+    (for (j2 0..cbn)
+      (set! (at cb j2) v (cast U8 (and32 j2 255)))
+      (assign acc (add64 acc (cast U64 (get (at cb j2) v)))))
+    (if (lt32 0 cbn)
+      (then
+        (dbuf_borrow_mut cb 0 p
+          (set! p v 1))
+        (dbuf_borrow_read cb 0 q
+          (assign acc (add64 acc (cast U64 (get q v)))))))
+    (let (w sl) (str_len str))
+    (for (k 0..sl)
+      (assign acc (add64 acc (cast U64 (str_get str k)))))
+    (if (andb (le32 v (add32 v 8)) (le32 (add32 v 8) sn))
+      (then
+        (slice_store_u64_le s v acc)
+        (assign acc (add64 acc (slice_load_u64_le s v)))))
+    (if (andb (le32 16 bn) (le32 v (sub32 bn 16)))
+      (then
+        (u8x16_store_dbuf b v mvec)
+        (let (w rv) (u8x16_load_dbuf b v))
+        (dbuf_store_u64_le b v acc)
+        (assign acc (add64 acc (add64 (dbuf_load_u64_le b v) (cast U64 (u8x16_sum rv)))))))
+    (if (andb (le32 v sn) (le32 16 (sub32 sn v)))
+      (then
+        (u8x16_store_slice s v mvec)
+        (let (w rv2) (u8x16_load_slice s v))
+        (assign acc (add64 acc (cast U64 (u8x16_sum rv2))))))
+    (if (eq32 sn 256)
+      (then
+        (assign acc (add64 acc (cast U64 (slice_get s (and32 v 255)))))
+        (assign acc (add64 acc (cast U64 (slice_get s (u8_to_u32 u)))))
+        (assign acc (add64 acc (cast U64 (slice_get s (mod32 v 256)))))
+        (assign acc (add64 acc (cast U64 (slice_get s (shr32 v 24)))))
+        (let (w mm) (u8x16_movemask mvec))
+        (if (ne32 mm 0)
+          (then (assign acc (add64 acc (cast U64 (slice_get s (ctz32 mm)))))))))
+    (var rem U32 sn)
+    (while (ge32 rem 16)
+      (let (w v1) (u8x16_load_slice s (sub32 rem 16)))
+      (assign acc (add64 acc (cast U64 (u8x16_sum v1))))
+      (assign rem (sub32 rem 16)))
+    (var pos U32 0)
+    (while (le32 64 (sub32 sn pos))
+      (let (w w0) (u8x16_load_slice s pos))
+      (let (w w1) (u8x16_load_slice s (add32 pos 48)))
+      (assign acc (add64 acc (cast U64 (u8x16_sum (u8x16_xor w0 w1)))))
+      (assign pos (add32 pos 64)))
+    (return acc)))
+(fn main (params) (ret U32) (body (return 0)))
+KN
+"$KERNC" build "$BCE_DIR/pos.kn" -o "$BCE_DIR/pos.c"
+compile_c "$BCE_DIR/pos.c" "$BCE_DIR/pos" "-Wextra -Wconversion -Wsign-conversion"
+pos_body="$(python3 -c "import sys; s=open(sys.argv[1]).read(); i=s.index('uint64_t pos_all('); j=s.index('\n}\n', i); print(s[i:j])" "$BCE_DIR/pos.c")"
+if echo "$pos_body" | grep -qE '_get\(|_set\(|_load_u64_le\(|_store_u64_le\(|_load_u8x16\(|_store_u8x16\(|_at_read\(|_at_mut\(|KN_TRAP\(|\.len \?'; then
+    echo "FAIL: pos_all still contains a runtime bounds check:" >&2
+    echo "$pos_body" >&2
+    exit 1
+fi
+if grep -v '^#define KN_TRAP()' "$BCE_DIR/pos.c" | grep -qE 'KN_TRAP\(|_get\(|_set\(|_load_u64_le\(|_store_u64_le\(|_load_u8x16\(|_store_u8x16\(|_at_read\(|_at_mut\('; then
+    echo "FAIL: pos.c emitted checked helper definitions even though pos_all has 0 checks" >&2
+    exit 1
+fi
+
+bce_neg_check() {
+    local name="$1" body="$2" want_pat="$3"
+    cat > "$BCE_DIR/$name.kn" <<KN
+(fn shrink (params (inout b (DynBuf U8))) (ret Unit) (body (dbuf_clear b)))
+(fn main (params) (ret U32)
+  (body
+$body))
+KN
+    "$KERNC" build "$BCE_DIR/$name.kn" -o "$BCE_DIR/$name.c"
+    if ! grep -qE "$want_pat" "$BCE_DIR/$name.c"; then
+        echo "FAIL: BCE unsafely eliminated check in $name (expected $want_pat)" >&2
+        cat "$BCE_DIR/$name.c" >&2
+        exit 1
+    fi
+    "$CC" -std=c99 -Wall -Werror -pedantic -O2 -D'KN_TRAP()=exit(77)' "$BCE_DIR/$name.c" -o "$BCE_DIR/$name"
+    set +e
+    run_bin "$BCE_DIR/$name" > /dev/null 2>&1
+    local rc=$?
+    set -e
+    if [ "$rc" -ne 77 ]; then
+        echo "FAIL: BCE negative $name expected exit 77, got $rc" >&2
+        exit 1
+    fi
+}
+bce_neg_check wrap '    (let (1 b) (dbuf_new U8 16)) (dbuf_resize b 16 1) (let (w i U32) 0xFFFFFFF0) (if (le32 (add32 i 16) (dbuf_len b)) (then (let (w v) (dbuf_get b i)) (dbuf_free b) (return (u8_to_u32 v)))) (dbuf_free b) (return 0)' '_get\('
+bce_neg_check udf '    (let (1 b) (dbuf_new U8 4)) (dbuf_resize b 4 1) (let (w n) (dbuf_len b)) (let (w i U32) 100) (if (le32 i (sub32 n 16)) (then (let (w v) (dbuf_get b i)) (dbuf_free b) (return (u8_to_u32 v)))) (dbuf_free b) (return 0)' '_get\('
+bce_neg_check stale_clr '    (let (1 b) (dbuf_new U8 8)) (dbuf_resize b 8 1) (if (lt32 3 (dbuf_len b)) (then (dbuf_clear b) (let (w v) (dbuf_get b 3)) (dbuf_free b) (return (u8_to_u32 v)))) (dbuf_free b) (return 0)' '_get\('
+bce_neg_check stale_io '    (let (1 b) (dbuf_new U8 8)) (dbuf_resize b 8 1) (if (lt32 2 (dbuf_len b)) (then (shrink (inout b)) (let (w v) (dbuf_get b 2)) (dbuf_free b) (return (u8_to_u32 v)))) (dbuf_free b) (return 0)' '_get\('
+bce_neg_check stale_br '    (let (1 b) (dbuf_new U8 8)) (dbuf_resize b 8 1) (if (eq32 (dbuf_len b) 8) (then (dbuf_clear b)) (else (dbuf_push b 2))) (let (w v) (dbuf_get b 4)) (dbuf_free b) (return (u8_to_u32 v))' '_get\('
+bce_neg_check stale_lp '    (let (1 b) (dbuf_new U8 8)) (dbuf_resize b 8 1) (let (w i U32) 3) (if (lt32 i (dbuf_len b)) (then (for (k 0..1) (dbuf_clear b)) (let (w v) (dbuf_get b i)) (dbuf_free b) (return (u8_to_u32 v)))) (dbuf_free b) (return 0)' '_get\('
+bce_neg_check mask_obo '    (let (1 b) (dbuf_new U8 255)) (dbuf_resize b 255 1) (let (w v U32) 255) (let (w r) (dbuf_get b (and32 v 255))) (dbuf_free b) (return (u8_to_u32 r))' '_get\('
+bce_neg_check wide15 '    (let (1 b) (dbuf_new U8 16)) (dbuf_resize b 16 1) (let (w n) (dbuf_len b)) (let (w v) (u8x16_load_dbuf b (sub32 n 15))) (dbuf_free b) (return (u8x16_sum v))' '_load_u8x16\('
+bce_neg_check sub_unguard '    (let (1 b) (dbuf_new U8 4)) (dbuf_resize b 4 1) (let (w n) (dbuf_len b)) (let (w i U32) 100) (if (le32 16 (sub32 n i)) (then (let (w v) (u8x16_load_dbuf b i)) (dbuf_free b) (return (u8x16_sum v)))) (dbuf_free b) (return 0)' '_load_u8x16\('
+echo "  [104/$TOTAL] ok: bce (0 checks in pos_all emit-c, 9 conserved-check exit-77 negatives, bce_test.kn)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

@@ -370,6 +370,24 @@
   (locals_cap U32)
   (bf_cap U32))
 
+; Static bounds-check elimination (BCE) SSA values, container places, and facts.
+(struct BcePlace
+  (root_uid U32)
+  (fstart U32)
+  (flen U32))
+
+(struct BceVal
+  (kind U32)
+  (a U32)
+  (b U32)
+  (c U32))
+
+(struct BceFact
+  (kind U32)
+  (a U32)
+  (b U32)
+  (c U32))
+
 ; ---- Main linear compiler state -------------------------------------------
 (struct Comp linear
   ; String pool & spans
@@ -586,7 +604,19 @@
   (mut_tys (DynBuf U32))
   (defer_mut_env Bool)
   (global_cnames (DynBuf U32))
-  (entry_sym (DynBuf U8)))
+  (entry_sym (DynBuf U8))
+  (bce_vals (DynBuf BceVal))
+  (bce_places (DynBuf BcePlace))
+  (bce_fields (DynBuf U32))
+  (bce_place_len (DynBuf U32))
+  (bce_local_vid (DynBuf U32))
+  (bce_local_uid (DynBuf U32))
+  (bce_facts (DynBuf BceFact))
+  (bce_uid_ctr U32)
+  (bce_last_vid U32)
+  (bce_last_len_vid U32)
+  (bce_preserve_len Bool)
+  (bce_in_place Bool))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -666,6 +696,13 @@
     (let (1 mut_tys) (dbuf_new U32 16))
     (let (1 global_cnames) (dbuf_new U32 256))
     (let (1 entry_sym) (dbuf_new U8 32))
+    (let (1 bce_vals) (dbuf_new BceVal 128))
+    (let (1 bce_places) (dbuf_new BcePlace 64))
+    (let (1 bce_fields) (dbuf_new U32 64))
+    (let (1 bce_place_len) (dbuf_new U32 64))
+    (let (1 bce_local_vid) (dbuf_new U32 128))
+    (let (1 bce_local_uid) (dbuf_new U32 128))
+    (let (1 bce_facts) (dbuf_new BceFact 128))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -701,7 +738,9 @@
         defers loop_defers false 4294967295 0 4294967295
         false 0 loop_trap_marks 0 0 0 mod_pool (Span 0 0) (Span 0 0) mod_entries
         slice_roots_tmp slice_extra_roots scope_mut_borrows
-        loop_start_stmts loop_break_inv loop_cont_inv mut_spans mut_tys false global_cnames entry_sym))
+        loop_start_stmts loop_break_inv loop_cont_inv mut_spans mut_tys false global_cnames entry_sym
+        bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
+        0 4294967295 4294967295 false false))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -728,7 +767,16 @@
         defers loop_defers _ _ _ _
         _ _ loop_trap_marks _ _ _ mod_pool _ _ mod_entries
         slice_roots_tmp slice_extra_roots scope_mut_borrows
-        loop_start_stmts loop_break_inv loop_cont_inv mut_spans mut_tys _ global_cnames entry_sym))
+        loop_start_stmts loop_break_inv loop_cont_inv mut_spans mut_tys _ global_cnames entry_sym
+        bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
+        _ _ _ _ _))
+    (dbuf_free bce_facts)
+    (dbuf_free bce_local_uid)
+    (dbuf_free bce_local_vid)
+    (dbuf_free bce_place_len)
+    (dbuf_free bce_fields)
+    (dbuf_free bce_places)
+    (dbuf_free bce_vals)
     (dbuf_free entry_sym)
     (dbuf_free global_cnames)
     (dbuf_free mut_tys)

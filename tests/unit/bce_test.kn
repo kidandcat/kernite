@@ -1,0 +1,385 @@
+; Unit tests for static Bounds Check Elimination (BCE):
+; positive fast-path coverage and adversarial/negative trap preservation.
+
+(import "../../std/thread.kn")
+
+(struct Cell
+  (value U8))
+
+(struct BufHolder linear
+  (buf (DynBuf U8))
+  (tag U32))
+
+(fn clear_holder_buf (params (inout b (DynBuf U8))) (ret Unit)
+  (body (dbuf_clear b)))
+
+(fn shrink_inout (params (inout b (DynBuf U8))) (ret Unit)
+  (body
+    (if (gt32 (dbuf_len b) 0) (then (dbuf_trunc b 0)))))
+
+(fn pos_slice_for (params (w s (Slice U8))) (ret U32)
+  (body
+    (let (w n) (slice_len s))
+    (var acc U32 0)
+    (for (i 0..n)
+      (assign acc (add32 acc (u8_to_u32 (slice_get s i)))))
+    (return acc)))
+
+(fn pos_dbuf_rw_and_at (params (inout b (DynBuf U8)) (inout cb (DynBuf Cell)) (w s (SliceMut U8))) (ret U32)
+  (body
+    (let (w n) (dbuf_len b))
+    (var acc U32 0)
+    (for (i 0..n)
+      (dbuf_set b i (cast U8 (and32 i 255)))
+      (assign acc (add32 acc (u8_to_u32 (dbuf_get b i)))))
+    (let (w cn) (dbuf_len cb))
+    (for (k 0..cn)
+      (set! (at cb k) value (cast U8 (and32 k 255)))
+      (assign acc (add32 acc (u8_to_u32 (get (at cb k) value)))))
+    (let (w sn) (slice_len s))
+    (for (j 0..sn)
+      (slice_set s j (cast U8 (and32 j 255)))
+      (assign acc (add32 acc (u8_to_u32 (slice_get s j)))))
+    (return acc)))
+
+(fn pos_borrow_and_str (params (inout b (DynBuf Cell)) (w s Str)) (ret U32)
+  (body
+    (var acc U32 0)
+    (let (w n) (dbuf_len b))
+    (if (lt32 0 n)
+      (then
+        (dbuf_borrow_mut b 0 p
+          (set! p value 0))
+        (dbuf_borrow_read b 0 q
+          (assign acc (add32 acc (u8_to_u32 (get q value)))))))
+    (let (w sl) (str_len s))
+    (for (i 0..sl)
+      (assign acc (add32 acc (u8_to_u32 (str_get s i)))))
+    (assign acc (add32 acc (u8_to_u32 (str_get "kern" 3))))
+    (return acc)))
+
+(fn pos_add_no_ovf_and_sub_no_udf (params (w s (Slice U8)) (w i U32)) (ret U64)
+  (body
+    (let (w n) (slice_len s))
+    (var acc U64 0)
+    (if (andb (le32 i (add32 i 8)) (le32 (add32 i 8) n))
+      (then (assign acc (add64 acc (slice_load_u64_le s i)))))
+    (if (andb (notb (ovf_add32 i 8)) (le32 (add32 i 8) n))
+      (then (assign acc (add64 acc (slice_load_u64_le s i)))))
+    (if (andb (le32 8 n) (le32 i (sub32 n 8)))
+      (then (assign acc (add64 acc (slice_load_u64_le s i)))))
+    (if (andb (le32 i n) (le32 8 (sub32 n i)))
+      (then (assign acc (add64 acc (slice_load_u64_le s i)))))
+    (return acc)))
+
+(fn pos_mask_shr_mod_u8_ctz (params (w tbl (Slice U8)) (w v U32) (w u U8) (w mvec U8x16)) (ret U32)
+  (body
+    (let (w n) (slice_len tbl))
+    (var acc U32 0)
+    (if (eq32 n 256)
+      (then
+        (assign acc (add32 acc (u8_to_u32 (slice_get tbl (and32 v 255)))))
+        (assign acc (add32 acc (u8_to_u32 (slice_get tbl (u8_to_u32 u)))))
+        (assign acc (add32 acc (u8_to_u32 (slice_get tbl (cast U32 u)))))
+        (assign acc (add32 acc (u8_to_u32 (slice_get tbl (mod32 v 256)))))
+        (assign acc (add32 acc (u8_to_u32 (slice_get tbl (shr32 v 24)))))
+        (let (w mm) (u8x16_movemask mvec))
+        (if (ne32 mm 0)
+          (then (assign acc (add32 acc (u8_to_u32 (slice_get tbl (ctz32 mm)))))))))
+    (return acc)))
+
+(fn pos_wide_dbuf_and_slice_rw (params (inout b (DynBuf U8)) (w s (SliceMut U8)) (w v U8x16) (w w64 U64)) (ret U64)
+  (body
+    (let (w bn) (dbuf_len b))
+    (var acc U64 0)
+    (if (ge32 bn 16)
+      (then
+        (u8x16_store_dbuf b 0 v)
+        (let (w rv) (u8x16_load_dbuf b 0))
+        (dbuf_store_u64_le b 0 w64)
+        (assign acc (add64 (dbuf_load_u64_le b 0) (cast U64 (u8x16_sum rv))))))
+    (let (w sn) (slice_len s))
+    (if (ge32 sn 16)
+      (then
+        (u8x16_store_slice s 0 v)
+        (let (w rv2) (u8x16_load_slice s 0))
+        (slice_store_u64_le s 0 w64)
+        (assign acc (add64 acc (add64 (slice_load_u64_le s 0) (cast U64 (u8x16_sum rv2)))))))
+    (return acc)))
+
+(fn pos_patterns_a_b_split_clamp (params (w s (SliceMut U8))) (ret U32)
+  (body
+    (let (w n) (slice_len s))
+    (var acc U32 0)
+    (var rem U32 n)
+    (while (ge32 rem 16)
+      (let (w v) (u8x16_load_slice s (sub32 rem 16)))
+      (assign acc (add32 acc (u8x16_sum v)))
+      (assign rem (sub32 rem 16)))
+    (var pos U32 0)
+    (while (le32 64 (sub32 n pos))
+      (let (w v0) (u8x16_load_slice s pos))
+      (let (w v1) (u8x16_load_slice s (add32 pos 16)))
+      (let (w v2) (u8x16_load_slice s (add32 pos 32)))
+      (let (w v3) (u8x16_load_slice s (add32 pos 48)))
+      (assign acc (add32 acc (u8x16_sum (u8x16_xor (u8x16_xor v0 v1) (u8x16_xor v2 v3)))))
+      (assign pos (add32 pos 64)))
+    (if (ge32 n 16)
+      (then
+        (slice_split_mut s 8 left right
+          (let (w l0) (slice_load_u64_le left 0))
+          (let (w r0) (slice_load_u64_le right 0))
+          (assign acc (add32 acc (cast U32 (xor64 l0 r0)))))))
+    (var ci U32 999)
+    (if (gt32 n 0)
+      (then
+        (if (ge32 ci n) (then (assign ci (sub32 n 1))))
+        (assign acc (add32 acc (u8_to_u32 (slice_get s ci))))))
+    (return acc)))
+
+(fn pos_new_push_resize (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (dbuf_push b 11)
+    (dbuf_push b 22)
+    (let (w x) (add32 (u8_to_u32 (dbuf_get b 0)) (u8_to_u32 (dbuf_get b 1))))
+    (dbuf_resize b 4 3)
+    (let (w y) (add32 (u8_to_u32 (dbuf_get b 2)) (u8_to_u32 (dbuf_get b 3))))
+    (dbuf_free b)
+    (return (add32 x y))))
+
+(fn test_bce_positive (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U8 256))
+    (dbuf_resize b 256 0)
+    (for (i 0..256)
+      (dbuf_set b i (cast U8 (and32 i 255))))
+    (let (w s) (dbuf_as_slice (read b)))
+    (let (w p1) (pos_slice_for s))
+    (if (ne32 p1 32640) (then (dbuf_free b) (return false)))
+    (let (w p2) (pos_add_no_ovf_and_sub_no_udf s 0))
+    (if (eq64 p2 0) (then (dbuf_free b) (return false)))
+    (let (w p3) (pos_mask_shr_mod_u8_ctz s 257 9 (u8x16_splat 0)))
+    (if (ne32 p3 20) (then (dbuf_free b) (return false)))
+    (let (w p4) (pos_new_push_resize))
+    (if (ne32 p4 39) (then (dbuf_free b) (return false)))
+    (let (1 b3) (dbuf_new U8 256))
+    (dbuf_resize b3 256 7)
+    (let (w p5) (pos_patterns_a_b_split_clamp (dbuf_as_slice_mut (inout b3))))
+    (dbuf_free b3)
+    (if (eq32 p5 0) (then (dbuf_free b) (return false)))
+    (let (1 b2) (dbuf_new U8 256))
+    (dbuf_resize b2 256 3)
+    (let (w p6) (pos_wide_dbuf_and_slice_rw (inout b) (dbuf_as_slice_mut (inout b2)) (u8x16_splat 5) 0x0102030405060708))
+    (if (eq64 p6 0) (then (dbuf_free b2) (dbuf_free b) (return false)))
+    (let (1 cbuf) (dbuf_new Cell 4))
+    (dbuf_push cbuf (Cell 7))
+    (let (w p7) (pos_dbuf_rw_and_at (inout b) (inout cbuf) (dbuf_as_slice_mut (inout b2))))
+    (dbuf_free b2)
+    (if (eq32 p7 0) (then (dbuf_free cbuf) (dbuf_free b) (return false)))
+    (let (w p8) (pos_borrow_and_str (inout cbuf) "abc"))
+    (dbuf_free cbuf)
+    (dbuf_free b)
+    (return (eq32 p8 404))))
+
+; --- Adversarial / negative trap tests ---
+
+(fn neg_wraparound (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 16))
+    (dbuf_resize b 16 1)
+    (let (w i U32) 0xFFFFFFF0)
+    (if (le32 (add32 i 16) (dbuf_len b))
+      (then
+        (let (w v) (dbuf_get b i))
+        (dbuf_free b)
+        (return (u8_to_u32 v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_underflow (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (dbuf_resize b 4 1)
+    (let (w n) (dbuf_len b))
+    (let (w i U32) 100)
+    (if (le32 i (sub32 n 16))
+      (then
+        (let (w v) (dbuf_get b i))
+        (dbuf_free b)
+        (return (u8_to_u32 v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_stale_after_clear (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (dbuf_resize b 8 1)
+    (if (lt32 3 (dbuf_len b))
+      (then
+        (dbuf_clear b)
+        (let (w v) (dbuf_get b 3))
+        (dbuf_free b)
+        (return (u8_to_u32 v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_stale_after_trunc (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (dbuf_resize b 8 1)
+    (if (lt32 5 (dbuf_len b))
+      (then
+        (dbuf_trunc b 2)
+        (let (w v) (dbuf_get b 5))
+        (dbuf_free b)
+        (return (u8_to_u32 v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_stale_after_pop (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (dbuf_resize b 4 1)
+    (let (w last) (sub32 (dbuf_len b) 1))
+    (let (w _) (dbuf_pop b))
+    (let (w v) (dbuf_get b last))
+    (dbuf_free b)
+    (return (u8_to_u32 v))))
+
+(fn neg_stale_after_inout (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (dbuf_resize b 8 1)
+    (if (lt32 2 (dbuf_len b))
+      (then
+        (shrink_inout (inout b))
+        (let (w v) (dbuf_get b 2))
+        (dbuf_free b)
+        (return (u8_to_u32 v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_stale_after_branch (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (dbuf_resize b 8 1)
+    (let (w flag) (eq32 (dbuf_len b) 8))
+    (if flag
+      (then (dbuf_clear b))
+      (else (dbuf_push b 2)))
+    (let (w v) (dbuf_get b 4))
+    (dbuf_free b)
+    (return (u8_to_u32 v))))
+
+(fn neg_stale_after_loop (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (dbuf_resize b 8 1)
+    (let (w i U32) 3)
+    (if (lt32 i (dbuf_len b))
+      (then
+        (for (k 0..1)
+          (dbuf_clear b))
+        (let (w v) (dbuf_get b i))
+        (dbuf_free b)
+        (return (u8_to_u32 v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_outer_field_branch_intern (params) (ret U32)
+  (body
+    (let (1 hb) (dbuf_new U8 4))
+    (dbuf_resize hb 4 9)
+    (let (1 h) (BufHolder hb 0))
+    (let (w flag) (eq32 (get h tag) 1))
+    (if flag
+      (then (dbuf_resize (field h buf) 16 1))
+      (else (dbuf_push (field h buf) 2)))
+    (let (w v) (dbuf_get (field h buf) 10))
+    (unpack h (fb _))
+    (dbuf_free fb)
+    (return (u8_to_u32 v))))
+
+(fn neg_mask_off_by_one (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 255))
+    (dbuf_resize b 255 1)
+    (let (w v U32) 255)
+    (let (w r) (dbuf_get b (and32 v 255)))
+    (dbuf_free b)
+    (return (u8_to_u32 r))))
+
+(fn neg_wide_load_15 (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 16))
+    (dbuf_resize b 16 1)
+    (let (w n) (dbuf_len b))
+    (let (w v) (u8x16_load_dbuf b (sub32 n 15)))
+    (dbuf_free b)
+    (return (u8x16_sum v))))
+
+(fn neg_wide_load_7 (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 8))
+    (dbuf_resize b 8 1)
+    (let (w n) (dbuf_len b))
+    (let (w v) (dbuf_load_u64_le b (sub32 n 7)))
+    (dbuf_free b)
+    (return (cast U32 v))))
+
+(fn neg_unguarded_sub_len (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (dbuf_resize b 4 1)
+    (let (w n) (dbuf_len b))
+    (let (w i U32) 100)
+    (if (le32 16 (sub32 n i))
+      (then
+        (let (w v) (u8x16_load_dbuf b i))
+        (dbuf_free b)
+        (return (u8x16_sum v))))
+    (dbuf_free b)
+    (return 0)))
+
+(fn neg_for_shadow_bound (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 4))
+    (dbuf_resize b 4 5)
+    (let (w i U32) 2)
+    (var acc U32 0)
+    (for (i 0..i)
+      (assign acc (add32 acc (u8_to_u32 (dbuf_get b i)))))
+    (dbuf_free b)
+    (return acc)))
+
+(fn test_bce_negative_traps (params) (ret Bool)
+  (body
+    (let (1 h1) (thread_spawn neg_wraparound))
+    (match (thread_join_try h1) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h2) (thread_spawn neg_underflow))
+    (match (thread_join_try h2) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h3) (thread_spawn neg_stale_after_clear))
+    (match (thread_join_try h3) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h4) (thread_spawn neg_stale_after_trunc))
+    (match (thread_join_try h4) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h5) (thread_spawn neg_stale_after_pop))
+    (match (thread_join_try h5) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h6) (thread_spawn neg_stale_after_inout))
+    (match (thread_join_try h6) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h7) (thread_spawn neg_stale_after_branch))
+    (match (thread_join_try h7) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h8) (thread_spawn neg_stale_after_loop))
+    (match (thread_join_try h8) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h9) (thread_spawn neg_outer_field_branch_intern))
+    (match (thread_join_try h9) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h10) (thread_spawn neg_mask_off_by_one))
+    (match (thread_join_try h10) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h11) (thread_spawn neg_wide_load_15))
+    (match (thread_join_try h11) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h12) (thread_spawn neg_wide_load_7))
+    (match (thread_join_try h12) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (let (1 h13) (thread_spawn neg_unguarded_sub_len))
+    (match (thread_join_try h13) ((JoinOk _) (return false)) ((JoinTrapped _)))
+    (if (ne32 (neg_for_shadow_bound) 10) (then (return false)))
+    (return true)))
