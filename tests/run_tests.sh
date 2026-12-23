@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=100
+TOTAL=103
 
 check_no_runtime() {
     local cfile="$1"
@@ -7448,6 +7448,141 @@ if [ "$rc" -ne 0 ] || [ -s "$MI/neg_clean.err" ]; then
     exit 1
 fi
 echo "  [100/$TOTAL] ok: misleading_indentation (W0001 on for/while/then/else/match/defer/thread_scope/import, JSON, -Werror, --no-warn-indent, explain, LSP, 0 false positives)"
+
+# 101. u64_mmap_test: unaligned portable U64 load/store, ctz32/ctz64/popcount32, read-only Mmap + thread_scope + drop glue + trap unwind
+unit_suite 101 u64_mmap_test "6 passed, 0 failed" "u64_mmap (unaligned LE U64 load/store, OOB traps, ctz32/ctz64/popcount32, read-only Mmap, empty/missing/dir, thread_scope, drop glue, trap unwind)"
+
+# 102. simd_u8x16_test: 128-bit SIMD U8x16 verified on BOTH native backend (NEON/SSE2) AND ISO C99 scalar fallback
+unit_suite 102 simd_u8x16_test "6 passed, 0 failed" "simd_u8x16 native (NEON/SSE2 backend, all 21 ops, unsigned edges, movemask, unaligned, struct/var/DynBuf/Fn/secure_zero, OOB traps)"
+"$KERNC" test "$ROOT/tests/unit/simd_u8x16_test.kn" -o "$OUT_DIR/ut_simd_scalar.c"
+compile_c "$OUT_DIR/ut_simd_scalar.c" "$OUT_DIR/ut_simd_scalar" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition -pedantic -DKN_SIMD_SCALAR=1"
+simd_sc_out="$(run_bin "$OUT_DIR/ut_simd_scalar")"
+case "$simd_sc_out" in
+    *"6 passed, 0 failed"*) ;;
+    *) echo "FAIL: simd_u8x16_test scalar fallback:" >&2; echo "$simd_sc_out" >&2; exit 1 ;;
+esac
+echo "  [102b/$TOTAL] ok: simd_u8x16 scalar fallback (-DKN_SIMD_SCALAR=1 ISO C99, 6 passed, 0 failed)"
+
+# 103. mmap_simd_safety_neg: MVS/linearity/type/CT safety negatives, LSP check, and freestanding isolation
+assert_fails mmap_unclosed '(fn main (params) (ret U32) (body
+  (let (1 p) (dbuf_new U8 4))
+  (let (1 m) (mmap_open_read (read p)))
+  (dbuf_free p)
+  (return (mmap_len (read m)))))' "never consumed"
+assert_fails mmap_consume '(fn main (params) (ret U32) (body
+  (let (1 p) (dbuf_new U8 4))
+  (let (1 m) (mmap_open_read (read p)))
+  (dbuf_free p)
+  (consume m)
+  (return 0)))' "cannot use consume on a Mmap"
+assert_fails mmap_slice_after_close '(fn main (params) (ret U32) (body
+  (let (1 p) (dbuf_new U8 4))
+  (let (1 m) (mmap_open_read (read p)))
+  (dbuf_free p)
+  (let (w s) (mmap_as_slice (read m)))
+  (mmap_close m)
+  (return (slice_len s))))' "invalidated or moved"
+assert_fails mmap_return_local_slice '(fn bad (params) (ret (Slice U8)) (body
+  (let (1 p) (dbuf_new U8 4))
+  (let (1 m) (mmap_open_read (read p)))
+  (dbuf_free p)
+  (let (w s) (mmap_as_slice (read m)))
+  (mmap_close m)
+  (return s)))
+(fn main (params) (ret U32) (body (return 0)))' "cannot return Slice"
+assert_fails mmap_slice_unscoped_spawn '(fn worker (params (w s (Slice U8))) (ret U32) (body (return (slice_len s))))
+(fn main (params) (ret U32) (body
+  (let (1 p) (dbuf_new U8 4))
+  (let (1 m) (mmap_open_read (read p)))
+  (dbuf_free p)
+  (let (w s) (mmap_as_slice (read m)))
+  (let (1 h) (thread_spawn worker s))
+  (let (w r) (thread_join h))
+  (mmap_close m)
+  (return r)))' "unscoped thread"
+assert_fails mmap_close_in_scope '(fn reader (params (read m Mmap)) (ret U32) (body (return (mmap_len (read m)))))
+(fn main (params) (ret U32) (body
+  (let (1 p) (dbuf_new U8 4))
+  (let (1 m) (mmap_open_read (read p)))
+  (dbuf_free p)
+  (var r U32 0)
+  (thread_scope ((read m))
+    (let (1 h) (scope_spawn reader (read m)))
+    (mmap_close m)
+    (assign r (thread_join h)))
+  (return r)))' "immutably borrowed"
+assert_fails slice_store_u64_immut '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U8 16))
+  (dbuf_resize (inout b) 16 0)
+  (let (1 s) (dbuf_as_slice (read b)))
+  (slice_store_u64_le s 0 (cast U64 1))
+  (dbuf_free b)
+  (return 0)))' "mutable (SliceMut U8)"
+assert_fails u8x16_store_immut '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U8 16))
+  (dbuf_resize (inout b) 16 0)
+  (let (1 s) (dbuf_as_slice (read b)))
+  (u8x16_store_slice s 0 (u8x16_zero))
+  (dbuf_free b)
+  (return 0)))' "mutable (SliceMut U8)"
+assert_fails slice_load_u64_wrong_elem '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_resize (inout b) 4 0)
+  (let (w s) (dbuf_as_slice (read b)))
+  (let (w v) (slice_load_u64_le s 0))
+  (dbuf_free b)
+  (return (cast U32 v))))' "type mismatch"
+assert_fails u8x16_load_wrong_elem '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U32 4))
+  (dbuf_resize (inout b) 4 0)
+  (let (w s) (dbuf_as_slice (read b)))
+  (let (w v) (u8x16_load_slice s 0))
+  (dbuf_free b)
+  (return (u8x16_sum v))))' "type mismatch"
+assert_fails secret_off_slice_load_u64 '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U8 16))
+  (dbuf_resize (inout b) 16 0)
+  (let (w s) (dbuf_as_slice (read b)))
+  (let (w sec (Secret U32)) (secret_wrap 0))
+  (let (w v) (slice_load_u64_le s sec))
+  (dbuf_free b)
+  (return (cast U32 v))))' "secret timing violation"
+assert_fails secret_off_u8x16_load '(fn main (params) (ret U32) (body
+  (let (1 b) (dbuf_new U8 16))
+  (dbuf_resize (inout b) 16 0)
+  (let (w s) (dbuf_as_slice (read b)))
+  (let (w sec (Secret U32)) (secret_wrap 0))
+  (let (w v) (u8x16_load_slice s sec))
+  (dbuf_free b)
+  (return (u8x16_sum v))))' "secret timing violation"
+assert_fails secret_lane_u8x16_extract '(fn main (params) (ret U32) (body
+  (let (w sec (Secret U32)) (secret_wrap 0))
+  (return (cast U32 (u8x16_extract (u8x16_zero) sec)))))' "secret timing violation"
+
+# LSP diagnostics check on valid and invalid Mmap/U8x16 documents
+MS_LSP="$OUT_DIR/mmap_simd_lsp"
+mkdir -p "$MS_LSP"
+MS_OK_TEXT='(fn main (params) (ret U32)\n  (body\n    (let (w v) (u8x16_splat 1))\n    (let (1 p) (dbuf_new U8 0))\n    (let (1 m) (mmap_open_read (read p)))\n    (dbuf_free p)\n    (let (w n) (mmap_len (read m)))\n    (mmap_close m)\n    (return (add32 n (u8x16_sum v)))))'
+MS_BAD_TEXT='(fn main (params) (ret U32)\n  (body\n    (let (1 p) (dbuf_new U8 0))\n    (let (1 m) (mmap_open_read (read p)))\n    (dbuf_free p)\n    (let (w s) (mmap_as_slice (read m)))\n    (mmap_close m)\n    (return (slice_len s))))'
+{
+    lsp_msg '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+    lsp_msg '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://$MS_LSP/ok.kn\",\"languageId\":\"kernite\",\"version\":1,\"text\":\"$MS_OK_TEXT\"}}}"
+    lsp_msg "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://$MS_LSP/bad.kn\",\"languageId\":\"kernite\",\"version\":1,\"text\":\"$MS_BAD_TEXT\"}}}"
+    lsp_msg '{"jsonrpc":"2.0","id":2,"method":"shutdown"}'
+    lsp_msg '{"jsonrpc":"2.0","method":"exit"}'
+} > "$MS_LSP/in.bin"
+"$KERNC" lsp < "$MS_LSP/in.bin" > "$MS_LSP/out.bin"
+grep -q 'ok.kn","diagnostics":\[\]' "$MS_LSP/out.bin" || { echo "FAIL: LSP reported unexpected diagnostic on valid Mmap/U8x16" >&2; cat "$MS_LSP/out.bin" >&2; exit 1; }
+grep -q '"code":"E0602"' "$MS_LSP/out.bin" || { echo "FAIL: LSP missed E0602 on use-after-mmap_close" >&2; cat "$MS_LSP/out.bin" >&2; exit 1; }
+
+# Freestanding emission guard: RP2040 app must not pull in mmap/NEON/SSE2 headers
+"$KERNC" build "$ROOT/examples/embedded/rp2040/rp2040_app.kn" -o "$OUT_DIR/rp2040_guard.c"
+if grep -qE '<sys/mman\.h>|<arm_neon\.h>|<emmintrin\.h>' "$OUT_DIR/rp2040_guard.c"; then
+    echo "FAIL: freestanding rp2040_app.c unexpectedly included mmap or SIMD headers" >&2
+    exit 1
+fi
+echo "  [103/$TOTAL] ok: mmap_simd_safety_neg (13 MVS/linearity/type/CT negatives, LSP ok+E0602, freestanding RP2040 guard)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

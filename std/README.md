@@ -25,7 +25,7 @@ Pure Kernite standard library (**32 modules, 33,513 lines**) with no `extern` ca
 | [`map.kn`](map.kn) | 914 | `result.kn`, `str.kn` | `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) with open addressing and compaction |
 | [`json.kn`](json.kn) | 1,568 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors (`F64` + O(1) iterators), and compact/pretty serializer |
 | [`io.kn`](io.kn) | 192 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
-| [`fs.kn`](fs.kn) | 357 | `result.kn`, `str.kn` | Linear `(Res File)`, read/write/append/copy/remove/rename, and path utilities |
+| [`fs.kn`](fs.kn) | 383 | `result.kn`, `str.kn` | Linear `(Res File)`, `(Res Mmap)` read-only memory-mapped files (`fs_mmap_open_str`/`buf`, `fs_mmap_close`, `mmap_as_slice`), read/write/append/copy/remove/rename, and path utilities |
 | [`crypto.kn`](crypto.kn) | 1,882 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `(Secret T)` `crypto_ct_eq`/`crypto_ct_eq_secret`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (`ct_select`) + AEAD (RFC 8439) with `secure_zero` |
 | [`sha512.kn`](sha512.kn) | 473 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 180-4 SHA-512 and SHA-384, `(with_hardware_dit ...)` HMAC-SHA-512 and HMAC-SHA-384 (RFC 4231) on native `U64` |
 | [`aes.kn`](aes.kn) | 801 | `result.kn`, `str.kn` *(zero-stdio/POSIX)* | FIPS 197 AES-128 and AES-256 (block + key expansion) and `(with_hardware_dit ...)` NIST SP 800-38D GHASH + AES-128/256-GCM |

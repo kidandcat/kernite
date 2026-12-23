@@ -304,6 +304,9 @@
       (TmSocket
         (let (w v) (mk_val (inout c) VlSocket 0 0 0 0))
         (return v))
+      (TmMmap
+        (let (w v) (mk_val (inout c) VlMmap 0 0 0 0))
+        (return v))
       (TmDynBuf
         (let (w av) (core_eval (inout c) env a))
         (let (w v) (mk_val (inout c) VlDynBuf av 0 0 0))
@@ -344,6 +347,9 @@
         (return v))
       (TmF64
         (let (w v) (mk_val (inout c) VlF64 0 0 0 0))
+        (return v))
+      (TmU8x16
+        (let (w v) (mk_val (inout c) VlU8x16 0 0 0 0))
         (return v))
       (TmLit
         (let (w v) (mk_val (inout c) VlLit a b cc 0))
@@ -992,6 +998,7 @@
       (VlStr (let (w t) (mk_term (inout c) TmStr 0 0 0 0)) (return t))
       (VlFile (let (w t) (mk_term (inout c) TmFile 0 0 0 0)) (return t))
       (VlSocket (let (w t) (mk_term (inout c) TmSocket 0 0 0 0)) (return t))
+      (VlMmap (let (w t) (mk_term (inout c) TmMmap 0 0 0 0)) (return t))
       (VlDynBuf
         (let (w qa) (core_quote (inout c) d a))
         (let (w t) (mk_term (inout c) TmDynBuf qa 0 0 0))
@@ -1027,6 +1034,7 @@
       (VlInt (let (w t) (mk_term (inout c) TmInt a 0 0 0)) (return t))
       (VlF32 (let (w t) (mk_term (inout c) TmF32 0 0 0 0)) (return t))
       (VlF64 (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return t))
+      (VlU8x16 (let (w t) (mk_term (inout c) TmU8x16 0 0 0 0)) (return t))
       (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
       (VlBoolLit (let (w t) (mk_term (inout c) TmBoolLit a 0 0 0)) (return t))
       (VlStrLit (let (w t) (mk_term (inout c) TmStrLit a 0 0 0)) (return t))
@@ -1402,11 +1410,13 @@
       (VlInt (match tb (VlInt (return (eq32 aa ab))) (_ (return false))))
       (VlF32 (match tb (VlF32 (return true)) (_ (return false))))
       (VlF64 (match tb (VlF64 (return true)) (_ (return false))))
+      (VlU8x16 (match tb (VlU8x16 (return true)) (_ (return false))))
       (VlBool (match tb (VlBool (return true)) (_ (return false))))
       (VlUnit (match tb (VlUnit (return true)) (_ (return false))))
       (VlStr (match tb (VlStr (return true)) (_ (return false))))
       (VlFile (match tb (VlFile (return true)) (_ (return false))))
       (VlSocket (match tb (VlSocket (return true)) (_ (return false))))
+      (VlMmap (match tb (VlMmap (return true)) (_ (return false))))
       (VlTT (match tb (VlTT (return true)) (_ (return false))))
       (VlRefl (match tb (VlRefl (return true)) (_ (return false))))
       (VlNil (match tb (VlNil (return true)) (_ (return false))))
@@ -1806,6 +1816,7 @@
       (TmStr (buf_push_str (inout dst) "Str"))
       (TmFile (buf_push_str (inout dst) "File"))
       (TmSocket (buf_push_str (inout dst) "Socket"))
+      (TmMmap (buf_push_str (inout dst) "Mmap"))
       (TmDynBuf
         (buf_push_str (inout dst) "(DynBuf ")
         (show_term_to_buf (read c) a (inout names) (inout dst))
@@ -1841,6 +1852,7 @@
       (TmInt (buf_push_str (inout dst) (int_kind_name a)))
       (TmF32 (buf_push_str (inout dst) "F32"))
       (TmF64 (buf_push_str (inout dst) "F64"))
+      (TmU8x16 (buf_push_str (inout dst) "U8x16"))
       (TmLit
         (if (ne32 cc 0) (then (dbuf_push dst '-')))
         (buf_push_u64 (inout dst) b a))

@@ -61,6 +61,32 @@
   (body
     (io_close f)))
 
+; ---- Read-only memory-mapped files (Mmap) ----------------------------------
+
+(fn res_mmap_free (params (1 r (Res Mmap))) (ret Unit)
+  (body
+    (match r
+      ((Ok m) (mmap_close m))
+      ((Err _)))))
+
+(fn fs_mmap_open_buf (params (read path (DynBuf U8))) (ret (Res Mmap))
+  (body
+    (let (1 m) (mmap_open_read path))
+    (if (mmap_is_valid (read m))
+      (then (return (Ok m)))
+      (else (mmap_close m) (return (Err ErrIo))))))
+
+(fn fs_mmap_open_str (params (w path Str)) (ret (Res Mmap))
+  (body
+    (let (1 pb) (buf_from_str path))
+    (let (1 r) (fs_mmap_open_buf (read pb)))
+    (dbuf_free pb)
+    (return r)))
+
+(fn fs_mmap_close (params (1 m Mmap)) (ret Unit)
+  (body
+    (mmap_close m)))
+
 (fn fs_read_byte (params (inout f File)) (ret (Opt U8))
   (body
     (let (w ch) (io_read_byte f))

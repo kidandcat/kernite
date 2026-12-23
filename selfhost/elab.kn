@@ -507,13 +507,17 @@
 
 (fn record_slice_op (params (inout c Comp) (w elem_ct_sp U32) (w is_mut Bool) (w kind U32)) (ret U32)
   (body
-    ; kind: 0 = get, 1 = set (mut only), 2 = sub, 3 = as_bytes, 4 = to_read (mut only)
+    ; kind: 0=get, 1=set, 2=sub, 3=as_bytes, 4=to_read, 5=load_u64_le, 6=store_u64_le, 7=load_u8x16, 8=store_u8x16
     (let (w sl_sp) (record_slice (inout c) elem_ct_sp is_mut))
     (var suf Str "_get")
     (if (eq32 kind 1) (then (assign suf "_set")))
     (if (eq32 kind 2) (then (assign suf "_sub")))
     (if (eq32 kind 3) (then (assign suf "_as_bytes")))
     (if (eq32 kind 4) (then (assign suf "_to_read")))
+    (if (eq32 kind 5) (then (assign suf "_load_u64_le")))
+    (if (eq32 kind 6) (then (assign suf "_store_u64_le")))
+    (if (eq32 kind 7) (then (assign suf "_load_u8x16")))
+    (if (eq32 kind 8) (then (assign suf "_store_u8x16")))
     (if (dbuf_helper_claim (inout c) sl_sp suf)
       (then
         (let (1 tmp) (dbuf_new U8 384))
@@ -575,6 +579,42 @@
             (buf_push_str (inout tmp) " s) {\n    ")
             (span_push_to (read c) (inout tmp) rsl)
             (buf_push_str (inout tmp) " r;\n    r.data = s.data;\n    r.len = s.len;\n    return r;\n}\n\n")))
+        (if (eq32 kind 5)
+          (then
+            (set! c u64_mem_used (or32 (get c u64_mem_used) 1))
+            (set! c used_string_h true)
+            (buf_push_str (inout tmp) "static inline uint64_t ")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) "_load_u64_le(")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) " s, uint32_t off) {\n    if (s.len < 8u || off > s.len - 8u) KN_TRAP();\n    return kn_load_u64_le_ptr(s.data + off);\n}\n\n")))
+        (if (eq32 kind 6)
+          (then
+            (set! c u64_mem_used (or32 (get c u64_mem_used) 2))
+            (set! c used_string_h true)
+            (buf_push_str (inout tmp) "static inline void ")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) "_store_u64_le(")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) " s, uint32_t off, uint64_t v) {\n    if (s.len < 8u || off > s.len - 8u) KN_TRAP();\n    kn_store_u64_le_ptr(s.data + off, v);\n}\n\n")))
+        (if (eq32 kind 7)
+          (then
+            (set! c simd_used (or32 (get c simd_used) 9))
+            (set! c used_string_h true)
+            (buf_push_str (inout tmp) "static inline KnU8x16 ")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) "_load_u8x16(")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) " s, uint32_t off) {\n    if (s.len < 16u || off > s.len - 16u) KN_TRAP();\n    return kn_u8x16_load_ptr(s.data + off);\n}\n\n")))
+        (if (eq32 kind 8)
+          (then
+            (set! c simd_used (or32 (get c simd_used) 17))
+            (set! c used_string_h true)
+            (buf_push_str (inout tmp) "static inline void ")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) "_store_u8x16(")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) " s, uint32_t off, KnU8x16 v) {\n    if (s.len < 16u || off > s.len - 16u) KN_TRAP();\n    kn_u8x16_store_ptr(s.data + off, v);\n}\n\n")))
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp)))
     (return sl_sp)))
@@ -618,6 +658,10 @@
     (if k4 (then (return "_take")) (else))
     (if (eq32 kind 5) (then (return "_at_mut")))
     (if (eq32 kind 6) (then (return "_at_read")))
+    (if (eq32 kind 7) (then (return "_load_u64_le")))
+    (if (eq32 kind 8) (then (return "_store_u64_le")))
+    (if (eq32 kind 9) (then (return "_load_u8x16")))
+    (if (eq32 kind 10) (then (return "_store_u8x16")))
     (return "_trunc")))
 
 ; Bounds-checked accessors. kind: 0 = get, 1 = set, 2 = pop, 3 = trunc,
@@ -638,6 +682,10 @@
     (let (w k_take) (eq32 kind 4))
     (let (w k_at_mut) (eq32 kind 5))
     (let (w k_at_read) (eq32 kind 6))
+    (let (w k_lu64) (eq32 kind 7))
+    (let (w k_su64) (eq32 kind 8))
+    (let (w k_l16) (eq32 kind 9))
+    (let (w k_s16) (eq32 kind 10))
     (let (1 tmp) (dbuf_new U8 256))
     (buf_push_str (inout tmp) "static inline ")
     (if k_get
@@ -704,6 +752,42 @@
         (buf_push_str (inout tmp) "_at_read(const ")
         (span_push_to (read c) (inout tmp) name_sp)
         (buf_push_str (inout tmp) "* b, uint32_t i) {\n    if (i >= b->len) KN_TRAP();\n    return &b->data[i];\n}\n\n")))
+    (if k_lu64
+      (then
+        (set! c u64_mem_used (or32 (get c u64_mem_used) 1))
+        (set! c used_string_h true)
+        (buf_push_str (inout tmp) "uint64_t ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_load_u64_le(const ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t off) {\n    if (b->len < 8u || off > b->len - 8u) KN_TRAP();\n    return kn_load_u64_le_ptr(b->data + off);\n}\n\n")))
+    (if k_su64
+      (then
+        (set! c u64_mem_used (or32 (get c u64_mem_used) 2))
+        (set! c used_string_h true)
+        (buf_push_str (inout tmp) "void ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_store_u64_le(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t off, uint64_t v) {\n    if (b->len < 8u || off > b->len - 8u) KN_TRAP();\n    kn_store_u64_le_ptr(b->data + off, v);\n}\n\n")))
+    (if k_l16
+      (then
+        (set! c simd_used (or32 (get c simd_used) 9))
+        (set! c used_string_h true)
+        (buf_push_str (inout tmp) "KnU8x16 ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_load_u8x16(const ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t off) {\n    if (b->len < 16u || off > b->len - 16u) KN_TRAP();\n    return kn_u8x16_load_ptr(b->data + off);\n}\n\n")))
+    (if k_s16
+      (then
+        (set! c simd_used (or32 (get c simd_used) 17))
+        (set! c used_string_h true)
+        (buf_push_str (inout tmp) "void ")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_store_u8x16(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t off, KnU8x16 v) {\n    if (b->len < 16u || off > b->len - 16u) KN_TRAP();\n    kn_u8x16_store_ptr(b->data + off, v);\n}\n\n")))
     (buf_push_buf (inout (field c helpers_c)) (read tmp))
     (dbuf_free tmp)
     (return name_sp)))
@@ -1533,11 +1617,13 @@
       (VlInt (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlF32 (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlF64 (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlU8x16 (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlBool (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlUnit (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlStr (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlFile (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlSocket (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlMmap (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlStruct (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlEnum (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlDynBuf
@@ -2435,6 +2521,8 @@
       (then (let (w t) (mk_term (inout c) TmF32 0 0 0 0)) (return (InferRes t vtype))))
     (if (span_eq_str (read c) sp "F64")
       (then (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return (InferRes t vtype))))
+    (if (span_eq_str (read c) sp "U8x16")
+      (then (let (w t) (mk_term (inout c) TmU8x16 0 0 0 0)) (return (InferRes t vtype))))
     (let (w i5) (span_eq_str (read c) sp "Bool"))
     (if i5
       (then (let (w t) (mk_term (inout c) TmBool 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
@@ -2455,6 +2543,8 @@
     (if i8s
       (then (let (w t) (mk_term (inout c) TmSocket 0 0 0 0)) (let (w r) (InferRes t vtype)) (return r))
       (else))
+    (if (span_eq_str (read c) sp "Mmap")
+      (then (let (w t) (mk_term (inout c) TmMmap 0 0 0 0)) (return (InferRes t vtype))))
     (let (w i9) (span_eq_str (read c) sp "Z"))
     (if i9
       (then
