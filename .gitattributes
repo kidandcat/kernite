@@ -1,0 +1,13 @@
+# Generated C99 bootstrap seed: hide from language stats and collapse diffs
+bootstrap/kernc.c linguist-generated=true
+
+# Highlight .kn as S-expressions (Scheme) on GitHub without misreporting repo as "Scheme"
+# (linguist-detectable=false excludes from language stats while keeping diffs expanded)
+*.kn linguist-language=Scheme linguist-detectable=false
+
+# Keep test harness, helper scripts, examples, and benchmark harnesses from skewing language stats
+bootstrap.sh linguist-detectable=false
+tests/** linguist-detectable=false
+tools/** linguist-detectable=false
+benchmarks/** linguist-detectable=false
+examples/** linguist-detectable=false

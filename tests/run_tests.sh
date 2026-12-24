@@ -160,6 +160,14 @@ if grep -Eq "h_ok|Lt|refl" "$OUT_DIR/set_pixel.c"; then
     echo "FAIL: erased proof symbols leaked into set_pixel.c" >&2
     exit 1
 fi
+if ! head -n 3 "$OUT_DIR/set_pixel.c" | grep -Fq "No heap, no GC, no reference counting, no external runtime library."; then
+    echo "FAIL: set_pixel.c missing zero-heap banner" >&2
+    exit 1
+fi
+if grep -Eq "<stdlib\.h>|malloc" "$OUT_DIR/set_pixel.c"; then
+    echo "FAIL: set_pixel.c unexpectedly emitted <stdlib.h> or malloc" >&2
+    exit 1
+fi
 echo "  [3/$TOTAL] ok: example_set_pixel_erases_proofs -> exit 7 (zero runtime)"
 
 # 4. example_proofs_check_and_vanish
@@ -375,6 +383,14 @@ cat << 'EOF' > "$OUT_DIR/dynbuf_fields.kn"
     (return s3)))
 EOF
 build_and_run dynbuf_fields "$OUT_DIR/dynbuf_fields.kn" 22 0
+if ! head -n 3 "$OUT_DIR/dynbuf_fields.c" | grep -Fq "No GC, no reference counting, no external runtime library."; then
+    echo "FAIL: dynbuf_fields.c missing heap-using banner" >&2
+    exit 1
+fi
+if head -n 3 "$OUT_DIR/dynbuf_fields.c" | grep -Fq "No heap"; then
+    echo "FAIL: dynbuf_fields.c falsely claimed No heap" >&2
+    exit 1
+fi
 echo "  [14/$TOTAL] ok: linear_enum_and_dynbuf_and_field_borrows_run -> exit 22"
 
 # 15. mutual_recursion_while_break_continue_run

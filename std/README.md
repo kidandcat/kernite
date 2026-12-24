@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**32 modules, 33,513 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**32 modules, 33,539 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -16,7 +16,7 @@ Pure Kernite standard library (**32 modules, 33,513 lines**) with no `extern` ca
 
 ---
 
-## Modules (32 modules, 33,513 lines)
+## Modules (32 modules, 33,539 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|

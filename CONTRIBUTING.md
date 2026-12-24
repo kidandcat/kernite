@@ -16,7 +16,7 @@ From the repository root, run the full three-stage self-hosting bootstrap and te
 ./bootstrap.sh
 ```
 
-This compiles `bootstrap/kernc.c` into `build/stage0`, compiles `selfhost/kernc.kn` twice (`stage1` and `stage2`), checks that `stage1.c == stage2.c == bootstrap/kernc.c` byte for byte, and runs all 97 test groups in `tests/run_tests.sh`.
+This compiles `bootstrap/kernc.c` into `build/stage0`, compiles `selfhost/kernc.kn` twice (`stage1` and `stage2`), checks that `stage1.c == stage2.c == bootstrap/kernc.c` byte for byte, and runs all 104 test groups in `tests/run_tests.sh`.
 
 To run only the test suite against an existing compiler binary:
 
@@ -42,7 +42,7 @@ All `.kn` files under `selfhost/`, `std/`, `examples/`, and `tests/unit/` must f
 
 ```sh
 # Check formatting
-./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn tests/unit/*.kn
+./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn examples/embedded/*/*.kn examples/kgrep/*.kn tests/unit/*.kn benchmarks/*/*.kn
 
 # Rewrite in place
 ./build/stage2 fmt -w path/to/file.kn

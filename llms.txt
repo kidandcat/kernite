@@ -37,11 +37,13 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 
 ## Optional
 
-- [selfhost/](selfhost/): the self-hosted compiler and unified `kern` CLI (13 modules, 31,060 lines of Kernite), the largest body of idiomatic code
+- [selfhost/](selfhost/): the self-hosted compiler and unified `kern` CLI (14 modules, 34,073 lines of Kernite), the largest body of idiomatic code
 - [tests/unit/std_str_test.kn](tests/unit/std_str_test.kn): native unit tests run with `kernc test`
 - [tests/unit/defer_test.kn](tests/unit/defer_test.kn), [tests/unit/gen_fn_test.kn](tests/unit/gen_fn_test.kn), [tests/unit/dbuf_borrow_test.kn](tests/unit/dbuf_borrow_test.kn), [tests/unit/for_range_test.kn](tests/unit/for_range_test.kn), and [tests/unit/const_named_test.kn](tests/unit/const_named_test.kn): v0.9.0 ergonomics (`defer`, generic `fn`s, `(at buf i)`/`dbuf_borrow_*`, range `for`, `const`, named structs/unpack)
 - [tests/unit/db_overflow_vacuum_test.kn](tests/unit/db_overflow_vacuum_test.kn) and [tests/unit/net_http_client_test.kn](tests/unit/net_http_client_test.kn): v0.10.0 storage (>4 KB overflow rows/KV, freelist reuse, `db_vacuum`, crash durability, metrics) and networking (`SO_RCVTIMEO`/`SO_SNDTIMEO`, `ConnTracker`, full HTTP/HTTPS client)
 - [docs/ui.md](docs/ui.md) and [examples/ui_demo/](examples/ui_demo/): `std/ui` + `std/ui_sw` pure Kernite UI architecture, `DrawCmd` + `UiEvent` contract, and isolated Sokol Metal demo
 - [tests/unit/server_prims_test.kn](tests/unit/server_prims_test.kn) and [tests/unit/math3d_test.kn](tests/unit/math3d_test.kn): `io_rename`, `time_now_mono_us`, `asin`/`acos`/`tan`, `os_getpid`/`os_pid_alive`, `std/json` `F64` & iterators, IEEE 754 `f32`/`f16` LE pack/unpack, `Vec2`/`Vec3`/`Quat`
 - [tests/unit/ui_test.kn](tests/unit/ui_test.kn), [tests/unit/f32_test.kn](tests/unit/f32_test.kn), [tests/unit/slice_bulk_test.kn](tests/unit/slice_bulk_test.kn), and [tests/unit/embedded_test.kn](tests/unit/embedded_test.kn): UI multitouch/`safe_area`/`dpi_scale`, `F32`, zero-copy `Slice`/`SliceMut`, and embedded firmware tests
-- [tests/run_tests.sh](tests/run_tests.sh): full 100-group test suite
+- [benchmarks/README.md](benchmarks/README.md): reproducible microbenchmarks (`levenshtein`, `100m-rows`, `deflate`, `json`, `vt`) and [examples/kgrep/BENCHMARK.md](examples/kgrep/BENCHMARK.md)
+- [tests/unit/u64_mmap_test.kn](tests/unit/u64_mmap_test.kn), [tests/unit/simd_u8x16_test.kn](tests/unit/simd_u8x16_test.kn), and [tests/unit/bce_test.kn](tests/unit/bce_test.kn): unaligned `U64` load/store, read-only `Mmap`, portable `U8x16` SIMD, and static BCE tests
+- [tests/run_tests.sh](tests/run_tests.sh): full 104-group test suite

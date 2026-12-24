@@ -31,7 +31,7 @@ jobs:
             build/stage2.c -o build/stage2_strict
 
       - name: Verify canonical formatting
-        run: ./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn examples/embedded/*/*.kn tests/unit/*.kn
+        run: ./build/stage2 fmt --check selfhost/*.kn std/*.kn examples/*.kn examples/embedded/*/*.kn examples/kgrep/*.kn tests/unit/*.kn benchmarks/*/*.kn
 
       - name: Verify multithreading tests under ThreadSanitizer
         run: |

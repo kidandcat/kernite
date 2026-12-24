@@ -14,7 +14,7 @@ Kernite compiles directly to strict, warning-free **C99** with **zero runtime li
 
 ### Customizing `KN_TRAP()`
 
-Bounds/allocation/overflow traps call `KN_TRAP()`, which defaults to `abort()`. Any firmware host can override it before including or compiling the generated C99 file:
+Bounds/allocation/overflow traps call `KN_TRAP()`, which defaults to `abort()`. Any firmware host can override it before including or compiling the generated C99 file (**note: any custom `KN_TRAP()` override must be `noreturn`** — halt, reset, or `abort()` — because generated checks assume execution never falls through past `KN_TRAP()`):
 
 ```c
 /* ESP-IDF example */
