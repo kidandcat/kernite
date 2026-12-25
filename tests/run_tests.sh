@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=104
+TOTAL=105
 
 check_no_runtime() {
     local cfile="$1"
@@ -4892,7 +4892,7 @@ if [ "$lsp_rc" -ne 0 ]; then
     echo "FAIL: kernc lsp should exit 0 after shutdown + exit (rc=$lsp_rc)" >&2
     exit 1
 fi
-for want in '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1,"save":true},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}' \
+for want in '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1,"save":true},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true,"completionProvider":{"triggerCharacters":["(","\"",":","/"]},"referencesProvider":true}' \
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"$LSP_URI\",\"diagnostics\":[]}}" \
             '{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```kernite\n; Adds one.\n(fn inc (params (w x U32)) (ret U32))\n```"}}}' \
             '{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```kernite\n; Doubles.\n(fn dbl (params (w x U32)) (ret U32))\n```"}}}' \
@@ -7727,6 +7727,462 @@ bce_neg_check mask_obo '    (let (1 b) (dbuf_new U8 255)) (dbuf_resize b 255 1) 
 bce_neg_check wide15 '    (let (1 b) (dbuf_new U8 16)) (dbuf_resize b 16 1) (let (w n) (dbuf_len b)) (let (w v) (u8x16_load_dbuf b (sub32 n 15))) (dbuf_free b) (return (u8x16_sum v))' '_load_u8x16\('
 bce_neg_check sub_unguard '    (let (1 b) (dbuf_new U8 4)) (dbuf_resize b 4 1) (let (w n) (dbuf_len b)) (let (w i U32) 100) (if (le32 16 (sub32 n i)) (then (let (w v) (u8x16_load_dbuf b i)) (dbuf_free b) (return (u8x16_sum v)))) (dbuf_free b) (return 0)' '_load_u8x16\('
 echo "  [104/$TOTAL] ok: bce (0 checks in pos_all emit-c, 9 conserved-check exit-77 negatives, bce_test.kn)"
+
+# 105. lsp_completion_references: `kernc lsp` protocol tests for
+#      textDocument/completion (locals, scoping, shadowing, decls, variants,
+#      struct fields including generic/named/unpack/incomplete buffers, import
+#      module paths, live unsaved edits) and textDocument/references (locals,
+#      for-range sub-tokens, struct fields without cross-struct collision,
+#      top-level/variant/const across disk + open unsaved buffers,
+#      includeDeclaration true/false, UTF-16/UTF-8, strict framing).
+if command -v python3 >/dev/null 2>&1; then
+    LSP105_DIR="$OUT_DIR/lsp_proj"
+    rm -rf "$LSP105_DIR"
+    mkdir -p "$LSP105_DIR/sub"
+    python3 - "$KERNC" "$LSP105_DIR" "$OUT_DIR/lsp_105_in.bin" "$OUT_DIR/lsp_105_out.bin" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import urllib.parse
+from collections import Counter
+
+kernc, proj_dir, in_log, out_log = sys.argv[1:5]
+proj_dir = os.path.realpath(proj_dir)
+
+def to_uri(path):
+    return "file://" + urllib.parse.quote(path, safe="/-._~")
+
+def write_file(rel, content):
+    full = os.path.join(proj_dir, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w", encoding="utf-8") as f:
+        f.write(content)
+    return full
+
+write_file("kern.mod", "module example.com/lspproj\n\nkern 0.13\n")
+
+geom_src = "\n".join([
+    "(const ORIGIN_X U32 10)",
+    "(struct Vec2 (vx U32) (vy U32))",
+    "(struct Rect (vx U32) (vw U32))",
+    "(struct (Box T) (inner T))",
+    "(enum Color (Red) (Rgb U8 U8 U8))",
+    "; Adds two Vec2 values.",
+    "(fn vec_add (params (w a Vec2) (w b Vec2)) (ret Vec2)",
+    "  (body",
+    "    (return (Vec2 (add32 (get a vx) (get b vx)) (add32 (get a vy) (get b vy))))))",
+    "(fn (wrap_box T) (params (w x T)) (ret (Box T))",
+    "  (body",
+    "    (return (Box x))))",
+    "",
+])
+geom_path = write_file("geom.kn", geom_src)
+
+sub_src = "\n".join([
+    "(fn sub_scale (params (w x U32)) (ret U32)",
+    "  (body",
+    "    (return (mul32 x 2))))",
+    "",
+])
+sub_path = write_file("sub/helper.kn", sub_src)
+
+other_src = "\n".join([
+    '(import "geom.kn")',
+    "; mentions vec_add and ORIGIN_X in comment",
+    "(fn other_use (params (w p Vec2) (w r Rect)) (ret U32)",
+    "  (body",
+    '    (let (w txt) "vec_add ORIGIN_X Red")',
+    "    (let (w q) (vec_add p p))",
+    "    (var rr Rect r)",
+    "    (set! rr vx 9)",
+    "    (let (w c Color) Red)",
+    "    (return (add32 (add32 (get q vx) (get rr vx)) ORIGIN_X))))",
+    "(fn shadow_fn (params (w vec_add U32)) (ret U32)",
+    "  (body",
+    "    (let (w vx U32) 3)",
+    "    (return (add32 vec_add vx))))",
+    "",
+])
+other_path = write_file("other.kn", other_src)
+
+app_src = "\n".join([
+    '(import "geom.kn")',
+    '(import "sub/helper.kn")',
+    "(fn use_loop (params (w limit U32)) (ret U32)",
+    "  (body",
+    "    (var acc U32 0)",
+    "    (for (i 0..limit)",
+    "      (assign acc (add32 acc i)))",
+    "    (return acc)))",
+    "(fn other_loop (params (w limit U32)) (ret U32)",
+    "  (body",
+    "    (return limit)))",
+    "(fn demo (params (w v Vec2) (w r Rect)) (ret U32)",
+    "  (body",
+    "    (let (w local_early U32) 1)",
+    "    (if (gt32 local_early 0)",
+    "      (then",
+    "        (let (w only_then U32) 2)",
+    "        (let (w _t U32) only_then))",
+    "      (else",
+    "        (let (w only_else U32) 3)",
+    "        (let (w _e U32) only_else)))",
+    "    (let (w v2) (vec_add v (Vec2 :vx ORIGIN_X :vy 2)))",
+    "    (var mv Vec2 v2)",
+    "    (set! mv vx 5)",
+    "    (let (w b (Box Vec2)) (wrap_box v2))",
+    "    (let (w bx) (get (field b inner) vx))",
+    "    (let (w off) (offset_of Vec2 vx))",
+    "    (let (w c Color) Red)",
+    "    (let (w sc) (sub_scale bx))",
+    "    (let (w vx U32) 7)",
+    "    (let (w u_src Vec2) mv)",
+    "    (unpack u_src (:vx ux :vy uy))",
+    "    (let (w late_local U32) 9)",
+    "    (return (add32 (add32 (add32 ux uy) (add32 sc off)) (add32 vx (add32 late_local (get r vx)))))))",
+    '(fn utf_fn (params (w v Vec2)) (ret U32) (body (let (w s) "é😀") (return (get v vx))))',
+    "(fn main (params) (ret U32) (body (return 0)))",
+    "",
+])
+app_path = write_file("app.kn", app_src)
+
+def frame(obj):
+    raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw
+
+def read_all_framed(data):
+    msgs = []
+    pos = 0
+    while pos < len(data):
+        sep = data.find(b"\r\n\r\n", pos)
+        assert sep != -1, f"missing header separator at {pos}"
+        hdr = data[pos:sep].decode("ascii")
+        assert hdr.lower().startswith("content-length:"), f"bad header: {hdr!r}"
+        size = int(hdr.split(":", 1)[1].strip())
+        body_start = sep + 4
+        body_end = body_start + size
+        assert body_end <= len(data), f"truncated body at {pos}: need {size}, have {len(data) - body_start}"
+        body = data[body_start:body_end].decode("utf-8")
+        msgs.append(json.loads(body))
+        pos = body_end
+    return msgs
+
+def line_col_of(text, needle, occurrence=0, utf8=False):
+    start = 0
+    idx = -1
+    for _ in range(occurrence + 1):
+        idx = text.find(needle, start)
+        assert idx != -1, f"needle {needle!r} (#{occurrence}) not found"
+        start = idx + 1
+    ln = text.count("\n", 0, idx)
+    ls = text.rfind("\n", 0, idx) + 1
+    pref = text[ls:idx]
+    if utf8:
+        col = len(pref.encode("utf-8"))
+    else:
+        col = len(pref.encode("utf-16-le")) // 2
+    return ln, col
+
+def run_session(reqs, save_paths=None):
+    payload = b"".join(frame(r) for r in reqs)
+    if save_paths:
+        with open(save_paths[0], "wb") as f:
+            f.write(payload)
+    proc = subprocess.run([kernc, "lsp"], input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    assert proc.stderr == b"", f"unexpected stderr from kernc lsp: {proc.stderr!r}"
+    if save_paths:
+        with open(save_paths[1], "wb") as f:
+            f.write(proc.stdout)
+    return proc.returncode, read_all_framed(proc.stdout)
+
+def by_id(msgs):
+    return {m["id"]: m for m in msgs if "id" in m}
+
+def item_map(resp):
+    r = resp["result"]
+    assert "items" in r and isinstance(r["items"], list), resp
+    return {it["label"]: it for it in r["items"]}
+
+def loc_set(resp, texts_by_uri, utf8=False):
+    out = set()
+    for loc in resp["result"]:
+        uri = loc["uri"]
+        rng = loc["range"]
+        txt = texts_by_uri[uri]
+        lines = txt.split("\n")
+        l1, c1 = rng["start"]["line"], rng["start"]["character"]
+        l2, c2 = rng["end"]["line"], rng["end"]["character"]
+        assert l1 == l2, f"multi-line ref range: {loc}"
+        raw_line = lines[l1]
+        if utf8:
+            bline = raw_line.encode("utf-8")
+            tok = bline[c1:c2].decode("utf-8")
+        else:
+            u16 = raw_line.encode("utf-16-le")
+            tok = u16[c1 * 2 : c2 * 2].decode("utf-16-le")
+        out.add((os.path.basename(urllib.parse.unquote(uri[7:])), l1, c1, tok))
+    return out
+
+proj_uri = to_uri(proj_dir)
+app_uri = to_uri(app_path)
+geom_uri = to_uri(geom_path)
+other_uri = to_uri(other_path)
+sub_uri = to_uri(sub_path)
+texts = {app_uri: app_src, geom_uri: geom_src, other_uri: other_src, sub_uri: sub_src}
+
+reqs = []
+nid = 1
+def req(method, params):
+    global nid
+    i = nid
+    nid += 1
+    reqs.append({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
+    return i
+
+def notif(method, params):
+    reqs.append({"jsonrpc": "2.0", "method": method, "params": params})
+
+def make_comp_doc(base, line_idx, new_line, col_char):
+    lines = base.split("\n")
+    lines[line_idx] = new_line
+    return "\n".join(lines), line_idx, col_char
+
+id_init = req("initialize", {"rootUri": proj_uri, "capabilities": {"general": {"positionEncodings": ["utf-16"]}}})
+notif("initialized", {})
+notif("textDocument/didOpen", {"textDocument": {"uri": app_uri, "languageId": "kernite", "version": 1, "text": app_src}})
+
+else_doc_uri = to_uri(os.path.join(proj_dir, "comp_scope.kn"))
+else_lines = app_src.split("\n")
+else_idx = [i for i, l in enumerate(else_lines) if "(let (w _e U32)" in l][0]
+else_src, el_l, el_c = make_comp_doc(app_src, else_idx, "        (let (w _e U32) only_e", len("        (let (w _e U32) only_e"))
+notif("textDocument/didOpen", {"textDocument": {"uri": else_doc_uri, "languageId": "kernite", "version": 1, "text": else_src}})
+id_comp_else = req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": el_l, "character": el_c}})
+
+gen_src, gen_l, gen_c = make_comp_doc(app_src, else_idx, "        (let (w _e U32) )", len("        (let (w _e U32) "))
+notif("textDocument/didChange", {"textDocument": {"uri": else_doc_uri, "version": 2}, "contentChanges": [{"text": gen_src}]})
+id_comp_gen = req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": gen_l, "character": gen_c}})
+
+loop_idx = [i for i, l in enumerate(else_lines) if "(assign acc (add32 acc i))" in l][0]
+loop_src, lp_l, lp_c = make_comp_doc(app_src, loop_idx, "      (assign acc (add32 acc ", len("      (assign acc (add32 acc "))
+notif("textDocument/didChange", {"textDocument": {"uri": else_doc_uri, "version": 3}, "contentChanges": [{"text": loop_src}]})
+id_comp_loop = req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": lp_l, "character": lp_c}})
+
+def field_comp(doc_ver, line_match, new_line, cursor_marker="|"):
+    idx = [i for i, l in enumerate(else_lines) if line_match in l][0]
+    col = new_line.index(cursor_marker)
+    clean_line = new_line.replace(cursor_marker, "")
+    src, l, c = make_comp_doc(app_src, idx, clean_line, col)
+    notif("textDocument/didChange", {"textDocument": {"uri": else_doc_uri, "version": doc_ver}, "contentChanges": [{"text": src}]})
+    return req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": l, "character": c}})
+
+id_cf_vec = field_comp(4, "(let (w v2)", "    (let (w v2) (get v |))")
+id_cf_rect = field_comp(5, "(let (w v2)", "    (let (w v2) (get r v|))")
+id_cf_gen = field_comp(6, "(let (w bx)", "    (let (w bx) (get (field b inner) |))")
+id_cf_set = field_comp(7, "(set! mv vx 5)", "    (set! mv | 5)")
+id_cf_fld = field_comp(8, "(let (w bx)", "    (let (w bx) (field b |))")
+id_cf_off = field_comp(9, "(let (w off)", "    (let (w off) (offset_of Vec2 |))")
+id_cf_ctor = field_comp(10, "(let (w v2)", "    (let (w v2) (Vec2 :|))")
+id_cf_unp = field_comp(11, "(unpack u_src", "    (unpack u_src (:|))")
+
+inc_src = "\n".join(app_src.split("\n")[:22] + ["    (let (w z) (get v v"])
+notif("textDocument/didChange", {"textDocument": {"uri": else_doc_uri, "version": 12}, "contentChanges": [{"text": inc_src}]})
+id_cf_inc = req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": 22, "character": len("    (let (w z) (get v v")}})
+
+inc_loc_src = "\n".join(app_src.split("\n")[:14] + ["    (add32 local_e"])
+notif("textDocument/didChange", {"textDocument": {"uri": else_doc_uri, "version": 13}, "contentChanges": [{"text": inc_loc_src}]})
+id_cl_inc = req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": 14, "character": len("    (add32 local_e")}})
+
+cmt_src = '; hello\n(let (w x) "world")\n'
+cmt_uri = to_uri(os.path.join(proj_dir, "cmt.kn"))
+notif("textDocument/didOpen", {"textDocument": {"uri": cmt_uri, "languageId": "kernite", "version": 1, "text": cmt_src}})
+id_c_cmt = req("textDocument/completion", {"textDocument": {"uri": cmt_uri}, "position": {"line": 0, "character": 5}})
+id_c_str = req("textDocument/completion", {"textDocument": {"uri": cmt_uri}, "position": {"line": 1, "character": 15}})
+
+def imp_comp(ver, text_line, marker="|"):
+    col = text_line.index(marker)
+    clean = text_line.replace(marker, "")
+    src = clean + "\n" + "\n".join(app_src.split("\n")[1:])
+    notif("textDocument/didChange", {"textDocument": {"uri": else_doc_uri, "version": ver}, "contentChanges": [{"text": src}]})
+    return req("textDocument/completion", {"textDocument": {"uri": else_doc_uri}, "position": {"line": 0, "character": col}})
+
+id_ci_root = imp_comp(14, '(import "|")')
+id_ci_sub = imp_comp(15, '(import "sub/|")')
+id_ci_std = imp_comp(16, '(import "std/st|")')
+notif("textDocument/didClose", {"textDocument": {"uri": else_doc_uri}})
+
+va_l, va_c = line_col_of(app_src, "vec_add")
+id_ref_va_inc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": va_l, "character": va_c + 2}, "context": {"includeDeclaration": True}})
+id_ref_va_exc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": va_l, "character": va_c + 2}, "context": {"includeDeclaration": False}})
+
+v2_l, v2_c = line_col_of(app_src, "Vec2")
+id_ref_v2_inc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": v2_l, "character": v2_c + 1}, "context": {"includeDeclaration": True}})
+
+rd_l, rd_c = line_col_of(app_src, "Red")
+id_ref_red_inc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": rd_l, "character": rd_c + 1}, "context": {"includeDeclaration": True}})
+
+ox_l, ox_c = line_col_of(app_src, "ORIGIN_X")
+id_ref_ox_inc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": ox_l, "character": ox_c + 2}, "context": {"includeDeclaration": True}})
+
+lim_l, lim_c = line_col_of(app_src, "limit", 0)
+id_ref_lim_inc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": lim_l, "character": lim_c + 1}, "context": {"includeDeclaration": True}})
+id_ref_lim_exc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": lim_l, "character": lim_c + 1}, "context": {"includeDeclaration": False}})
+
+vx_l, vx_c = line_col_of(app_src, "vx", 0)
+id_ref_vx_inc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": vx_l, "character": vx_c + 1}, "context": {"includeDeclaration": True}})
+id_ref_vx_exc = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": vx_l, "character": vx_c + 1}, "context": {"includeDeclaration": False}})
+
+# Find `vx` inside utf_fn specifically
+utf_fn_idx = app_src.index('(fn utf_fn')
+utf_vx_idx = app_src.index('(get v vx)', utf_fn_idx) + len('(get v ')
+utf_l = app_src.count('\n', 0, utf_vx_idx)
+utf_ls = app_src.rfind('\n', 0, utf_vx_idx) + 1
+utf_c = len(app_src[utf_ls:utf_vx_idx].encode('utf-16-le')) // 2
+assert "é😀" in app_src.split("\n")[utf_l]
+id_ref_utf16 = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": utf_l, "character": utf_c + 1}, "context": {"includeDeclaration": False}})
+
+geom_mod_src = geom_src + "(fn fresh_fn (params (w z U32)) (ret U32) (body (return z)))\n"
+notif("textDocument/didOpen", {"textDocument": {"uri": geom_uri, "languageId": "kernite", "version": 1, "text": geom_src}})
+notif("textDocument/didChange", {"textDocument": {"uri": geom_uri, "version": 2}, "contentChanges": [{"text": geom_mod_src}]})
+live_lines = app_src.split("\n")
+live_idx = [i for i, l in enumerate(live_lines) if "(let (w late_local U32)" in l][0]
+live_app_src, lv_l, lv_c = make_comp_doc(app_src, live_idx, "    (let (w late_local U32) (fresh_", len("    (let (w late_local U32) (fresh_"))
+notif("textDocument/didChange", {"textDocument": {"uri": app_uri, "version": 2}, "contentChanges": [{"text": live_app_src}]})
+id_comp_live = req("textDocument/completion", {"textDocument": {"uri": app_uri}, "position": {"line": lv_l, "character": lv_c}})
+
+live_app_ref = app_src.replace("(return 0)", "(let (w _z) (vec_add (Vec2 1 2) (Vec2 3 4))) (return 0)")
+notif("textDocument/didChange", {"textDocument": {"uri": app_uri, "version": 3}, "contentChanges": [{"text": live_app_ref}]})
+id_ref_va_live = req("textDocument/references", {"textDocument": {"uri": app_uri}, "position": {"line": va_l, "character": va_c + 2}, "context": {"includeDeclaration": False}})
+
+id_shut = req("shutdown", None)
+notif("exit", None)
+
+rc, msgs = run_session(reqs, save_paths=(in_log, out_log))
+assert rc == 0, f"expected exit 0 after shutdown+exit, got {rc}"
+M = by_id(msgs)
+
+caps = M[id_init]["result"]["capabilities"]
+assert caps["referencesProvider"] is True, caps
+assert caps["completionProvider"]["triggerCharacters"] == ["(", '"', ":", "/"], caps
+
+it_else = item_map(M[id_comp_else])
+assert "only_else" in it_else, it_else
+assert "only_then" not in it_else, it_else
+assert "late_local" not in it_else, it_else
+assert it_else["only_else"]["kind"] == 6, it_else["only_else"]
+
+it_gen = item_map(M[id_comp_gen])
+for sym, kind in [
+    ("local_early", 6), ("v", 6), ("Vec2", 22), ("Rect", 22), ("Box", 22),
+    ("Color", 13), ("Red", 20), ("Rgb", 20), ("ORIGIN_X", 21),
+    ("vec_add", 3), ("sub_scale", 3), ("wrap_box", 3), ("add32", 3),
+]:
+    assert sym in it_gen, f"missing {sym} in general completion: {sorted(it_gen)[:40]}"
+    assert it_gen[sym]["kind"] == kind, f"bad kind for {sym}: {it_gen[sym]}"
+assert "only_then" not in it_gen and "late_local" not in it_gen
+assert "geom.kn" in it_gen["vec_add"]["detail"], it_gen["vec_add"]
+assert "helper.kn" in it_gen["sub_scale"]["detail"], it_gen["sub_scale"]
+
+loop_items = M[id_comp_loop]["result"]["items"]
+loop_labels = [it["label"] for it in loop_items]
+assert len(loop_labels) == len(set(loop_labels)), f"duplicate labels: {loop_labels}"
+assert "i" in loop_labels and "acc" in loop_labels and "limit" in loop_labels, loop_labels
+
+assert set(item_map(M[id_cf_vec])) == {"vx", "vy"}, item_map(M[id_cf_vec])
+assert item_map(M[id_cf_vec])["vx"]["kind"] == 5
+assert set(item_map(M[id_cf_rect])) == {"vx", "vw"}, item_map(M[id_cf_rect])
+assert set(item_map(M[id_cf_gen])) == {"vx", "vy"}, item_map(M[id_cf_gen])
+assert set(item_map(M[id_cf_set])) == {"vx", "vy"}, item_map(M[id_cf_set])
+assert set(item_map(M[id_cf_fld])) == {"inner"}, item_map(M[id_cf_fld])
+assert set(item_map(M[id_cf_off])) == {"vx", "vy"}, item_map(M[id_cf_off])
+it_ctor = item_map(M[id_cf_ctor])
+assert set(it_ctor) == {":vx", ":vy"}, it_ctor
+assert "textEdit" in it_ctor[":vx"] and it_ctor[":vx"]["textEdit"]["newText"] == ":vx", it_ctor[":vx"]
+it_unp = item_map(M[id_cf_unp])
+assert set(it_unp) == {":vx", ":vy"}, it_unp
+assert "textEdit" in it_unp[":vx"], it_unp[":vx"]
+assert set(item_map(M[id_cf_inc])) == {"vx", "vy"}, item_map(M[id_cf_inc])
+assert "local_early" in item_map(M[id_cl_inc]), item_map(M[id_cl_inc])
+assert M[id_c_cmt]["result"]["items"] == [], M[id_c_cmt]
+assert M[id_c_str]["result"]["items"] == [], M[id_c_str]
+
+it_ir = item_map(M[id_ci_root])
+for want in ("geom.kn", "other.kn", "sub/", "std/str.kn", "example.com/lspproj"):
+    assert want in it_ir, f"missing {want} in import completions: {sorted(it_ir)}"
+assert "textEdit" in it_ir["geom.kn"], it_ir["geom.kn"]
+assert it_ir["sub/"]["kind"] == 19, it_ir["sub/"]
+it_isub = item_map(M[id_ci_sub])
+assert "sub/helper.kn" in it_isub and "textEdit" in it_isub["sub/helper.kn"], it_isub
+it_istd = item_map(M[id_ci_std])
+assert "std/str.kn" in it_istd, it_istd
+
+reqs_self = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": proj_uri, "capabilities": {}}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_uri, "languageId": "kernite", "version": 1, "text": '(import "")\n'}}},
+    {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 0, "character": 9}}},
+    {"jsonrpc": "2.0", "id": 3, "method": "shutdown"},
+    {"jsonrpc": "2.0", "method": "exit"},
+]
+rc_s, msgs_s = run_session(reqs_self)
+assert rc_s == 0
+it_self = item_map(by_id(msgs_s)[2])
+assert "app.kn" not in it_self and "geom.kn" in it_self, sorted(it_self)
+
+va_inc = loc_set(M[id_ref_va_inc], texts)
+va_exc = loc_set(M[id_ref_va_exc], texts)
+assert sorted(t[0] for t in va_inc) == ["app.kn", "geom.kn", "other.kn"], va_inc
+assert sorted(t[0] for t in va_exc) == ["app.kn", "other.kn"], va_exc
+assert all(t[3] == "vec_add" for t in va_inc), va_inc
+
+v2_inc = loc_set(M[id_ref_v2_inc], texts)
+assert {t[0] for t in v2_inc} == {"geom.kn", "app.kn", "other.kn"}, v2_inc
+assert len(v2_inc) >= 12, f"expected >=12 Vec2 refs, got {len(v2_inc)}: {sorted(v2_inc)}"
+
+red_inc = loc_set(M[id_ref_red_inc], texts)
+assert sorted(t[0] for t in red_inc) == ["app.kn", "geom.kn", "other.kn"], red_inc
+
+ox_inc = loc_set(M[id_ref_ox_inc], texts)
+assert sorted(t[0] for t in ox_inc) == ["app.kn", "geom.kn", "other.kn"], ox_inc
+
+lim_inc = loc_set(M[id_ref_lim_inc], texts)
+lim_exc = loc_set(M[id_ref_lim_exc], texts)
+assert len(lim_inc) == 2 and {t[0] for t in lim_inc} == {"app.kn"} and all(t[3] == "limit" for t in lim_inc), lim_inc
+assert len(lim_exc) == 1 and next(iter(lim_exc))[1] == 5, lim_exc
+
+vx_inc = loc_set(M[id_ref_vx_inc], texts)
+vx_exc = loc_set(M[id_ref_vx_exc], texts)
+assert len(vx_inc) == len(vx_exc) + 1, f"include vs exclude mismatch:\ninc={sorted(vx_inc)}\nexc={sorted(vx_exc)}"
+assert all(t[3] == "vx" for t in vx_inc), vx_inc
+cnt_inc = Counter(t[0] for t in vx_inc)
+assert cnt_inc == Counter({"geom.kn": 3, "other.kn": 1, "app.kn": 6}), f"unexpected Vec2.vx counts: {cnt_inc}, locs={sorted(vx_inc)}"
+cnt_exc = Counter(t[0] for t in vx_exc)
+assert cnt_exc == Counter({"geom.kn": 2, "other.kn": 1, "app.kn": 6}), f"unexpected Vec2.vx (no decl) counts: {cnt_exc}, locs={sorted(vx_exc)}"
+
+assert loc_set(M[id_ref_utf16], texts) == vx_exc, loc_set(M[id_ref_utf16], texts)
+
+assert "fresh_fn" in item_map(M[id_comp_live]), item_map(M[id_comp_live])
+texts_live = dict(texts)
+texts_live[app_uri] = live_app_ref
+va_live = loc_set(M[id_ref_va_live], texts_live)
+assert Counter(t[0] for t in va_live) == Counter({"app.kn": 2, "other.kn": 1}), va_live
+
+utf_c8 = len(app_src[utf_ls:utf_vx_idx].encode('utf-8'))
+reqs_u8 = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": proj_uri, "capabilities": {"general": {"positionEncodings": ["utf-8", "utf-16"]}}}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_uri, "languageId": "kernite", "version": 1, "text": app_src}}},
+    {"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": app_uri}, "position": {"line": utf_l, "character": utf_c8 + 1}, "context": {"includeDeclaration": False}}},
+    {"jsonrpc": "2.0", "id": 3, "method": "shutdown"},
+    {"jsonrpc": "2.0", "method": "exit"},
+]
+rc8, msgs8 = run_session(reqs_u8)
+assert rc8 == 0
+M8 = by_id(msgs8)
+assert M8[1]["result"]["capabilities"]["positionEncoding"] == "utf-8"
+vx_u8 = loc_set(M8[2], texts, utf8=True)
+assert Counter(t[0] for t in vx_u8) == Counter({"geom.kn": 2, "other.kn": 1, "app.kn": 6}), vx_u8
+PY
+fi
+echo "  [105/$TOTAL] ok: lsp_completion_references (completion: locals/scoping/decls/variants/fields/generics/imports/incomplete/unsaved; references: local/for-range/field/global/includeDeclaration/unsaved; UTF-16/UTF-8)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.
