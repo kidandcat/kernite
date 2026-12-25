@@ -207,7 +207,7 @@ def handle(msg):
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "kernc", "version": "0.12.1"},
+            "serverInfo": {"name": "kernc", "version": "0.13.0"},
             "instructions": "Kernite compiler tools. Read AGENTS.md in the repository for the language rules; "
                             "use kernc_check after every edit and kernc_explain for error codes.",
         }

@@ -58732,7 +58732,7 @@ void mod_format(ModFile* restrict mf, DynBuf_uint8_t* restrict out) {
         Span knu__anf252151 = mf->kern_ver_sp;
         mod_buf_push_span(out, &mf->pool, knu__anf252151);
     } else {
-        buf_push_str(out, (KnStr){(const uint8_t*)"0.12", 4u});
+        buf_push_str(out, (KnStr){(const uint8_t*)"0.13", 4u});
     }
     DynBuf_uint8_t_push(out, (uint8_t)10u);
     uint32_t nr = (&mf->reqs)->len;
@@ -60731,7 +60731,7 @@ bool cli_is_kern_name(void) {
 
 void cli_print_version(void) {
     DynBuf_uint8_t m = DynBuf_uint8_t_new(64u);
-    buf_push_str(&m, (KnStr){(const uint8_t*)"kern 0.12.1 (Kernite self-hosted toolchain)\n", 44u});
+    buf_push_str(&m, (KnStr){(const uint8_t*)"kern 0.13.0 (Kernite self-hosted toolchain)\n", 44u});
     kn_write_buf(stdout, &m);
     free(m.data);
 }
@@ -62979,7 +62979,7 @@ uint32_t cli_mod_init(uint32_t argc) {
     ModFile mf = mod_file_new();
     Span knu__anf268873 = mod_pool_push_buf(&mf.pool, &mpath);
     mf.module_sp = knu__anf268873;
-    Span knu__anf268886 = mod_pool_push_str(&mf.pool, (KnStr){(const uint8_t*)"0.12", 4u});
+    Span knu__anf268886 = mod_pool_push_str(&mf.pool, (KnStr){(const uint8_t*)"0.13", 4u});
     mf.kern_ver_sp = knu__anf268886;
     DynBuf_uint8_t out = DynBuf_uint8_t_new(128u);
     mod_format(&mf, &out);

@@ -19,7 +19,7 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 | `kern check [--json] [--no-warn-indent] [-Werror] [file.kn]` | Type, linearity, borrow, constant-time, proof, and misleading-indentation (`W0001`) checks `file.kn` (defaults to `main.kn`). `--no-warn-indent` suppresses `W0001`; `-Werror` / `--werror` turns warnings into errors. |
 | `kern test [--emit-c] [--fast-math] [--no-warn-indent] [-Werror] [file.kn...] [-o runner.c]` | Compiles and runs top-level `(fn test_* (params) (ret Bool))` functions. Without file arguments (or with `./...`), recursively discovers all `*_test.kn` files. Use `--emit-c` or `-o runner.c` to emit the C99 test runner. |
 | `kern fmt [--check \| -w] <file.kn>...` | Formats Kernite files into canonical layout (`--check` exits 1 if unformatted, `-w` rewrites in place). |
-| `kern version` | Prints the toolchain version (`kern 0.12.1`). |
+| `kern version` | Prints the toolchain version (`kern 0.13.0`). |
 | `kern help` | Prints command reference. |
 
 ### Inspection & IDE
@@ -59,7 +59,7 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 ```text
 module example.com/myapp
 
-kern 0.12
+kern 0.13
 
 require (
 	example.com/corelib v0.1.0
