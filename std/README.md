@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**32 modules, 33,539 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**33 modules, 34,688 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -8,22 +8,23 @@ Pure Kernite standard library (**32 modules, 33,539 lines**) with no `extern` ca
 2. **Leak-free linear ownership (`0 leaks` at compile time)**: every resource holding heap memory, a file, a socket, a thread handle, or a channel endpoint (`DynBuf`, `File`, `Socket`, `Handle`, `Sender`, `Receiver`, `IntMap`, `StrMap`, `JsonDoc`, `Sha256State`, `Sha512State`, `EdPoint`, `HttpHeaders`, `HttpRequest`, `HttpResponse`, `DnsMessage`, `TlsClientPending`, `TlsServerPending`, `TlsConn`, `PollSet`, `WsConn`, `WssConn`, `WsEvent`, `Pager`, `Db`, `DbResult`, `Regex`, `BnMont`, `RsaKey`, `CertPool`, `ThreadPool`, `ComputePool`, `UiContext`, `UiFramebuffer`, and all linear `(Res T)` / `(Opt T)`) is `linear` and must be deterministically consumed or freed.
 3. **Clean layers and optional zero-runtime**:
    * `std/result.kn` is 100% *zero-heap* and *zero-stdio* (emits no `malloc`, `free`, `<stdlib.h>`, or `<stdio.h>`).
-   * `std/str.kn`, `std/map.kn`, `std/math3d.kn`, `std/ui.kn`, `std/ui_sw.kn`, `std/sha512.kn`, `std/aes.kn`, `std/curve25519.kn`, `std/deflate.kn`, `std/compress.kn`, `std/regex.kn`, `std/bignum.kn`, and `std/ecdsa.kn` are pure C99 **without `<stdio.h>` or POSIX** (`_POSIX_C_SOURCE = 0`, `<stdio.h> = 0`).
+   * `std/str.kn`, `std/float.kn`, `std/map.kn`, `std/math3d.kn`, `std/ui.kn`, `std/ui_sw.kn`, `std/sha512.kn`, `std/aes.kn`, `std/curve25519.kn`, `std/deflate.kn`, `std/compress.kn`, `std/regex.kn`, `std/bignum.kn`, and `std/ecdsa.kn` are pure C99 **without `<stdio.h>` or POSIX** (`_POSIX_C_SOURCE = 0`, `<stdio.h> = 0`).
    * `std/crypto.kn` stays pure ISO C99 (uses `/dev/urandom` via `<stdio.h>` in `crypto_random_bytes`; zero `_POSIX_C_SOURCE` and zero network dependency).
    * `#define _POSIX_C_SOURCE 200112L`, `<unistd.h>`, `<sys/time.h>`, `<time.h>`, `<poll.h>`, `<pthread.h>`, and `<math.h>` are emitted only when a program uses primitives that require them.
-4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`, `adler32_*`, `gzip_*`, `zlib_*`, `inflate_*`, `deflate_*`, `regex_*`, `bn_*`, `rsa_*`, `ec_*`, `ecdsa_*`, `pki_*`, `base64_*`, `der_*`, `x509_*`, `certpool_*`, `https_*`, `poll_*`, `nbio_*`, `env_*`, `sig_*`, `sha1_*`, `ws_*`, `chan_*`, `cpu_count`, `sleep_ms`, `thread_*`, `chunk_*`, `par_*`, `threadpool_*`, `computepool_*`), plus `xxh64_*`, `zstd_*`, `compress_*`, `decompress_*`, `wss_*`, `pack_*`, `unpack_*`, `vec2_*`, `vec3_*`, `quat_*`, `ui_*`, `draw_cmd_*`, and `ui_sw_*`, so all **32 modules** can be imported together with diamond deduplication.
+4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `f64_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`, `adler32_*`, `gzip_*`, `zlib_*`, `inflate_*`, `deflate_*`, `regex_*`, `bn_*`, `rsa_*`, `ec_*`, `ecdsa_*`, `pki_*`, `base64_*`, `der_*`, `x509_*`, `certpool_*`, `https_*`, `poll_*`, `nbio_*`, `env_*`, `sig_*`, `sha1_*`, `ws_*`, `chan_*`, `cpu_count`, `sleep_ms`, `thread_*`, `chunk_*`, `par_*`, `threadpool_*`, `computepool_*`), plus `xxh64_*`, `zstd_*`, `compress_*`, `decompress_*`, `wss_*`, `pack_*`, `unpack_*`, `vec2_*`, `vec3_*`, `quat_*`, `ui_*`, `draw_cmd_*`, and `ui_sw_*`, so all **33 modules** can be imported together with diamond deduplication.
 5. **UB-free C99 & hardware constant-time cryptography**: total arithmetic and shifts, native wrapping `U64` in `std/sha512.kn`, Poly1305 in 13×10-bit `U32` limbs, zero-heap 5×51-bit radix-$2^{51}$ `Field25519` over `(Secret U64)` with verified ARM64 `PSTATE.DIT` `asm_ct` (`mul`/`umulh`/`adds`/`adc`/`extr`/`cmp`/`csel`/`eor`/`and`) + pure C99 `ct_barrier` fallback in `std/curve25519.kn`, `(with_hardware_dit ...)` silicon timing boundaries across `std/{crypto,sha512,aes,curve25519,tls}.kn`, overflow-checked decimal/hex/calendar parsing, explicit `max_out` decompression bounds, linear-time regex matching, type-checked `(Secret T)` comparisons & selects (`crypto_ct_eq`, `crypto_ct_eq_secret`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `fe_reduce_canonical`, `x25519_is_zero`, `ed_point_cmov`), DSE-immune `secure_zero` wiping of ephemeral keys and round-key buffers, canonical Ed25519 validation ($S < \ell$, $y < p$), DNS compression jump limits (max 64), and CRC32 page/WAL integrity checks.
 
 ---
 
-## Modules (32 modules, 33,539 lines)
+## Modules (33 modules, 34,688 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
 | [`result.kn`](result.kn) | 349 | *(none — zero-heap)* | `ErrCode`, `Ord`, signed integers `SInt`, generic `(Opt T)` and `(Res T)`, `ResUnit` |
 | [`str.kn`](str.kn) | 1,104 | `result.kn` | `StrSpan`, `(Opt (DynBuf U8))`, `(Res (DynBuf U8))`, ASCII, comparison, search, slicing, parsing, formatting, FNV-1a |
+| [`float.kn`](float.kn) | 1,150 | `result.kn`, `str.kn` *(zero-stdio/math/POSIX/strtod)* | Exact IEEE 754 `F64` parser via Clinger fast path, 651-entry 128-bit `POW5` Eisel-Lemire (`F64Table` + stateless), ARM64 `mul`/`umulh`/`clz` via `asm_ct` + C99 fallback, and stack-allocated 800-digit decimal fallback |
 | [`map.kn`](map.kn) | 914 | `result.kn`, `str.kn` | `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) with open addressing and compaction |
-| [`json.kn`](json.kn) | 1,568 | `result.kn`, `str.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors (`F64` + O(1) iterators), and compact/pretty serializer |
+| [`json.kn`](json.kn) | 1,567 | `result.kn`, `str.kn`, `float.kn` | RFC 8259 parser, linear `JsonDoc` arena, builder/accessors (`F64` + O(1) iterators), and compact/pretty serializer |
 | [`io.kn`](io.kn) | 192 | `result.kn`, `str.kn` | `stdout`/`stderr`/`stdin` (`stdin_read_line` CRLF/LF) and CLI arguments |
 | [`fs.kn`](fs.kn) | 383 | `result.kn`, `str.kn` | Linear `(Res File)`, `(Res Mmap)` read-only memory-mapped files (`fs_mmap_open_str`/`buf`, `fs_mmap_close`, `mmap_as_slice`), read/write/append/copy/remove/rename, and path utilities |
 | [`crypto.kn`](crypto.kn) | 1,882 | `result.kn`, `str.kn` (+ `<stdio.h>` CSPRNG) | SHA-256, HMAC-SHA-256, CSPRNG, hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `(Secret T)` `crypto_ct_eq`/`crypto_ct_eq_secret`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (`ct_select`) + AEAD (RFC 8439) with `secure_zero` |
@@ -86,6 +87,12 @@ Pure Kernite standard library (**32 modules, 33,539 lines**) with no `extern` ca
 * **`IntMap linear` (`U32 -> U32`)**: `intmap_new`, `intmap_new_cap`, `intmap_free`, `intmap_len`, `intmap_is_empty`, `intmap_clear`, `intmap_get`, `intmap_contains`, `intmap_set` (returns previous `(Opt U32)`), `intmap_remove` (returns `(Opt U32)`), `intmap_slot_count`, `intmap_slot_occupied`, `intmap_slot_key`, `intmap_slot_val`.
 * **`StrMap linear` (`String -> U32`)**: `strmap_new`, `strmap_new_cap`, `strmap_free`, `strmap_len`, `strmap_is_empty`, `strmap_clear`, `strmap_get_str`, `strmap_get_buf`, `strmap_get_span`, `strmap_contains_str`, `strmap_contains_buf`, `strmap_set_str`, `strmap_set_buf`, `strmap_remove_str`, `strmap_remove_buf`, `strmap_slot_count`, `strmap_slot_occupied`, `strmap_slot_val`, `strmap_slot_key_push`.
 * Automatic rehash at 75% load (counting tombstones) doubles capacity if `len * 2 >= cap`, or compacts tombstones and `pool` in place otherwise.
+
+### `std/float.kn`
+
+* **Types**: `F64U128`, `F64Table linear` (`f64_table_new`, `f64_table_free` — pre-decodes the 651-entry 128-bit `POW5` table for `q in [-342, +308]` with separate `pow5_hi`/`pow5_lo` buffers and exact `1e0..1e22`).
+* **Low-level & Eisel-Lemire**: `f64_mul128`/`f64_mul128_c99`, `f64_clz64`/`f64_clz64_c99`, `f64_floor_log2_pow10`, `f64_exact_pow10`, `f64_eisel_lemire`, `f64_eisel_lemire_table`, `f64_parse_decimal_exact_slice`, `f64_parse_decimal_exact_str` (zero heap, stack `(Array 816 U8)`, 800 digits + sticky bit).
+* **High-level parsers**: `str_parse_f64[_table]`, `buf_parse_f64[_table]`, `span_parse_f64[_table]`, `slice_parse_f64[_table]`, `slice_parse_f64_sub[_table]` (accepts signed decimals, exponents, case-insensitive `inf`/`infinity`/`nan`; rejects whitespace/malformed tokens with `ErrInvalid` and invalid spans with `ErrOutOfBounds`).
 
 ### `std/json.kn`
 

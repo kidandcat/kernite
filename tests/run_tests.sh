@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=105
+TOTAL=106
 
 check_no_runtime() {
     local cfile="$1"
@@ -1602,7 +1602,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 32 modules)
+# 27. std_all_combined_and_diamond_import (all 33 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1639,6 +1639,7 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "std/math3d.kn")
 (import "$REL_TO_ROOT/std/ui.kn")
 (import "std/ui_sw.kn")
+(import "std/float.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1822,6 +1823,18 @@ cat << EOF > "$ALL_DIR/main.kn"
         (ui_free uictx)
         (if ui_ok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 104)))
 
+        ; Exercise std/float.kn across all 33 modules
+        (let (1 ftbl) (f64_table_new))
+        (var flt_ok Bool false)
+        (match (str_parse_f64 "-65.613616999999977")
+          ((Ok fv1)
+            (match (str_parse_f64_table (read ftbl) "-65.613616999999977")
+              ((Ok fv2) (assign flt_ok (eq64 (f64_to_bits fv1) (f64_to_bits fv2))))
+              ((Err _))))
+          ((Err _)))
+        (f64_table_free ftbl)
+        (if flt_ok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 105)))
+
         (let (w d1) (sha256_buf (read json_bytes)))
         (let (w wres) (fs_write_file_all_buf (read fpath) (read json_bytes)))
         (dbuf_free json_bytes)
@@ -1856,7 +1869,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (32 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (33 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -2146,7 +2159,12 @@ assert_fails std_neg_wss_conn_leak \
 (fn drop_wss (params (1 c WssConn)) (ret U32) (body (return 0)))" \
 "is never consumed"
 
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (36/36 rejected)"
+assert_fails std_neg_f64_table_leak \
+"(import \"std/float.kn\")
+(fn main (params) (ret U32) (body (let (1 t) (f64_table_new)) (return 0)))" \
+"is never consumed"
+
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (37/37 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.kn"
@@ -8183,6 +8201,123 @@ assert Counter(t[0] for t in vx_u8) == Counter({"geom.kn": 2, "other.kn": 1, "ap
 PY
 fi
 echo "  [105/$TOTAL] ok: lsp_completion_references (completion: locals/scoping/decls/variants/fields/generics/imports/incomplete/unsaved; references: local/for-range/field/global/includeDeclaration/unsaved; UTF-16/UTF-8)"
+
+# 106. float_eisel_lemire: exact Eisel-Lemire + stack decimal fallback F64 parser, zero-stdio/math/POSIX/strtod, differential check vs Python float().
+unit_suite 106 float_eisel_lemire_test "7 passed, 0 failed" "float_eisel_lemire (mul128/clz64, powers of 10, subnormals, ties-to-even, overflow/underflow, NaN/Inf/errors, std/json integration)"
+
+cat << 'EOF' > "$OUT_DIR/float_hygiene.kn"
+(import "std/float.kn")
+(fn main (params) (ret U32)
+  (body
+    (match (str_parse_f64 "-65.613616999999977")
+      ((Ok v) (if (eq64 (f64_to_bits v) 0xC0506745803CD140) (then (return 0))))
+      ((Err _)))
+    (return 1)))
+EOF
+"$KERNC" build "$OUT_DIR/float_hygiene.kn" -o "$OUT_DIR/float_hygiene.c"
+for bad in "#include <stdio.h>" "#include <math.h>" "_POSIX_C_SOURCE" "strtod"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/float_hygiene.c"; then
+        echo "FAIL: float_hygiene.c unexpectedly mentions '$bad'" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/float_hygiene.c" "$OUT_DIR/float_hygiene" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+run_bin "$OUT_DIR/float_hygiene"
+
+cat << 'EOF' > "$OUT_DIR/float_diff.kn"
+(import "std/io.kn")
+(import "std/float.kn")
+(fn main (params) (ret U32)
+  (body
+    (let (1 tbl) (f64_table_new))
+    (defer (f64_table_free tbl))
+    (let (1 line) (dbuf_new U8 1024))
+    (defer (dbuf_free line))
+    (let (1 out) (dbuf_new U8 64))
+    (defer (dbuf_free out))
+    (while true
+      (dbuf_clear line)
+      (var eof Bool false)
+      (while true
+        (let (w b) (io_read_stdin_byte))
+        (if (gt32 b 255) (then (assign eof true) (break)))
+        (if (eq8 (cast U8 b) '\n') (then (break)))
+        (dbuf_push line (cast U8 b)))
+      (if (andb eof (eq32 (dbuf_len line) 0)) (then (break)))
+      (var b1 U64 0xDEAD_BEEF_DEAD_BEEF)
+      (var b2 U64 0xBEEF_DEAD_BEEF_DEAD)
+      (match (buf_parse_f64 (read line))
+        ((Ok v) (assign b1 (f64_to_bits v)))
+        ((Err _)))
+      (match (buf_parse_f64_table (read tbl) (read line))
+        ((Ok v) (assign b2 (f64_to_bits v)))
+        ((Err _)))
+      (dbuf_clear out)
+      (buf_push_hex_u32_pad8 (inout out) (cast U32 (shr64 b1 32)))
+      (buf_push_hex_u32_pad8 (inout out) (cast U32 b1))
+      (dbuf_push out ' ')
+      (buf_push_hex_u32_pad8 (inout out) (cast U32 (shr64 b2 32)))
+      (buf_push_hex_u32_pad8 (inout out) (cast U32 b2))
+      (dbuf_push out '\n')
+      (stdout_write_buf (read out)))
+    (return 0)))
+EOF
+"$KERNC" build "$OUT_DIR/float_diff.kn" -o "$OUT_DIR/float_diff.c"
+compile_c "$OUT_DIR/float_diff.c" "$OUT_DIR/float_diff" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+python3 - "$OUT_DIR/float_diff" "$RUN_PREFIX" << 'PYDIFF'
+import random, struct, subprocess, sys
+
+bin_path = sys.argv[1]
+prefix = sys.argv[2].split() if len(sys.argv) > 2 and sys.argv[2] else []
+cases = []
+for e in range(-350, 351):
+    cases.append(f"1e{e}")
+    cases.append(f"-1e{e}")
+    cases.append(f"5e{e}")
+rng = random.Random(20261226)
+for _ in range(800):
+    nd = rng.choice([1, 2, 4, 8, 15, 16, 17, 18, 19, 20, 25])
+    mant = "".join(str(rng.randint(0, 9)) for _ in range(nd))
+    if mant[0] == "0":
+        mant = str(rng.randint(1, 9)) + mant[1:]
+    e = rng.choice([rng.randint(-335, -300), rng.randint(-25, 25), rng.randint(295, 315), rng.randint(-345, 315)])
+    sign = "-" if rng.random() < 0.5 else ""
+    cases.append(f"{sign}{mant[0]}.{mant[1:]}e{e}" if len(mant) > 1 else f"{sign}{mant}e{e}")
+for _ in range(200):
+    v = rng.uniform(-180.0, 180.0)
+    cases.append(f"{v:.15f}")
+cases.extend([
+    f"{5**1075}e-1075",
+    f"{5**1075}00000000000000000001e-1095",
+    f"{3*(5**1075)}e-1075",
+    f"{((1<<53)-1)*(5**1075)}e-1075",
+    str(((1 << 54) - 1) * (1 << 970)),
+    "1.7976931348623157e308",
+    "1.797693134862315807937289714053e308",
+    "1.7976931348623158079372897140531e308",
+    "2.2250738585072009e-308",
+    "2.2250738585072011e-308",
+    "2.2250738585072014e-308",
+    "72057594037927928e-16",
+    "144115188075855856e-16",
+    "288230376151711744e-16",
+    "0." + "0" * 500 + "1e500",
+    "0." + "0" * 320 + "5",
+    "-0.0",
+])
+inp = ("\n".join(cases) + "\n").encode("ascii")
+out = subprocess.check_output(prefix + [bin_path], input=inp).decode("ascii").splitlines()
+assert len(out) == len(cases), f"line count mismatch: {len(out)} vs {len(cases)}"
+for s, line in zip(cases, out):
+    h1, h2 = line.split()
+    got1 = int(h1, 16)
+    got2 = int(h2, 16)
+    exp = struct.unpack("<Q", struct.pack("<d", float(s)))[0]
+    if got1 != exp or got2 != exp:
+        raise AssertionError(f"bit mismatch for {s[:60]}: stateless={got1:#018x} table={got2:#018x} py={exp:#018x}")
+print(f"      differential bit-exact check: {len(cases)}/{len(cases)} ok (stateless + F64Table)")
+PYDIFF
+echo "  [106/$TOTAL] ok: float_eisel_lemire (7/7 unit + zero-stdio/math/POSIX/strtod + differential bit-exactness vs Python)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

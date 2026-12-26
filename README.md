@@ -60,7 +60,7 @@ bool set_checked(uint32_t n, uint8_t* restrict buf, uint32_t idx, uint8_t val) {
 
 * **Self-hosted C99 seed (`bootstrap/kernc.c`)**: builds `stage0` directly with any ISO C99 compiler (`cc`, `gcc`, `clang`, or `zig cc`) with zero external toolchain dependencies;
 * **Self-hosted compiler & unified toolchain (`selfhost/`, 14 modules, 37,207 lines)**: written entirely in Kernite, including an S-expression parser, NbE dependent type kernel, QTT + MVS borrow/linearity/concurrency checker, monomorphizer, canonical formatter, LSP server, ARM64 `PSTATE.DIT` instruction verifier, Go-style module/dependency manager (`kern mod` / `kern get` / `kern.mod` / `kern.sum`), explicit code generator (`kern generate`), unified CLI (`kern`), and C99 backend;
-* **Built-in standard library (`std/`, 32 modules, 33,539 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
+* **Built-in standard library (`std/`, 33 modules, 34,688 lines)**: pure Kernite with no `extern` calls to third-party C libraries ([`std/README.md`](std/README.md));
 * **Type- & hardware-hardened constant-time cryptography (`(Secret T)`, `with_hardware_dit`, `asm_ct`, `E0901`)**: compile-time taint tracking rejects branching (`if`/`while`/`match`/`for`), memory indexing (`at`/`dbuf_get`/`arr_get`), division/modulo, secret shift counts, and implicit public leaks on `(Secret U8|U16|U32|U64)` and `(DynBuf (Secret U8))`, complemented by `(with_hardware_dit body...)` (ARMv8.4-A `PSTATE.DIT` `mrs`/`msr dit, #1` with LIFO restore on every exit including `return`/`break`/`continue`/`try`/`thread_trap`, `lfence` on `x86_64`, and pure C99 fallback), compile-time whitelisted ARM64 DIT `(asm_ct ...)` blocks (powering 5×51-bit `Field25519` `fe_mul`/`fe_sq`/`fe_cswap`/`fe_cmov` with zero heap and ~40–50× X25519 speedup), branchless `ct_barrier`/`ct_eq`/`ct_ne`/`ct_lt`/`ct_is_zero`/`ct_select`/`ct_cmov`, and DSE-immune `secure_zero`;
 * **Bit-for-bit reproducible fixed point**: `stage0` (from `bootstrap/kernc.c`), `stage1`, and `stage2` produce identical C99 (`stage1.c == stage2.c == bootstrap/kernc.c`, **2,958,032 bytes**, SHA-256 `db2d80bed725bea25c427548c40a317434e492228e95eaadc8f1ed6bc467f69c`), compiling cleanly under `-std=c99 -Wall -Werror -pedantic -O2`.
 
@@ -154,14 +154,15 @@ cc -std=c99 -Wall -Werror -pedantic -O2 build/parallel_bench.c -o build/parallel
 
 ## Standard Library (`std/`)
 
-Pure Kernite standard library (**32 modules, 33,539 lines**) with zero external C library dependencies (full API reference in [`std/README.md`](std/README.md)):
+Pure Kernite standard library (**33 modules, 34,688 lines**) with zero external C library dependencies (full API reference in [`std/README.md`](std/README.md)):
 
 | Module | Lines | What it provides |
 |---|---:|---|
 | [`std/result.kn`](std/result.kn) | 349 | *Zero-heap / zero-stdio*: `ErrCode`, `Ord`, `SInt`, generic `(Opt T)` and `(Res T)`, `ResUnit` |
 | [`std/str.kn`](std/str.kn) | 1,104 | `StrSpan`, `(Opt (DynBuf U8))`, `(Res (DynBuf U8))`, ASCII predicates, comparison, search, slices, integer parsing with overflow detection, formatting, and FNV-1a |
+| [`std/float.kn`](std/float.kn) | 1,150 | *Zero-stdio / zero-math / zero-POSIX / zero-`strtod`*: exact IEEE 754 `F64` parser via Clinger fast path, 651-entry 128-bit `POW5` Eisel-Lemire (`F64Table` + stateless, ARM64 `mul`/`umulh`/`clz` via `asm_ct` + C99 fallback), and stack-allocated 800-digit decimal fallback |
 | [`std/map.kn`](std/map.kn) | 914 | Linear `IntMap` (`U32 -> U32`) and `StrMap` (`String -> U32`) using open addressing with tombstone and pool compaction |
-| [`std/json.kn`](std/json.kn) | 1,568 | RFC 8259 parser (max depth 128, escapes, UTF-16→UTF-8 surrogate pairs), linear `JsonDoc` arena, builder/accessors (`json_as_f64`/`json_new_f64`/`json_new_num_buf`), O(1) object/array iterators, and compact/pretty serializer |
+| [`std/json.kn`](std/json.kn) | 1,567 | RFC 8259 parser (max depth 128, escapes, UTF-16→UTF-8 surrogate pairs), linear `JsonDoc` arena, builder/accessors (exact Eisel-Lemire `json_as_f64`, `json_new_f64`/`json_new_num_buf`), O(1) object/array iterators, and compact/pretty serializer |
 | [`std/io.kn`](std/io.kn) | 192 | `stdout`/`stderr`/`stdin` wrappers (`stdin_read_line` CRLF/LF) and CLI arguments |
 | [`std/fs.kn`](std/fs.kn) | 357 | Linear `(Res File)`, read/write/append/copy/exists/remove/rename (`fs_rename_*`), and path utilities (`dirname`/`basename`/`ext`/`join`) |
 | [`std/crypto.kn`](std/crypto.kn) | 1,882 | SHA-256 (FIPS 180-4), HMAC-SHA-256 (RFC 2104), CSPRNG (`crypto_random_bytes`), hex, Base64 (RFC 4648), SHA-1 (RFC 3174, WebSockets only), `(with_hardware_dit ...)` + `(Secret T)` `crypto_ct_eq` / `crypto_ct_eq_secret`, HKDF-SHA-256 (RFC 5869), PBKDF2-HMAC-SHA256 (RFC 6070), ChaCha20 + Poly1305 (`ct_select`) + AEAD (RFC 8439) with `secure_zero` key wiping |
@@ -304,7 +305,7 @@ Self-contained, reproducible benchmarks live in [`benchmarks/`](benchmarks/READM
 * [`benchmarks/levenshtein/`](benchmarks/levenshtein/) — Wagner–Fischer DP matching `bddicken/languages` (`439.8 ms`, `1.01×` equivalent hand-written unsafe C with the same `min3` order; `56.5 KB` binary).
 * [`benchmarks/100m-rows/`](benchmarks/100m-rows/) — 8-core 100M-row station aggregation (`1.28 GiB`, scoped to `< 4 GiB` due to `U32` `Mmap`/`Slice`) vs an algorithmically matched 4-cursor C11+NEON reference (`419.8 ms` vs `352.9 ms`, `1.19×`).
 * [`benchmarks/deflate/`](benchmarks/deflate/) — pure-Kernite RFC 1951 inflate (`649–1,013 MB/s`) and L6/L12 DEFLATE, byte-exact against Python `zlib(-15)` (`libdeflate` inflates ~1.6–2× faster and compresses ~2.6–5.5% tighter at L6).
-* [`benchmarks/json/`](benchmarks/json/) — pure-Kernite flat-tape JSON parser (`607.4 MB/s` parse on synthetic `10 MiB` JSON; `simdjson` is ~2–2.5× faster and float-heavy inputs are `strtod`-bound).
+* [`benchmarks/json/`](benchmarks/json/) — pure-Kernite flat-tape JSON parser with Eisel-Lemire `F64` + SWAR 8/4-digit decimals (`620.7 MB/s` parse on synthetic `10 MiB` JSON; `canada.json` `211.7 → 666.7 MB/s` = **`3.15×`** faster with zero `strtod`; `simdjson` remains faster overall).
 * [`benchmarks/vt/`](benchmarks/vt/) — core VT500 state-machine parser + 80×24 ring buffer (`347.7–1,356.2 MB/s`; narrower scope than full GUI emulators like `libghostty-vt`).
 * [`examples/kgrep/`](examples/kgrep/BENCHMARK.md) — byte/ASCII-oriented parallel search with `.gitignore` and `U8x16` SIMD (`173.9 KB` binary, `1.80×–2.01×` `ripgrep 15.2.0` on `selfhost/`+`std/`, `1.69×–2.10×` on 64 MiB; no full Unicode case-folding or PCRE2).
 

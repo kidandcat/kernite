@@ -3,6 +3,7 @@
 
 (import "result.kn")
 (import "str.kn")
+(import "float.kn")
 
 (enum JsonKind
   (JkNull)
@@ -523,14 +524,12 @@
     (let (w nd) (dbuf_get (field doc nodes) id))
     (match (get nd kind)
       (JkNum
-        (let (w off) (get nd a))
-        (let (w len) (get nd b))
-        (if (notb (f64_parse_ok (read (field doc pool)) off len))
-          (then (return None)))
-        (let (w v) (f64_parse (read (field doc pool)) off len))
-        (if (notb (f64_is_finite v))
-          (then (return None)))
-        (return (Some v)))
+        (let (w sp) (StrSpan (get nd a) (get nd b)))
+        (match (span_parse_f64 (read (field doc pool)) sp)
+          ((Ok v)
+            (if (notb (f64_is_finite v)) (then (return None)))
+            (return (Some v)))
+          ((Err _) (return None))))
       (_ (return None)))))
 
 (fn json_num_push (params (read doc JsonDoc) (w id U32) (inout out (DynBuf U8))) (ret Bool)

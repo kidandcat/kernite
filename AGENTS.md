@@ -142,6 +142,7 @@ Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](s
 | Need | Module and entry points |
 |---|---|
 | Strings, parsing, formatting | `std/str.kn` (`buf_*`, `str_*`, `span_*`) |
+| Exact `F64` parsing | `std/float.kn` (`f64_table_*`, `f64_eisel_lemire*`, `str/buf/span/slice_parse_f64*`, zero `strtod`) |
 | Maps, JSON | `std/map.kn` (`intmap_*`, `strmap_*`), `std/json.kn` (`json_*`, `json_as_f64`/`json_new_f64`, `json_obj_first`/`next`) |
 | 3D math & binary pack | `std/math3d.kn` (`f64_to_f32_bits`, `f64_to_f16_bits`, `pack_*_le`/`unpack_*_le`, `Vec2`, `Vec3`, `Quat`) |
 | Cross-platform UI & SW rasterizer | `std/ui.kn` (`ui_*`, `DrawCmd`, `UiEvent`, Flexbox `Row`/`Column`/`Stack`, widgets), `std/ui_sw.kn` (`UiFramebuffer`, `ui_sw_render`, `RGB565`, `PPM`/`PNG`); contract in [`docs/ui.md`](docs/ui.md) |
