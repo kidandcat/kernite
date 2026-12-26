@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=108
+TOTAL=109
 
 check_no_runtime() {
     local cfile="$1"
@@ -8375,6 +8375,60 @@ cmp -s "$OUT_DIR/fuzz_repro_a.kn" "$OUT_DIR/fuzz_repro_b.kn" || { echo "FAIL: gr
 fuzz_out="$(CC="$CC" CC_ARCH_FLAGS="$CC_ARCH_FLAGS" CC_OPT_FLAGS="$CC_OPT_FLAGS" RUN_PREFIX="$RUN_PREFIX" python3 "$ROOT/tools/fuzz_qtt_mvs.py" --kernc "$KERNC" --seed 20261226 --valid 20 --invalid 80 --mutate 80 --kernel 25 --bce 25 --strict-c99 --check-json)"
 echo "$fuzz_out" | sed 's/^/      /'
 echo "  [108/$TOTAL] ok: qtt_mvs_fuzzer (4/4 regressions + deterministic repro + 230 fuzz cases across valid/invalid/mutate/kernel/bce)"
+
+# 109. microkernel_isolation (zero-runtime cooperative micro-kernel, QTT/MVS capability & ring isolation, defer/try teardown)
+"$KERNC" check -Werror "$ROOT/examples/microkernel_core.kn" >/dev/null
+"$KERNC" check -Werror "$ROOT/examples/microkernel.kn" >/dev/null
+"$KERNC" check -Werror "$ROOT/tests/unit/microkernel_test.kn" >/dev/null
+"$KERNC" fmt --check "$ROOT/examples/microkernel_core.kn" "$ROOT/examples/microkernel.kn" "$ROOT/tests/unit/microkernel_test.kn" >/dev/null
+
+"$KERNC" test "$ROOT/tests/unit/microkernel_test.kn" -o "$OUT_DIR/ut_microkernel_test.c"
+compile_c "$OUT_DIR/ut_microkernel_test.c" "$OUT_DIR/ut_microkernel_test" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+mk_ut_out="$(run_bin "$OUT_DIR/ut_microkernel_test")"
+echo "$mk_ut_out" | grep -q "8 passed, 0 failed" || { echo "FAIL: group 109 microkernel_test expected 8 passed, 0 failed, got:" >&2; echo "$mk_ut_out" >&2; exit 1; }
+
+"$KERNC" build "$ROOT/examples/microkernel_core.kn" -o "$OUT_DIR/microkernel_core_only.c"
+check_no_runtime "$OUT_DIR/microkernel_core_only.c"
+grep -Fq "No heap, no GC, no reference counting, no external runtime library." "$OUT_DIR/microkernel_core_only.c" || { echo "FAIL: group 109 missing zero-heap banner" >&2; exit 1; }
+for bad in "_POSIX_C_SOURCE" "#include <stdlib.h>" "#include <stdio.h>" "#include <pthread.h>" "#include <math.h>" "KN_TRAP" "uk_ring_cap_split" "uk_ring_max_idx_ok" "uk_scratch_max_idx_ok" "refl"; do
+    if grep -Fq -- "$bad" "$OUT_DIR/microkernel_core_only.c"; then
+        echo "FAIL: group 109 microkernel_core_only.c leaked '$bad'" >&2
+        exit 1
+    fi
+done
+grep -Fq "UkMsg* restrict slots" "$OUT_DIR/microkernel_core_only.c" || { echo "FAIL: group 109 missing restrict slots" >&2; exit 1; }
+grep -Fq "uint32_t* restrict scratch" "$OUT_DIR/microkernel_core_only.c" || { echo "FAIL: group 109 missing restrict scratch" >&2; exit 1; }
+grep -Fq "/* in-place update of linear 'cap' */" "$OUT_DIR/microkernel_core_only.c" || { echo "FAIL: group 109 missing in-place linear cap update" >&2; exit 1; }
+compile_c "$OUT_DIR/microkernel_core_only.c" "$OUT_DIR/microkernel_core_only.o" "-c -ffreestanding -Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+
+build_and_run microkernel "$ROOT/examples/microkernel.kn" 0 1
+compile_c "$OUT_DIR/microkernel.c" "$OUT_DIR/microkernel_strict" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+
+python3 - "$KERNC" "$ROOT" << 'PYMKNEG'
+import json, subprocess, sys
+
+kernc, root = sys.argv[1], sys.argv[2]
+expected = [
+    ("tests/fail/microkernel_use_after_cap_transfer.kn", "E0601"),
+    ("tests/fail/microkernel_double_grant_redeem.kn", "E0601"),
+    ("tests/fail/microkernel_cap_leak_no_revoke.kn", "E0601"),
+    ("tests/fail/microkernel_ring_aliasing_tasks.kn", "E0602"),
+    ("tests/fail/microkernel_scratch_aliasing_read_inout.kn", "E0602"),
+    ("tests/fail/microkernel_domain_field_aliasing.kn", "E0602"),
+    ("tests/fail/microkernel_defer_double_revoke.kn", "E0601"),
+    ("tests/fail/microkernel_move_cap_from_borrow.kn", "E0601"),
+    ("tests/fail/microkernel_unproven_ring_index.kn", "E0501"),
+]
+for rel, want_code in expected:
+    p = subprocess.run([kernc, "check", "--json", f"{root}/{rel}"], capture_output=True, text=True)
+    if p.returncode == 0:
+        raise AssertionError(f"{rel} unexpectedly passed check")
+    data = json.loads(p.stderr)
+    codes = [d["code"] for d in data.get("diagnostics", [])]
+    if want_code not in codes:
+        raise AssertionError(f"{rel}: expected diagnostic {want_code}, got {codes}: {p.stderr}")
+PYMKNEG
+echo "  [109/$TOTAL] ok: microkernel_isolation (8/8 unit + runnable zero-heap example + freestanding C99 + 9 QTT/MVS compile-time negatives)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

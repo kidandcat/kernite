@@ -1,0 +1,6 @@
+; expect: cannot move linear value out of borrowed parameter 'tx'
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_move_cap_from_borrow (params (inout tx UkSendCap) (inout audit UkAudit)) (ret UkSendCap)
+  (body
+    (return (uk_send_cap_transfer tx UK_TASK_BACKUP (inout audit)))))

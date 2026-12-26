@@ -1,0 +1,7 @@
+; expect: supply a proof of (Lt idx n)
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_unproven_ring_index (params (read slots (Array 8 UkMsg)) (w idx Nat)) (ret UkMsg)
+  (body
+    (let (w m) (arr_get slots idx))
+    (return m)))

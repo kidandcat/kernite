@@ -1,0 +1,11 @@
+; expect: consumed at statement
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_defer_double_revoke (params (inout audit UkAudit)) (ret Unit)
+  (body
+    (let (1 pair) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx))
+    (defer (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A))
+    (defer (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A))
+    (let (1 tx2) (uk_send_cap_transfer tx UK_TASK_BACKUP (inout audit)))
+    (uk_send_cap_revoke tx2 (inout audit) UK_TD_CAP_TX_B)))

@@ -1,0 +1,6 @@
+; expect: borrowed as 'read' while already borrowed as 'inout'
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_scratch_aliasing (params (inout sc (Array 8 U32))) (ret U32)
+  (body
+    (return (uk_task_inspect_and_step (inout sc) (read sc) 5))))

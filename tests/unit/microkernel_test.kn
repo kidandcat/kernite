@@ -1,0 +1,244 @@
+; Unit tests for the zero-runtime cooperative micro-kernel (examples/microkernel_core.kn).
+
+(import "../../examples/microkernel_core.kn")
+
+(fn uk_helper_early_return_scrub
+  (params (inout audit UkAudit)
+    (inout slots (Array 8 UkMsg))
+    (inout sc (Array 8 U32))
+    (w early Bool))
+  (ret U32)
+  (body
+    (let (1 ring) (uk_ring_init (inout audit) 20 (inout slots)))
+    (defer (uk_ring_destroy ring (inout slots) (inout audit) UK_TD_RING_A))
+    (let (1 pair) (uk_chan_mint (inout audit) 20 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx))
+    (defer (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A))
+    (defer (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A))
+    (let (1 t) (uk_task_spawn (inout audit) UK_TASK_SENSOR 1 4 (inout sc)))
+    (defer (uk_task_exit t (inout sc) (inout audit) UK_TD_TASK_SENSOR))
+
+    (let (w _s) (uk_task_sensor_step (inout t) (inout sc) (inout tx) (inout ring) (inout slots) 555 false))
+    (if early
+      (then (return 11)))
+    (var k U32 0)
+    (while (lt32 k 3)
+      (let (w _s2) (uk_task_sensor_step (inout t) (inout sc) (inout tx) (inout ring) (inout slots) 777 false))
+      (if (eq32 k 1) (then (break)))
+      (assign k (add32 k 1)))
+    (return 22)))
+
+(fn test_uk_ring_fifo_wrap_and_scrub (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (w zmsg) (uk_msg_zero))
+    (local slots (Array 8 UkMsg) zmsg)
+    (let (1 ring) (uk_ring_init (inout audit) 1 (inout slots)))
+    (let (1 pair) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx))
+
+    ; Empty recv -> UkEmpty
+    (let (w e0) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+    (if (notb (uk_status_eq (get e0 status) UkEmpty))
+      (then
+        (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A)
+        (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A)
+        (uk_ring_destroy ring (inout slots) (inout audit) UK_TD_RING_A)
+        (return false)))
+
+    ; Fill 8 slots and verify 9th fails with UkFull + dropped == 1 + high_water == 8.
+    (var ok Bool true)
+    (for (i 0..8)
+      (let (w st) (uk_ipc_send (inout tx) (inout ring) (inout slots) UK_TAG_SAMPLE (add32 100 i)))
+      (if (notb (uk_status_eq st UkOk)) (then (assign ok false))))
+    (let (w full_st) (uk_ipc_send (inout tx) (inout ring) (inout slots) UK_TAG_SAMPLE 999))
+    (if (notb (uk_status_eq full_st UkFull)) (then (assign ok false)))
+    (if (ne32 (get ring dropped) 1) (then (assign ok false)))
+    (if (ne32 (get ring high_water) 8) (then (assign ok false)))
+
+    ; Drain 4, push 4 more to wrap head/tail around 8-slot boundary, then drain all 8.
+    (for (i 0..4)
+      (let (w rr) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+      (if (notb (uk_status_eq (get rr status) UkOk)) (then (assign ok false)))
+      (let (w m) (get rr msg))
+      (if (ne32 (get m payload) (add32 100 i)) (then (assign ok false))))
+    (for (i 0..4)
+      (let (w st) (uk_ipc_send (inout tx) (inout ring) (inout slots) UK_TAG_SAMPLE (add32 200 i)))
+      (if (notb (uk_status_eq st UkOk)) (then (assign ok false))))
+    (for (i 0..4)
+      (let (w rr) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+      (if (notb (uk_status_eq (get rr status) UkOk)) (then (assign ok false)))
+      (let (w m) (get rr msg))
+      (if (ne32 (get m payload) (add32 104 i)) (then (assign ok false))))
+    (for (i 0..4)
+      (let (w rr) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+      (if (notb (uk_status_eq (get rr status) UkOk)) (then (assign ok false)))
+      (let (w m) (get rr msg))
+      (if (ne32 (get m payload) (add32 200 i)) (then (assign ok false))))
+
+    ; Tamper CRC-16 in slot 0 and verify UkBadCrc rejection.
+    (let (w bad_msg) (UkMsg :src_task UK_TASK_SENSOR :tag UK_TAG_SAMPLE :seq 99 :payload 42 :crc16 0x1234))
+    (let (w head_nat) (u32_to_nat (get ring head)))
+    (if_lt (h head_nat 8)
+      (then (uk_slot_write 8 (inout slots) head_nat h bad_msg))
+      (else (assign ok false)))
+    (set! ring count 1)
+    (set! ring tail (and32 (add32 (get ring head) 1) UK_RING_MASK))
+    (let (w bad_r) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+    (if (notb (uk_status_eq (get bad_r status) UkBadCrc)) (then (assign ok false)))
+
+    (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A)
+    (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A)
+    (uk_ring_destroy ring (inout slots) (inout audit) UK_TD_RING_A)
+    (if (notb (uk_ring_is_zeroed (read slots))) (then (assign ok false)))
+    (if (notb (uk_audit_balanced (read audit))) (then (assign ok false)))
+    (return ok)))
+
+(fn test_uk_cap_channel_isolation_and_attenuation (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (w zmsg) (uk_msg_zero))
+    (local slots_a (Array 8 UkMsg) zmsg)
+    (local slots_b (Array 8 UkMsg) zmsg)
+    (let (1 ring_a) (uk_ring_init (inout audit) 1 (inout slots_a)))
+    (defer (uk_ring_destroy ring_a (inout slots_a) (inout audit) UK_TD_RING_A))
+    (let (1 ring_b) (uk_ring_init (inout audit) 2 (inout slots_b)))
+    (defer (uk_ring_destroy ring_b (inout slots_b) (inout audit) UK_TD_RING_B))
+
+    (let (1 pair_a) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_FILTER))
+    (unpack pair_a (tx_a0 rx_a0))
+    (let (1 rx_a) (uk_recv_cap_transfer rx_a0 UK_TASK_SINK (inout audit)))
+    (defer (uk_recv_cap_revoke rx_a (inout audit) UK_TD_CAP_RX_A))
+
+    ; Mismatched chan_id must be rejected with UkDenied.
+    (let (w wrong_tx) (uk_ipc_send (inout tx_a0) (inout ring_b) (inout slots_b) UK_TAG_SAMPLE 1))
+    (let (w wrong_rx) (uk_ipc_recv (inout rx_a) (inout ring_b) (inout slots_b)))
+
+    ; Attenuate tx_a0 to remove UK_RIGHT_SEND -> UkDenied on its own ring.
+    (let (1 tx_ro) (uk_send_cap_attenuate tx_a0 UK_RIGHT_DELEGATE))
+    (defer (uk_send_cap_revoke tx_ro (inout audit) UK_TD_CAP_TX_A))
+    (let (w att_st) (uk_ipc_send (inout tx_ro) (inout ring_a) (inout slots_a) UK_TAG_SAMPLE 2))
+
+    (if (notb (uk_status_eq wrong_tx UkDenied)) (then (return false)))
+    (if (notb (uk_status_eq (get wrong_rx status) UkDenied)) (then (return false)))
+    (if (notb (uk_status_eq att_st UkDenied)) (then (return false)))
+    (if (ne32 (get rx_a epoch) 2) (then (return false)))
+    (if (ne32 (get rx_a owner_task) UK_TASK_SINK) (then (return false)))
+    (return (eq32 (get audit caps_transferred) 1))))
+
+(fn test_uk_one_shot_grant_and_wrong_recipient (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (1 pair) (uk_chan_mint (inout audit) 7 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx_sink))
+    (defer (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A))
+    (defer (uk_recv_cap_revoke rx_sink (inout audit) UK_TD_CAP_RX_A))
+
+    ; Matching recipient succeeds.
+    (let (1 g_ok) (uk_grant_issue (inout tx) UK_TASK_SINK UK_TAG_ALERT 88 (inout audit)))
+    (let (w r_ok) (uk_grant_redeem (inout rx_sink) g_ok (inout audit)))
+    (if (notb (uk_status_eq (get r_ok status) UkOk)) (then (return false)))
+    (let (w ok_msg) (get r_ok msg))
+    (if (ne32 (get ok_msg payload) 88) (then (return false)))
+
+    ; Wrong recipient gets UkDenied while the grant is still linearly consumed.
+    (let (1 g_bad) (uk_grant_issue (inout tx) UK_TASK_BACKUP UK_TAG_ALERT 99 (inout audit)))
+    (let (w r_bad) (uk_grant_redeem (inout rx_sink) g_bad (inout audit)))
+    (if (notb (uk_status_eq (get r_bad status) UkDenied)) (then (return false)))
+    (if (ne32 (get audit grants_issued) 2) (then (return false)))
+    (if (ne32 (get audit grants_redeemed) 2) (then (return false)))
+    (return true)))
+
+(fn test_uk_cooperative_pipeline_happy_path (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (w res) (uk_run_pipeline_session (inout audit) 6 false))
+    (var want_cs U32 0)
+    (for (i 0..6)
+      (let (w sample) (mul32 (add32 i 1) 10))
+      (let (w filtered) (add32 (mul32 sample 3) 7))
+      (assign want_cs (xor32 (add32 (mul32 want_cs 31) filtered) (add32 i 1))))
+    (match res
+      ((UkStepOk cs)
+        (if (ne32 cs want_cs) (then (return false))))
+      ((UkStepErr _) (return false)))
+    (if (notb (uk_audit_balanced (read audit))) (then (return false)))
+    (if (ne32 (get audit total_sent) 12) (then (return false)))
+    (if (ne32 (get audit total_recv) 12) (then (return false)))
+    (if (ne32 (get audit faults) 0) (then (return false)))
+    (return (eq64 (get audit teardown_trace) 0x987654321))))
+
+(fn test_uk_fault_isolation_try_defer_lifo (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (w res) (uk_run_pipeline_session (inout audit) 6 true))
+    (match res
+      ((UkStepOk _) (return false))
+      ((UkStepErr st)
+        (if (notb (uk_status_eq st UkFault)) (then (return false)))))
+    (if (notb (uk_audit_balanced (read audit))) (then (return false)))
+    (if (ne32 (get audit faults) 1) (then (return false)))
+    (if (ne32 (get audit total_sent) 5) (then (return false)))
+    (if (ne32 (get audit total_recv) 3) (then (return false)))
+    (return (eq64 (get audit teardown_trace) 0x987654321))))
+
+(fn test_uk_delegation_and_disjoint_task_pair (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (w res) (uk_run_delegation_session (inout audit)))
+    (match res
+      ((UkStepOk v)
+        (if (ne32 v 236) (then (return false))))
+      ((UkStepErr _) (return false)))
+    (if (notb (uk_audit_balanced (read audit))) (then (return false)))
+    (if (ne32 (get audit caps_transferred) 1) (then (return false)))
+    (if (ne32 (get audit grants_issued) 1) (then (return false)))
+    (if (ne32 (get audit grants_redeemed) 1) (then (return false)))
+    (return (eq64 (get audit teardown_trace) 0x87341))))
+
+(fn test_uk_scheduler_priority_and_round_robin (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (local sc0 (Array 8 U32) 0)
+    (local sc1 (Array 8 U32) 0)
+    (local sc2 (Array 8 U32) 0)
+    (let (1 t0) (uk_task_spawn (inout audit) UK_TASK_SENSOR 2 2 (inout sc0)))
+    (defer (uk_task_exit t0 (inout sc0) (inout audit) UK_TD_TASK_SENSOR))
+    (let (1 t1) (uk_task_spawn (inout audit) UK_TASK_FILTER 2 2 (inout sc1)))
+    (defer (uk_task_exit t1 (inout sc1) (inout audit) UK_TD_TASK_FILTER))
+    (let (1 t2) (uk_task_spawn (inout audit) UK_TASK_SINK 5 2 (inout sc2)))
+    (defer (uk_task_exit t2 (inout sc2) (inout audit) UK_TD_TASK_SINK))
+
+    ; Highest priority wins while runnable.
+    (if (ne32 (uk_sched_pick_next (read t0) (read t1) (read t2) 2) 2) (then (return false)))
+    ; Blocked high-priority task skipped; equal-priority tasks rotate round-robin.
+    (set! t2 phase PhaseBlocked)
+    (if (ne32 (uk_sched_pick_next (read t0) (read t1) (read t2) 0) 1) (then (return false)))
+    (if (ne32 (uk_sched_pick_next (read t0) (read t1) (read t2) 1) 0) (then (return false)))
+    ; Zero-budget task skipped even if PhaseReady.
+    (set! t0 budget 0)
+    (if (ne32 (uk_sched_pick_next (read t0) (read t1) (read t2) 1) 1) (then (return false)))
+    ; All non-runnable -> UK_SCHED_IDLE.
+    (set! t1 phase PhaseDone)
+    (if (ne32 (uk_sched_pick_next (read t0) (read t1) (read t2) 0) UK_SCHED_IDLE) (then (return false)))
+    (return true)))
+
+(fn test_uk_defer_scrubs_scratch_and_ring_on_early_exit (params) (ret Bool)
+  (body
+    (var audit UkAudit (uk_audit_new))
+    (let (w zmsg) (uk_msg_zero))
+    (local slots (Array 8 UkMsg) zmsg)
+    (local sc (Array 8 U32) 0)
+
+    (let (w r1) (uk_helper_early_return_scrub (inout audit) (inout slots) (inout sc) true))
+    (if (ne32 r1 11) (then (return false)))
+    (if (notb (uk_ring_is_zeroed (read slots))) (then (return false)))
+    (if (notb (uk_scratch_is_zeroed (read sc))) (then (return false)))
+    (if (notb (uk_audit_balanced (read audit))) (then (return false)))
+
+    (let (w r2) (uk_helper_early_return_scrub (inout audit) (inout slots) (inout sc) false))
+    (if (ne32 r2 22) (then (return false)))
+    (if (notb (uk_ring_is_zeroed (read slots))) (then (return false)))
+    (if (notb (uk_scratch_is_zeroed (read sc))) (then (return false)))
+    (if (notb (uk_audit_balanced (read audit))) (then (return false)))
+    (return (eq32 (get audit total_sent) 4))))

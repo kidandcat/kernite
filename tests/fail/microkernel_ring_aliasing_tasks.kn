@@ -1,0 +1,14 @@
+; expect: borrowed as 'inout' while already borrowed as 'inout'
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_ring_aliasing
+  (params (inout t UkTask)
+    (inout sc (Array 8 U32))
+    (inout rx UkRecvCap)
+    (inout tx UkSendCap)
+    (inout ring UkRingMeta)
+    (inout slots (Array 8 UkMsg))
+    (inout audit UkAudit))
+  (ret UkStepRes)
+  (body
+    (return (uk_task_filter_step (inout t) (inout sc) (inout rx) (inout ring) (inout slots) (inout tx) (inout ring) (inout slots) (inout audit)))))

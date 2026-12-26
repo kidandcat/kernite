@@ -1,0 +1,6 @@
+; expect: borrowed as 'inout' while already borrowed as 'inout'
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_domain_field_aliasing (params (inout pair UkTaskPair) (inout sc_a (Array 8 U32)) (inout sc_b (Array 8 U32))) (ret Unit)
+  (body
+    (uk_task_pair_step_disjoint (inout (field pair t_a)) (inout sc_a) (inout (field pair t_a)) (inout sc_b) 1)))

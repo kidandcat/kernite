@@ -1,0 +1,8 @@
+; expect: never consumed
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_cap_leak (params (inout audit UkAudit)) (ret U32)
+  (body
+    (let (1 pair) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx))
+    (return 0)))

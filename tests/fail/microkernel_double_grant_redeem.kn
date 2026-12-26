@@ -1,0 +1,12 @@
+; expect: Linear variable 'g' consumed at statement
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_double_grant_redeem (params (inout audit UkAudit)) (ret Unit)
+  (body
+    (let (1 pair) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx))
+    (let (1 g) (uk_grant_issue (inout tx) UK_TASK_SINK UK_TAG_SAMPLE 7 (inout audit)))
+    (let (w _r1) (uk_grant_redeem (inout rx) g (inout audit)))
+    (let (w _r2) (uk_grant_redeem (inout rx) g (inout audit)))
+    (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A)
+    (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A)))

@@ -1,0 +1,836 @@
+; Zero-runtime verified cooperative micro-kernel core (QTT + MVS).
+; Freestanding module (no main, no imports): emits ONLY <stdint.h> and <stdbool.h>
+; with zero heap allocation, zero <stdlib.h>, zero <stdio.h>, zero POSIX, and zero
+; KN_TRAP runtime overhead.
+;
+; Demonstrates:
+;   - Linear IPC capabilities (UkSendCap, UkRecvCap, UkChanPair) with explicit
+;     owner task, epoch tracking on transfer, rights attenuation, and revocation
+;   - One-shot linear IPC grant tokens (UkGrant) consumed on redeem
+;   - Exclusive-ownership fixed ring buffers (UkRingMeta + (Array 8 UkMsg)) with
+;     proof-indexed bounds-free array accessors (erased n and (Lt idx n) proofs)
+;   - CRC-16/CCITT-FALSE message integrity validation and slot/scratch scrubbing
+;   - Isolated cooperative tasks (UkTask + private (Array 8 U32) scratchpad),
+;     disjoint field borrows via UkTaskPair, and priority + round-robin scheduling
+;   - Deterministic LIFO teardown verified statically by QTT defer and try
+
+(const UK_RING_CAP U32 8)
+(const UK_RING_MASK U32 7)
+(const UK_SCRATCH_CAP U32 8)
+
+(const UK_RIGHT_SEND U32 1)
+(const UK_RIGHT_RECV U32 2)
+(const UK_RIGHT_DELEGATE U32 4)
+(const UK_RIGHT_ALL_SEND U32 5)
+(const UK_RIGHT_ALL_RECV U32 6)
+
+(const UK_TASK_SENSOR U32 1)
+(const UK_TASK_FILTER U32 2)
+(const UK_TASK_SINK U32 3)
+(const UK_TASK_BACKUP U32 4)
+(const UK_SCHED_IDLE U32 255)
+
+(const UK_TAG_SAMPLE U32 1)
+(const UK_TAG_FILTERED U32 2)
+(const UK_TAG_ALERT U32 3)
+(const UK_TAG_FAULT U32 99)
+
+; Teardown trace nibbles recorded into UkAudit.teardown_trace (U64, LIFO order).
+(const UK_TD_RING_A U32 1)
+(const UK_TD_RING_B U32 2)
+(const UK_TD_CAP_TX_A U32 3)
+(const UK_TD_CAP_RX_A U32 4)
+(const UK_TD_CAP_TX_B U32 5)
+(const UK_TD_CAP_RX_B U32 6)
+(const UK_TD_TASK_SENSOR U32 7)
+(const UK_TD_TASK_FILTER U32 8)
+(const UK_TD_TASK_SINK U32 9)
+
+; ---- Compile-time erased theorems (multiplicity 0, zero C output) ----------
+
+(theorem uk_ring_cap_split (params) (ret (Eq Nat (add 4 4) 8)) refl)
+(theorem uk_ring_max_idx_ok (params) (ret (Lt 7 8)) refl)
+(theorem uk_scratch_max_idx_ok (params) (ret (Lt 7 8)) refl)
+
+; ---- Value types -----------------------------------------------------------
+
+(enum UkStatus
+  (UkOk)
+  (UkEmpty)
+  (UkFull)
+  (UkDenied)
+  (UkBadCrc)
+  (UkFault)
+  (UkBudgetExhausted))
+
+(enum UkTaskPhase
+  (PhaseReady)
+  (PhaseBlocked)
+  (PhaseDone)
+  (PhaseFaulted))
+
+; Two-variant result enum compatible with (try ...) + QTT defer unwinding.
+(enum UkStepRes
+  (UkStepOk U32)
+  (UkStepErr UkStatus))
+
+(struct UkMsg
+  (src_task U32)
+  (tag U32)
+  (seq U32)
+  (payload U32)
+  (crc16 U16))
+
+(struct UkRecvRes
+  (status UkStatus)
+  (msg UkMsg))
+
+(struct UkAudit
+  (caps_minted U32)
+  (caps_revoked U32)
+  (caps_transferred U32)
+  (grants_issued U32)
+  (grants_redeemed U32)
+  (rings_open U32)
+  (rings_closed U32)
+  (tasks_spawned U32)
+  (tasks_exited U32)
+  (total_sent U32)
+  (total_recv U32)
+  (faults U32)
+  (teardown_trace U64))
+
+; ---- Linear capability, grant, ring, and task handles ----------------------
+
+(struct UkSendCap linear
+  (chan_id U32)
+  (owner_task U32)
+  (epoch U32)
+  (rights U32)
+  (sent_count U32))
+
+(struct UkRecvCap linear
+  (chan_id U32)
+  (owner_task U32)
+  (epoch U32)
+  (rights U32)
+  (recv_count U32))
+
+(struct UkChanPair linear
+  (tx UkSendCap)
+  (rx UkRecvCap))
+
+(struct UkGrant linear
+  (chan_id U32)
+  (from_task U32)
+  (to_task U32)
+  (msg UkMsg))
+
+(struct UkRingMeta linear
+  (chan_id U32)
+  (head U32)
+  (tail U32)
+  (count U32)
+  (dropped U32)
+  (high_water U32))
+
+(struct UkTask linear
+  (id U32)
+  (prio U32)
+  (phase UkTaskPhase)
+  (budget U32)
+  (steps U32)
+  (handled U32)
+  (checksum U32)
+  (fault_code U32))
+
+(struct UkTaskPair linear
+  (t_a UkTask)
+  (t_b UkTask))
+
+; ---- Proof-indexed zero-bounds-check array accessors -----------------------
+
+(fn uk_slot_write
+  (params (0 n Nat)
+    (inout slots (Array n UkMsg))
+    (w idx Nat)
+    (0 h (Lt idx n))
+    (w msg UkMsg))
+  (ret Unit)
+  (body
+    (arr_set slots idx msg h)))
+
+(fn uk_slot_read
+  (params (0 n Nat)
+    (read slots (Array n UkMsg))
+    (w idx Nat)
+    (0 h (Lt idx n)))
+  (ret UkMsg)
+  (body
+    (let (w m) (arr_get slots idx h))
+    (return m)))
+
+(fn uk_scratch_write
+  (params (0 n Nat)
+    (inout scratch (Array n U32))
+    (w idx Nat)
+    (0 h (Lt idx n))
+    (w val U32))
+  (ret Unit)
+  (body
+    (arr_set scratch idx val h)))
+
+(fn uk_scratch_read
+  (params (0 n Nat)
+    (read scratch (Array n U32))
+    (w idx Nat)
+    (0 h (Lt idx n)))
+  (ret U32)
+  (body
+    (let (w v) (arr_get scratch idx h))
+    (return v)))
+
+(fn uk_ring_is_zeroed (params (read slots (Array 8 UkMsg))) (ret Bool)
+  (body
+    (for (i 8)
+      (let (w m) (arr_get slots i))
+      (if (ne32 (get m src_task) 0) (then (return false)))
+      (if (ne32 (get m tag) 0) (then (return false)))
+      (if (ne32 (get m seq) 0) (then (return false)))
+      (if (ne32 (get m payload) 0) (then (return false)))
+      (if (ne16 (get m crc16) 0) (then (return false))))
+    (return true)))
+
+(fn uk_scratch_is_zeroed (params (read scratch (Array 8 U32))) (ret Bool)
+  (body
+    (for (i 8)
+      (if (ne32 (arr_get scratch i) 0) (then (return false))))
+    (return true)))
+
+; ---- Status, phase, audit, and CRC-16/CCITT-FALSE helpers ------------------
+
+(fn uk_status_id (params (w st UkStatus)) (ret U32)
+  (body
+    (match st
+      (UkOk (return 0))
+      (UkEmpty (return 1))
+      (UkFull (return 2))
+      (UkDenied (return 3))
+      (UkBadCrc (return 4))
+      (UkFault (return 5))
+      (UkBudgetExhausted (return 6)))))
+
+(fn uk_status_eq (params (w a UkStatus) (w b UkStatus)) (ret Bool)
+  (body
+    (return (eq32 (uk_status_id a) (uk_status_id b)))))
+
+(fn uk_phase_id (params (w p UkTaskPhase)) (ret U32)
+  (body
+    (match p
+      (PhaseReady (return 0))
+      (PhaseBlocked (return 1))
+      (PhaseDone (return 2))
+      (PhaseFaulted (return 3)))))
+
+(fn uk_phase_eq (params (w a UkTaskPhase) (w b UkTaskPhase)) (ret Bool)
+  (body
+    (return (eq32 (uk_phase_id a) (uk_phase_id b)))))
+
+(fn uk_msg_zero (params) (ret UkMsg)
+  (body
+    (return (UkMsg :src_task 0 :tag 0 :seq 0 :payload 0 :crc16 0))))
+
+(fn uk_audit_new (params) (ret UkAudit)
+  (body
+    (return (UkAudit
+        :caps_minted 0
+        :caps_revoked 0
+        :caps_transferred 0
+        :grants_issued 0
+        :grants_redeemed 0
+        :rings_open 0
+        :rings_closed 0
+        :tasks_spawned 0
+        :tasks_exited 0
+        :total_sent 0
+        :total_recv 0
+        :faults 0
+        :teardown_trace 0))))
+
+(fn uk_audit_record_td (params (inout audit UkAudit) (w td_code U32)) (ret Unit)
+  (body
+    (let (w cur) (get audit teardown_trace))
+    (let (w nib) (and64 (cast U64 td_code) 15))
+    (set! audit teardown_trace (or64 (shl64 cur 4) nib))))
+
+(fn uk_audit_balanced (params (read audit UkAudit)) (ret Bool)
+  (body
+    (let (w ok_caps) (eq32 (get audit caps_minted) (get audit caps_revoked)))
+    (let (w ok_grants) (eq32 (get audit grants_issued) (get audit grants_redeemed)))
+    (let (w ok_rings) (eq32 (get audit rings_open) (get audit rings_closed)))
+    (let (w ok_tasks) (eq32 (get audit tasks_spawned) (get audit tasks_exited)))
+    (return (andb (andb ok_caps ok_grants) (andb ok_rings ok_tasks)))))
+
+(fn uk_crc16_byte (params (w crc U16) (w b U8)) (ret U16)
+  (body
+    (var c U16 (xor16 crc (shl16 (cast U16 b) 8)))
+    (for (bit 0..8)
+      (if (ne16 (and16 c 32768) 0)
+        (then (assign c (xor16 (shl16 c 1) 4129)))
+        (else (assign c (shl16 c 1)))))
+    (return c)))
+
+(fn uk_crc16_u32 (params (w crc U16) (w v U32)) (ret U16)
+  (body
+    (var c U16 crc)
+    (assign c (uk_crc16_byte c (u32_to_u8 (and32 (shr32 v 24) 255))))
+    (assign c (uk_crc16_byte c (u32_to_u8 (and32 (shr32 v 16) 255))))
+    (assign c (uk_crc16_byte c (u32_to_u8 (and32 (shr32 v 8) 255))))
+    (assign c (uk_crc16_byte c (u32_to_u8 (and32 v 255))))
+    (return c)))
+
+(fn uk_msg_crc16 (params (w src_task U32) (w tag U32) (w seq U32) (w payload U32)) (ret U16)
+  (body
+    (var c U16 65535)
+    (assign c (uk_crc16_u32 c src_task))
+    (assign c (uk_crc16_u32 c tag))
+    (assign c (uk_crc16_u32 c seq))
+    (assign c (uk_crc16_u32 c payload))
+    (return c)))
+
+(fn uk_msg_make (params (w src_task U32) (w tag U32) (w seq U32) (w payload U32)) (ret UkMsg)
+  (body
+    (let (w crc) (uk_msg_crc16 src_task tag seq payload))
+    (return (UkMsg :src_task src_task :tag tag :seq seq :payload payload :crc16 crc))))
+
+(fn uk_msg_valid (params (w msg UkMsg)) (ret Bool)
+  (body
+    (let (w want) (uk_msg_crc16 (get msg src_task) (get msg tag) (get msg seq) (get msg payload)))
+    (return (eq16 (get msg crc16) want))))
+
+; ---- Linear IPC capability & one-shot grant operations ---------------------
+
+(fn uk_chan_mint (params (inout audit UkAudit) (w chan_id U32) (w producer U32) (w consumer U32)) (ret UkChanPair)
+  (body
+    (set! audit caps_minted (add32 (get audit caps_minted) 2))
+    (let (1 tx) (UkSendCap
+        :chan_id chan_id
+        :owner_task producer
+        :epoch 1
+        :rights UK_RIGHT_ALL_SEND
+        :sent_count 0))
+    (let (1 rx) (UkRecvCap
+        :chan_id chan_id
+        :owner_task consumer
+        :epoch 1
+        :rights UK_RIGHT_ALL_RECV
+        :recv_count 0))
+    (return (UkChanPair tx rx))))
+
+; Consumes `cap` linearly and returns it reassigned to `new_owner` (in-place C99 update).
+(fn uk_send_cap_transfer (params (1 cap UkSendCap) (w new_owner U32) (inout audit UkAudit)) (ret UkSendCap)
+  (body
+    (let (w next_ep) (add32 (get cap epoch) 1))
+    (set! audit caps_transferred (add32 (get audit caps_transferred) 1))
+    (let (1 c1) (setf cap owner_task new_owner))
+    (let (1 c2) (setf c1 epoch next_ep))
+    (return c2)))
+
+(fn uk_recv_cap_transfer (params (1 cap UkRecvCap) (w new_owner U32) (inout audit UkAudit)) (ret UkRecvCap)
+  (body
+    (let (w next_ep) (add32 (get cap epoch) 1))
+    (set! audit caps_transferred (add32 (get audit caps_transferred) 1))
+    (let (1 c1) (setf cap owner_task new_owner))
+    (let (1 c2) (setf c1 epoch next_ep))
+    (return c2)))
+
+(fn uk_send_cap_attenuate (params (1 cap UkSendCap) (w mask U32)) (ret UkSendCap)
+  (body
+    (let (w nr) (and32 (get cap rights) mask))
+    (let (1 c1) (setf cap rights nr))
+    (return c1)))
+
+(fn uk_send_cap_revoke (params (1 cap UkSendCap) (inout audit UkAudit) (w td_code U32)) (ret Unit)
+  (body
+    (set! audit caps_revoked (add32 (get audit caps_revoked) 1))
+    (set! audit total_sent (add32 (get audit total_sent) (get cap sent_count)))
+    (uk_audit_record_td (inout audit) td_code)
+    (consume cap)))
+
+(fn uk_recv_cap_revoke (params (1 cap UkRecvCap) (inout audit UkAudit) (w td_code U32)) (ret Unit)
+  (body
+    (set! audit caps_revoked (add32 (get audit caps_revoked) 1))
+    (set! audit total_recv (add32 (get audit total_recv) (get cap recv_count)))
+    (uk_audit_record_td (inout audit) td_code)
+    (consume cap)))
+
+(fn uk_grant_issue (params (inout tx UkSendCap) (w to_task U32) (w tag U32) (w payload U32) (inout audit UkAudit)) (ret UkGrant)
+  (body
+    (let (w seq) (add32 (get tx sent_count) 1))
+    (set! tx sent_count seq)
+    (set! audit grants_issued (add32 (get audit grants_issued) 1))
+    (let (w msg) (uk_msg_make (get tx owner_task) tag seq payload))
+    (let (1 g) (UkGrant
+        :chan_id (get tx chan_id)
+        :from_task (get tx owner_task)
+        :to_task to_task
+        :msg msg))
+    (return g)))
+
+; Consumes the linear one-shot grant regardless of authorization outcome.
+(fn uk_grant_redeem (params (inout rx UkRecvCap) (1 grant UkGrant) (inout audit UkAudit)) (ret UkRecvRes)
+  (body
+    (unpack grant (g_chan g_from g_to g_msg))
+    (set! audit grants_redeemed (add32 (get audit grants_redeemed) 1))
+    (let (w zmsg) (uk_msg_zero))
+    (let (w has_recv) (ne32 (and32 (get rx rights) UK_RIGHT_RECV) 0))
+    (if (notb has_recv) (then (return (UkRecvRes UkDenied zmsg))))
+    (if (ne32 g_chan (get rx chan_id)) (then (return (UkRecvRes UkDenied zmsg))))
+    (if (ne32 g_to (get rx owner_task)) (then (return (UkRecvRes UkDenied zmsg))))
+    (if (notb (uk_msg_valid g_msg)) (then (return (UkRecvRes UkBadCrc zmsg))))
+    (set! rx recv_count (add32 (get rx recv_count) 1))
+    (return (UkRecvRes UkOk g_msg))))
+
+; ---- Exclusive-ownership static ring buffer IPC ----------------------------
+
+(fn uk_ring_init (params (inout audit UkAudit) (w chan_id U32) (inout slots (Array 8 UkMsg))) (ret UkRingMeta)
+  (body
+    (let (w zmsg) (uk_msg_zero))
+    (for (i 8)
+      (arr_set slots i zmsg))
+    (set! audit rings_open (add32 (get audit rings_open) 1))
+    (let (1 ring) (UkRingMeta
+        :chan_id chan_id
+        :head 0
+        :tail 0
+        :count 0
+        :dropped 0
+        :high_water 0))
+    (return ring)))
+
+(fn uk_ring_destroy (params (1 ring UkRingMeta) (inout slots (Array 8 UkMsg)) (inout audit UkAudit) (w td_code U32)) (ret Unit)
+  (body
+    (let (w zmsg) (uk_msg_zero))
+    (for (i 8)
+      (arr_set slots i zmsg))
+    (set! audit rings_closed (add32 (get audit rings_closed) 1))
+    (uk_audit_record_td (inout audit) td_code)
+    (consume ring)))
+
+(fn uk_ipc_send (params (inout tx UkSendCap) (inout ring UkRingMeta) (inout slots (Array 8 UkMsg)) (w tag U32) (w payload U32)) (ret UkStatus)
+  (body
+    (if (ne32 (get tx chan_id) (get ring chan_id)) (then (return UkDenied)))
+    (if (eq32 (and32 (get tx rights) UK_RIGHT_SEND) 0) (then (return UkDenied)))
+    (let (w cnt) (get ring count))
+    (if (ge32 cnt UK_RING_CAP)
+      (then
+        (set! ring dropped (add32 (get ring dropped) 1))
+        (return UkFull)))
+    (let (w seq) (add32 (get tx sent_count) 1))
+    (let (w msg) (uk_msg_make (get tx owner_task) tag seq payload))
+    (let (w tail) (get ring tail))
+    (let (w idx_nat) (u32_to_nat tail))
+    (if_lt (h idx_nat 8)
+      (then (uk_slot_write 8 (inout slots) idx_nat h msg))
+      (else (return UkDenied)))
+    (set! ring tail (and32 (add32 tail 1) UK_RING_MASK))
+    (let (w cnt2) (add32 cnt 1))
+    (set! ring count cnt2)
+    (if (gt32 cnt2 (get ring high_water))
+      (then (set! ring high_water cnt2)))
+    (set! tx sent_count seq)
+    (return UkOk)))
+
+(fn uk_ipc_recv (params (inout rx UkRecvCap) (inout ring UkRingMeta) (inout slots (Array 8 UkMsg))) (ret UkRecvRes)
+  (body
+    (let (w zmsg) (uk_msg_zero))
+    (if (ne32 (get rx chan_id) (get ring chan_id)) (then (return (UkRecvRes UkDenied zmsg))))
+    (if (eq32 (and32 (get rx rights) UK_RIGHT_RECV) 0) (then (return (UkRecvRes UkDenied zmsg))))
+    (let (w cnt) (get ring count))
+    (if (eq32 cnt 0) (then (return (UkRecvRes UkEmpty zmsg))))
+    (let (w head) (get ring head))
+    (let (w idx_nat) (u32_to_nat head))
+    (var out_msg UkMsg zmsg)
+    (if_lt (h idx_nat 8)
+      (then
+        (assign out_msg (uk_slot_read 8 (read slots) idx_nat h))
+        (uk_slot_write 8 (inout slots) idx_nat h zmsg))
+      (else (return (UkRecvRes UkDenied zmsg))))
+    (set! ring head (and32 (add32 head 1) UK_RING_MASK))
+    (set! ring count (sub32 cnt 1))
+    (if (notb (uk_msg_valid out_msg)) (then (return (UkRecvRes UkBadCrc zmsg))))
+    (set! rx recv_count (add32 (get rx recv_count) 1))
+    (return (UkRecvRes UkOk out_msg))))
+
+; ---- Isolated tasks, disjoint borrows, and cooperative scheduler -----------
+
+(fn uk_task_spawn (params (inout audit UkAudit) (w id U32) (w prio U32) (w budget U32) (inout scratch (Array 8 U32))) (ret UkTask)
+  (body
+    (for (i 8)
+      (arr_set scratch i 0))
+    (set! audit tasks_spawned (add32 (get audit tasks_spawned) 1))
+    (let (1 t) (UkTask
+        :id id
+        :prio prio
+        :phase PhaseReady
+        :budget budget
+        :steps 0
+        :handled 0
+        :checksum 0
+        :fault_code 0))
+    (return t)))
+
+(fn uk_task_exit (params (1 t UkTask) (inout scratch (Array 8 U32)) (inout audit UkAudit) (w td_code U32)) (ret Unit)
+  (body
+    (for (i 8)
+      (arr_set scratch i 0))
+    (set! audit tasks_exited (add32 (get audit tasks_exited) 1))
+    (uk_audit_record_td (inout audit) td_code)
+    (consume t)))
+
+(fn uk_task_pair_step_disjoint
+  (params (inout t_a UkTask)
+    (inout scratch_a (Array 8 U32))
+    (inout t_b UkTask)
+    (inout scratch_b (Array 8 U32))
+    (w delta U32))
+  (ret Unit)
+  (body
+    (let (w sa) (and32 (get t_a steps) 7))
+    (let (w sb) (and32 (get t_b steps) 7))
+    (let (w ia) (u32_to_nat sa))
+    (let (w ib) (u32_to_nat sb))
+    (if_lt (ha ia 8)
+      (then (uk_scratch_write 8 (inout scratch_a) ia ha delta))
+      (else))
+    (if_lt (hb ib 8)
+      (then (uk_scratch_write 8 (inout scratch_b) ib hb (add32 delta 1)))
+      (else))
+    (set! t_a steps (add32 (get t_a steps) 1))
+    (set! t_a checksum (add32 (get t_a checksum) delta))
+    (set! t_b steps (add32 (get t_b steps) 1))
+    (set! t_b checksum (add32 (get t_b checksum) (add32 delta 1)))))
+
+(fn uk_task_inspect_and_step
+  (params (inout dst_scratch (Array 8 U32))
+    (read src_scratch (Array 8 U32))
+    (w val U32))
+  (ret U32)
+  (body
+    (let (w prev) (uk_scratch_read 8 (read src_scratch) 0 refl))
+    (uk_scratch_write 8 (inout dst_scratch) 0 refl (add32 prev val))
+    (return (uk_scratch_read 8 (read dst_scratch) 0 refl))))
+
+(fn uk_next_slot (params (w last_ran U32)) (ret U32)
+  (body
+    (if (eq32 last_ran 0) (then (return 1)))
+    (if (eq32 last_ran 1) (then (return 2)))
+    (return 0)))
+
+(fn uk_task_runnable (params (read t UkTask)) (ret Bool)
+  (body
+    (return (andb (uk_phase_eq (get t phase) PhaseReady) (gt32 (get t budget) 0)))))
+
+; Pure read-only priority + round-robin selector across 3 isolated tasks.
+(fn uk_sched_pick_next (params (read t0 UkTask) (read t1 UkTask) (read t2 UkTask) (w last_ran U32)) (ret U32)
+  (body
+    (var best_id U32 UK_SCHED_IDLE)
+    (var best_prio U32 0)
+    (var has_best Bool false)
+    (var slot U32 (uk_next_slot last_ran))
+    (for (k 0..3)
+      (var cand_run Bool false)
+      (var cand_prio U32 0)
+      (if (eq32 slot 0)
+        (then
+          (assign cand_run (uk_task_runnable (read t0)))
+          (assign cand_prio (get t0 prio))))
+      (if (eq32 slot 1)
+        (then
+          (assign cand_run (uk_task_runnable (read t1)))
+          (assign cand_prio (get t1 prio))))
+      (if (eq32 slot 2)
+        (then
+          (assign cand_run (uk_task_runnable (read t2)))
+          (assign cand_prio (get t2 prio))))
+      (if cand_run
+        (then
+          (if (orb (notb has_best) (gt32 cand_prio best_prio))
+            (then
+              (assign has_best true)
+              (assign best_prio cand_prio)
+              (assign best_id slot)))))
+      (assign slot (uk_next_slot slot)))
+    (return best_id)))
+
+(fn uk_task_sensor_step
+  (params (inout t UkTask)
+    (inout scratch (Array 8 U32))
+    (inout tx UkSendCap)
+    (inout ring UkRingMeta)
+    (inout slots (Array 8 UkMsg))
+    (w sample U32)
+    (w is_fault Bool))
+  (ret UkStepRes)
+  (body
+    (let (w bud) (get t budget))
+    (if (eq32 bud 0)
+      (then
+        (set! t phase PhaseDone)
+        (return (UkStepErr UkBudgetExhausted))))
+    (let (w idx_u) (and32 (get t steps) 7))
+    (let (w idx_nat) (u32_to_nat idx_u))
+    (if_lt (h idx_nat 8)
+      (then (uk_scratch_write 8 (inout scratch) idx_nat h sample))
+      (else (return (UkStepErr UkDenied))))
+    (var tag U32 UK_TAG_SAMPLE)
+    (if is_fault (then (assign tag UK_TAG_FAULT)))
+    (let (w st) (uk_ipc_send (inout tx) (inout ring) (inout slots) tag sample))
+    (if (notb (uk_status_eq st UkOk))
+      (then (return (UkStepErr st))))
+    (set! t budget (sub32 bud 1))
+    (set! t steps (add32 (get t steps) 1))
+    (set! t handled (add32 (get t handled) 1))
+    (set! t checksum (add32 (get t checksum) sample))
+    (return (UkStepOk sample))))
+
+(fn uk_task_filter_step
+  (params (inout t UkTask)
+    (inout scratch (Array 8 U32))
+    (inout rx_in UkRecvCap)
+    (inout ring_in UkRingMeta)
+    (inout slots_in (Array 8 UkMsg))
+    (inout tx_out UkSendCap)
+    (inout ring_out UkRingMeta)
+    (inout slots_out (Array 8 UkMsg))
+    (inout audit UkAudit))
+  (ret UkStepRes)
+  (body
+    (let (w bud) (get t budget))
+    (if (eq32 bud 0)
+      (then
+        (set! t phase PhaseDone)
+        (return (UkStepErr UkBudgetExhausted))))
+    (let (w rr) (uk_ipc_recv (inout rx_in) (inout ring_in) (inout slots_in)))
+    (let (w st) (get rr status))
+    (if (uk_status_eq st UkEmpty) (then (return (UkStepOk 0))))
+    (if (notb (uk_status_eq st UkOk))
+      (then
+        (set! t phase PhaseFaulted)
+        (set! t fault_code (uk_status_id st))
+        (set! audit faults (add32 (get audit faults) 1))
+        (return (UkStepErr st))))
+    (let (w msg) (get rr msg))
+    (if (eq32 (get msg tag) UK_TAG_FAULT)
+      (then
+        (set! t phase PhaseFaulted)
+        (set! t fault_code (get msg payload))
+        (set! audit faults (add32 (get audit faults) 1))
+        (return (UkStepErr UkFault))))
+    (let (w filtered) (add32 (mul32 (get msg payload) 3) 7))
+    (let (w idx_u) (and32 (get t handled) 7))
+    (let (w idx_nat) (u32_to_nat idx_u))
+    (if_lt (h idx_nat 8)
+      (then (uk_scratch_write 8 (inout scratch) idx_nat h filtered))
+      (else (return (UkStepErr UkDenied))))
+    (let (w ost) (uk_ipc_send (inout tx_out) (inout ring_out) (inout slots_out) UK_TAG_FILTERED filtered))
+    (if (notb (uk_status_eq ost UkOk))
+      (then (return (UkStepErr ost))))
+    (set! t budget (sub32 bud 1))
+    (set! t steps (add32 (get t steps) 1))
+    (set! t handled (add32 (get t handled) 1))
+    (set! t checksum (add32 (get t checksum) filtered))
+    (return (UkStepOk filtered))))
+
+(fn uk_task_sink_step
+  (params (inout t UkTask)
+    (inout scratch (Array 8 U32))
+    (inout rx UkRecvCap)
+    (inout ring UkRingMeta)
+    (inout slots (Array 8 UkMsg)))
+  (ret UkStepRes)
+  (body
+    (let (w bud) (get t budget))
+    (if (eq32 bud 0)
+      (then
+        (set! t phase PhaseDone)
+        (return (UkStepErr UkBudgetExhausted))))
+    (let (w rr) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+    (let (w st) (get rr status))
+    (if (uk_status_eq st UkEmpty) (then (return (UkStepOk 0))))
+    (if (notb (uk_status_eq st UkOk))
+      (then
+        (set! t phase PhaseFaulted)
+        (set! t fault_code (uk_status_id st))
+        (return (UkStepErr st))))
+    (let (w msg) (get rr msg))
+    (let (w idx_u) (and32 (get t handled) 7))
+    (let (w idx_nat) (u32_to_nat idx_u))
+    (if_lt (h idx_nat 8)
+      (then (uk_scratch_write 8 (inout scratch) idx_nat h (get msg payload)))
+      (else (return (UkStepErr UkDenied))))
+    (let (w next_cs) (xor32 (add32 (mul32 (get t checksum) 31) (get msg payload)) (get msg seq)))
+    (set! t budget (sub32 bud 1))
+    (set! t steps (add32 (get t steps) 1))
+    (set! t handled (add32 (get t handled) 1))
+    (set! t checksum next_cs)
+    (return (UkStepOk next_cs))))
+
+; ---- End-to-end cooperative sessions (verified LIFO defer + try) -----------
+
+(fn uk_refresh_phases
+  (params (inout t0 UkTask)
+    (inout t1 UkTask)
+    (inout t2 UkTask)
+    (read ring_a UkRingMeta)
+    (read ring_b UkRingMeta)
+    (w sent_samples U32)
+    (w num_samples U32))
+  (ret Unit)
+  (body
+    (if (notb (uk_phase_eq (get t0 phase) PhaseFaulted))
+      (then
+        (if (orb (ge32 sent_samples num_samples) (eq32 (get t0 budget) 0))
+          (then (set! t0 phase PhaseDone))
+          (else
+            (if (ge32 (get ring_a count) UK_RING_CAP)
+              (then (set! t0 phase PhaseBlocked))
+              (else (set! t0 phase PhaseReady)))))))
+    (if (notb (uk_phase_eq (get t1 phase) PhaseFaulted))
+      (then
+        (if (andb (uk_phase_eq (get t0 phase) PhaseDone) (eq32 (get ring_a count) 0))
+          (then (set! t1 phase PhaseDone))
+          (else
+            (if (orb (eq32 (get ring_a count) 0) (ge32 (get ring_b count) UK_RING_CAP))
+              (then (set! t1 phase PhaseBlocked))
+              (else (set! t1 phase PhaseReady)))))))
+    (if (notb (uk_phase_eq (get t2 phase) PhaseFaulted))
+      (then
+        (if (andb (uk_phase_eq (get t1 phase) PhaseDone) (eq32 (get ring_b count) 0))
+          (then (set! t2 phase PhaseDone))
+          (else
+            (if (eq32 (get ring_b count) 0)
+              (then (set! t2 phase PhaseBlocked))
+              (else (set! t2 phase PhaseReady)))))))))
+
+; Runs a 3-task cooperative pipeline: Sensor -> Ring A -> Filter -> Ring B -> Sink.
+; All 9 linear resources register LIFO defer cleanups immediately on acquisition,
+; producing teardown_trace == 0x987654321 on both normal exit and fault unwind.
+(fn uk_run_pipeline_session (params (inout audit UkAudit) (w num_samples U32) (w inject_fault Bool)) (ret UkStepRes)
+  (body
+    (let (w zmsg) (uk_msg_zero))
+    (local slots_a (Array 8 UkMsg) zmsg)
+    (local slots_b (Array 8 UkMsg) zmsg)
+    (local sc0 (Array 8 U32) 0)
+    (local sc1 (Array 8 U32) 0)
+    (local sc2 (Array 8 U32) 0)
+
+    (let (1 ring_a) (uk_ring_init (inout audit) 1 (inout slots_a)))
+    (defer (uk_ring_destroy ring_a (inout slots_a) (inout audit) UK_TD_RING_A))
+    (let (1 ring_b) (uk_ring_init (inout audit) 2 (inout slots_b)))
+    (defer (uk_ring_destroy ring_b (inout slots_b) (inout audit) UK_TD_RING_B))
+
+    (let (1 pair_a) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_FILTER))
+    (unpack pair_a (tx_a rx_a))
+    (defer (uk_send_cap_revoke tx_a (inout audit) UK_TD_CAP_TX_A))
+    (defer (uk_recv_cap_revoke rx_a (inout audit) UK_TD_CAP_RX_A))
+
+    (let (1 pair_b) (uk_chan_mint (inout audit) 2 UK_TASK_FILTER UK_TASK_SINK))
+    (unpack pair_b (tx_b rx_b))
+    (defer (uk_send_cap_revoke tx_b (inout audit) UK_TD_CAP_TX_B))
+    (defer (uk_recv_cap_revoke rx_b (inout audit) UK_TD_CAP_RX_B))
+
+    (let (1 t0) (uk_task_spawn (inout audit) UK_TASK_SENSOR 2 num_samples (inout sc0)))
+    (defer (uk_task_exit t0 (inout sc0) (inout audit) UK_TD_TASK_SENSOR))
+    (let (1 t1) (uk_task_spawn (inout audit) UK_TASK_FILTER 3 (add32 num_samples 4) (inout sc1)))
+    (defer (uk_task_exit t1 (inout sc1) (inout audit) UK_TD_TASK_FILTER))
+    (let (1 t2) (uk_task_spawn (inout audit) UK_TASK_SINK 1 (add32 num_samples 4) (inout sc2)))
+    (defer (uk_task_exit t2 (inout sc2) (inout audit) UK_TD_TASK_SINK))
+
+    (var sent_samples U32 0)
+    (var last_ran U32 2)
+    (var round U32 0)
+    (var loop_res UkStepRes (UkStepOk 0))
+    (var step_failed Bool false)
+    (let (w max_rounds) (add32 (mul32 num_samples 6) 16))
+    (while (lt32 round max_rounds)
+      (uk_refresh_phases (inout t0) (inout t1) (inout t2) (read ring_a) (read ring_b) sent_samples num_samples)
+      (let (w pick) (uk_sched_pick_next (read t0) (read t1) (read t2) last_ran))
+      (if (eq32 pick UK_SCHED_IDLE) (then (break)))
+      (assign last_ran pick)
+      (if (eq32 pick 0)
+        (then
+          (var sample U32 (mul32 (add32 sent_samples 1) 10))
+          (var fault_now Bool false)
+          (if (andb inject_fault (eq32 sent_samples 2))
+            (then
+              (assign fault_now true)
+              (assign sample 42)))
+          (match (uk_task_sensor_step (inout t0) (inout sc0) (inout tx_a) (inout ring_a) (inout slots_a) sample fault_now)
+            ((UkStepOk _v))
+            ((UkStepErr st) (assign loop_res (UkStepErr st)) (assign step_failed true)))
+          (assign sent_samples (add32 sent_samples 1))))
+      (if (eq32 pick 1)
+        (then
+          (match (uk_task_filter_step (inout t1) (inout sc1) (inout rx_a) (inout ring_a) (inout slots_a) (inout tx_b) (inout ring_b) (inout slots_b) (inout audit))
+            ((UkStepOk _v))
+            ((UkStepErr st) (assign loop_res (UkStepErr st)) (assign step_failed true)))))
+      (if (eq32 pick 2)
+        (then
+          (match (uk_task_sink_step (inout t2) (inout sc2) (inout rx_b) (inout ring_b) (inout slots_b))
+            ((UkStepOk _v))
+            ((UkStepErr st) (assign loop_res (UkStepErr st)) (assign step_failed true)))))
+      (if step_failed (then (break)))
+      (assign round (add32 round 1)))
+
+    (try _ok loop_res)
+    (return (UkStepOk (get t2 checksum)))))
+
+; Exercises linear capability transfer, one-shot grant issue/redeem, and disjoint
+; field borrows across a linear UkTaskPair aggregate.
+(fn uk_run_delegation_session (params (inout audit UkAudit)) (ret UkStepRes)
+  (body
+    (let (w zmsg) (uk_msg_zero))
+    (local slots (Array 8 UkMsg) zmsg)
+    (local sc_a (Array 8 U32) 0)
+    (local sc_b (Array 8 U32) 0)
+
+    (let (1 ring) (uk_ring_init (inout audit) 10 (inout slots)))
+    (defer (uk_ring_destroy ring (inout slots) (inout audit) UK_TD_RING_A))
+
+    (let (1 pair) (uk_chan_mint (inout audit) 10 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx0 rx))
+    (defer (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A))
+
+    ; Move ownership of tx0 to UK_TASK_BACKUP; tx0 is dead from this point on.
+    (let (1 tx) (uk_send_cap_transfer tx0 UK_TASK_BACKUP (inout audit)))
+    (defer (uk_send_cap_revoke tx (inout audit) UK_TD_CAP_TX_A))
+    (if (ne32 (get tx epoch) 2) (then (return (UkStepErr UkDenied))))
+    (if (ne32 (get tx owner_task) UK_TASK_BACKUP) (then (return (UkStepErr UkDenied))))
+
+    (let (w st) (uk_ipc_send (inout tx) (inout ring) (inout slots) UK_TAG_ALERT 123))
+    (if (notb (uk_status_eq st UkOk)) (then (return (UkStepErr st))))
+    (let (w rr) (uk_ipc_recv (inout rx) (inout ring) (inout slots)))
+    (if (notb (uk_status_eq (get rr status) UkOk)) (then (return (UkStepErr (get rr status)))))
+    (let (w rmsg) (get rr msg))
+    (if (ne32 (get rmsg payload) 123) (then (return (UkStepErr UkFault))))
+
+    ; One-shot grant: issued by backup owner, redeemed linearly by sink.
+    (let (1 g) (uk_grant_issue (inout tx) UK_TASK_SINK UK_TAG_SAMPLE 77 (inout audit)))
+    (let (w gr) (uk_grant_redeem (inout rx) g (inout audit)))
+    (if (notb (uk_status_eq (get gr status) UkOk)) (then (return (UkStepErr (get gr status)))))
+    (let (w gmsg) (get gr msg))
+    (if (ne32 (get gmsg payload) 77) (then (return (UkStepErr UkFault))))
+
+    ; Disjoint field borrows on a linear UkTaskPair aggregate.
+    (let (1 ta0) (uk_task_spawn (inout audit) UK_TASK_SENSOR 1 4 (inout sc_a)))
+    (let (1 tb0) (uk_task_spawn (inout audit) UK_TASK_BACKUP 1 4 (inout sc_b)))
+    (let (1 tpair) (UkTaskPair ta0 tb0))
+    (uk_task_pair_step_disjoint (inout (field tpair t_a)) (inout sc_a) (inout (field tpair t_b)) (inout sc_b) 10)
+    (let (w cross) (uk_task_inspect_and_step (inout sc_b) (read sc_a) 5))
+    (unpack tpair (ta tb))
+    (defer (uk_task_exit ta (inout sc_a) (inout audit) UK_TD_TASK_SENSOR))
+    (defer (uk_task_exit tb (inout sc_b) (inout audit) UK_TD_TASK_FILTER))
+
+    (let (w total) (add32 (add32 (get rmsg payload) (get gmsg payload)) (add32 cross (add32 (get ta checksum) (get tb checksum)))))
+    (return (UkStepOk total))))

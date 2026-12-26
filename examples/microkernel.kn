@@ -1,0 +1,46 @@
+; Runnable zero-runtime cooperative micro-kernel demonstration.
+; Emits zero heap allocation, zero <stdlib.h>, zero <stdio.h>, zero POSIX.
+; Returns exit code 0 when all normal, fault-isolation, and delegation checks pass.
+
+(import "microkernel_core.kn")
+
+(fn main (params) (ret U32)
+  (body
+    ; 1. Happy-path cooperative pipeline (6 samples: Sensor -> Ring A -> Filter -> Ring B -> Sink).
+    (var audit1 UkAudit (uk_audit_new))
+    (let (w r1) (uk_run_pipeline_session (inout audit1) 6 false))
+    (match r1
+      ((UkStepOk cs)
+        (if (eq32 cs 0) (then (return 1))))
+      ((UkStepErr _) (return 2)))
+    (if (notb (uk_audit_balanced (read audit1))) (then (return 3)))
+    (if (ne32 (get audit1 total_sent) 12) (then (return 4)))
+    (if (ne32 (get audit1 total_recv) 12) (then (return 5)))
+    (if (ne64 (get audit1 teardown_trace) 0x987654321) (then (return 6)))
+
+    ; 2. Fault-isolation path: fault injected on sample 2 unwinds all 9 defers LIFO.
+    (var audit2 UkAudit (uk_audit_new))
+    (let (w r2) (uk_run_pipeline_session (inout audit2) 6 true))
+    (match r2
+      ((UkStepOk _) (return 7))
+      ((UkStepErr st)
+        (if (notb (uk_status_eq st UkFault)) (then (return 8)))))
+    (if (notb (uk_audit_balanced (read audit2))) (then (return 9)))
+    (if (ne32 (get audit2 faults) 1) (then (return 10)))
+    (if (ne64 (get audit2 teardown_trace) 0x987654321) (then (return 11)))
+
+    ; 3. Capability transfer, one-shot grant, and disjoint UkTaskPair borrows.
+    (var audit3 UkAudit (uk_audit_new))
+    (let (w r3) (uk_run_delegation_session (inout audit3)))
+    (match r3
+      ((UkStepOk v)
+        ; 123 + 77 + (10 + 5) + (10 + 11) = 236
+        (if (ne32 v 236) (then (return 12))))
+      ((UkStepErr _) (return 13)))
+    (if (notb (uk_audit_balanced (read audit3))) (then (return 14)))
+    (if (ne32 (get audit3 caps_transferred) 1) (then (return 15)))
+    (if (ne32 (get audit3 grants_issued) 1) (then (return 16)))
+    (if (ne32 (get audit3 grants_redeemed) 1) (then (return 17)))
+    (if (ne64 (get audit3 teardown_trace) 0x87341) (then (return 18)))
+
+    (return 0)))

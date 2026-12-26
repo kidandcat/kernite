@@ -1,0 +1,11 @@
+; expect: Linear variable 'tx' consumed at statement
+(import "../../examples/microkernel_core.kn")
+
+(fn bad_use_after_transfer (params (inout audit UkAudit) (inout ring UkRingMeta) (inout slots (Array 8 UkMsg))) (ret Unit)
+  (body
+    (let (1 pair) (uk_chan_mint (inout audit) 1 UK_TASK_SENSOR UK_TASK_SINK))
+    (unpack pair (tx rx))
+    (let (1 tx_moved) (uk_send_cap_transfer tx UK_TASK_BACKUP (inout audit)))
+    (let (w _st) (uk_ipc_send (inout tx) (inout ring) (inout slots) UK_TAG_SAMPLE 1))
+    (uk_send_cap_revoke tx_moved (inout audit) UK_TD_CAP_TX_A)
+    (uk_recv_cap_revoke rx (inout audit) UK_TD_CAP_RX_A)))
