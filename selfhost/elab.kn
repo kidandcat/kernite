@@ -1624,6 +1624,7 @@
       (VlFile (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlSocket (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlMmap (assign res (mk_val (inout c) VlType 0 0 0 0)))
+      (VlEventMux (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlStruct (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlEnum (assign res (mk_val (inout c) VlType 0 0 0 0)))
       (VlDynBuf
@@ -2545,6 +2546,8 @@
       (else))
     (if (span_eq_str (read c) sp "Mmap")
       (then (let (w t) (mk_term (inout c) TmMmap 0 0 0 0)) (return (InferRes t vtype))))
+    (if (span_eq_str (read c) sp "EventMux")
+      (then (let (w t) (mk_term (inout c) TmEventMux 0 0 0 0)) (return (InferRes t vtype))))
     (let (w i9) (span_eq_str (read c) sp "Z"))
     (if i9
       (then

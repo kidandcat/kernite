@@ -586,6 +586,7 @@
     (let (w t09) (buf_starts_with (read m) "expected a File")) (if t09 (then (return 7)) (else))
     (let (w t10) (buf_starts_with (read m) "expected a Socket")) (if t10 (then (return 7)) (else))
     (if (buf_starts_with (read m) "expected a Mmap") (then (return 7)))
+    (if (buf_starts_with (read m) "expected an EventMux") (then (return 7)))
     (if (buf_starts_with (read m) "expected a U8x16") (then (return 7)))
     (let (w t11) (buf_contains (read m) "expects a Fin index")) (if t11 (then (return 7)) (else))
     (let (w t12) (buf_starts_with (read m) "cannot match on a value of this type")) (if t12 (then (return 7)) (else))

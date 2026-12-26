@@ -621,3 +621,488 @@
             (return (Err (res_unit_err nb)))))
         (let (w _added) (conn_tracker_add (inout tracker) conn_id now_ms))
         (return (Ok sock))))))
+
+; ---- IPv6 Address Helpers (RFC 4291 / RFC 5952) ----------------------------
+
+(struct Ipv6Addr
+  (hi U64)
+  (lo U64))
+
+(fn net_ipv6_loopback (params) (ret Ipv6Addr)
+  (body (return (Ipv6Addr 0 1))))
+
+(fn net_ipv6_any (params) (ret Ipv6Addr)
+  (body (return (Ipv6Addr 0 0))))
+
+(fn net_ipv6_from_u16 (params (w g0 U16) (w g1 U16) (w g2 U16) (w g3 U16) (w g4 U16) (w g5 U16) (w g6 U16) (w g7 U16)) (ret Ipv6Addr)
+  (body
+    (let (w h0) (or64 (shl64 (cast U64 g0) 48) (shl64 (cast U64 g1) 32)))
+    (let (w h1) (or64 (shl64 (cast U64 g2) 16) (cast U64 g3)))
+    (let (w l0) (or64 (shl64 (cast U64 g4) 48) (shl64 (cast U64 g5) 32)))
+    (let (w l1) (or64 (shl64 (cast U64 g6) 16) (cast U64 g7)))
+    (return (Ipv6Addr (or64 h0 h1) (or64 l0 l1)))))
+
+(fn net_ipv6_from_ipv4_mapped (params (w ipv4_be U32)) (ret Ipv6Addr)
+  (body
+    (let (w prefix U64) 0xFFFF_0000_0000)
+    (return (Ipv6Addr 0 (or64 prefix (cast U64 ipv4_be))))))
+
+(fn net_ipv6_eq (params (w a Ipv6Addr) (w b Ipv6Addr)) (ret Bool)
+  (body
+    (return (andb (eq64 (get a hi) (get b hi)) (eq64 (get a lo) (get b lo))))))
+
+(fn net_ipv6_is_loopback (params (w a Ipv6Addr)) (ret Bool)
+  (body
+    (return (andb (eq64 (get a hi) 0) (eq64 (get a lo) 1)))))
+
+(fn net_ipv6_is_any (params (w a Ipv6Addr)) (ret Bool)
+  (body
+    (return (andb (eq64 (get a hi) 0) (eq64 (get a lo) 0)))))
+
+(fn net_ipv6_is_v4_mapped (params (w a Ipv6Addr)) (ret Bool)
+  (body
+    (return (andb (eq64 (get a hi) 0) (eq64 (shr64 (get a lo) 32) 0xFFFF)))))
+
+(fn net_ipv6_to_ipv4_mapped (params (w a Ipv6Addr)) (ret (Opt U32))
+  (body
+    (if (notb (net_ipv6_is_v4_mapped a)) (then (return None)))
+    (return (Some (cast U32 (and64 (get a lo) 0xFFFF_FFFF))))))
+
+(fn net_ipv6_get_u16 (params (w a Ipv6Addr) (w idx U32)) (ret U16)
+  (body
+    (if (lt32 idx 4)
+      (then
+        (let (w sh) (cast U64 (mul32 (sub32 3 idx) 16)))
+        (return (cast U16 (and64 (shr64 (get a hi) sh) 0xFFFF)))))
+    (if (lt32 idx 8)
+      (then
+        (let (w sh) (cast U64 (mul32 (sub32 7 idx) 16)))
+        (return (cast U16 (and64 (shr64 (get a lo) sh) 0xFFFF)))))
+    (return 0)))
+
+(fn net_ipv4_parse_span (params (read b (DynBuf U8)) (w start U32) (w end U32)) (ret (Res U32))
+  (body
+    (if (ge32 start end) (then (return (Err ErrSyntax))))
+    (var pos U32 start)
+    (var acc U32 0)
+    (var octets U32 0)
+    (while (lt32 pos end)
+      (if (ge32 octets 4) (then (return (Err ErrSyntax))))
+      (var val U32 0)
+      (var digits U32 0)
+      (var first_ch U8 0)
+      (while (lt32 pos end)
+        (let (w ch) (dbuf_get b pos))
+        (if (eq8 ch '.') (then (break)))
+        (if (notb (byte_is_digit ch)) (then (return (Err ErrSyntax))))
+        (if (eq32 digits 0) (then (assign first_ch ch)))
+        (if (andb (eq32 digits 1) (eq8 first_ch '0')) (then (return (Err ErrSyntax))))
+        (assign val (add32 (mul32 val 10) (sub32 (cast U32 ch) 48)))
+        (assign digits (add32 digits 1))
+        (if (gt32 digits 3) (then (return (Err ErrSyntax))))
+        (assign pos (add32 pos 1)))
+      (if (orb (eq32 digits 0) (gt32 val 255)) (then (return (Err ErrSyntax))))
+      (assign acc (or32 (shl32 acc 8) val))
+      (assign octets (add32 octets 1))
+      (if (lt32 pos end)
+        (then
+          (if (ne8 (dbuf_get b pos) '.') (then (return (Err ErrSyntax))))
+          (assign pos (add32 pos 1))
+          (if (ge32 pos end) (then (return (Err ErrSyntax)))))))
+    (if (ne32 octets 4) (then (return (Err ErrSyntax))))
+    (return (Ok acc))))
+
+(fn net_ipv6_parse_groups (params (read b (DynBuf U8)) (inout left (DynBuf U32)) (inout right (DynBuf U32)) (inout gs (DynBuf U32))) (ret (Res Ipv6Addr))
+  (body
+    (let (w n) (dbuf_len b))
+    (if (orb (eq32 n 0) (gt32 n 45)) (then (return (Err ErrSyntax))))
+    (var saw_dc Bool false)
+    (var pos U32 0)
+    (if (eq8 (dbuf_get b 0) ':')
+      (then
+        (if (lt32 n 2) (then (return (Err ErrSyntax))))
+        (if (ne8 (dbuf_get b 1) ':') (then (return (Err ErrSyntax))))
+        (assign saw_dc true)
+        (assign pos 2)))
+    (while (lt32 pos n)
+      (var seg_end U32 pos)
+      (var has_dot Bool false)
+      (while (lt32 seg_end n)
+        (let (w ch) (dbuf_get b seg_end))
+        (if (eq8 ch ':') (then (break)))
+        (if (eq8 ch '.') (then (assign has_dot true)))
+        (assign seg_end (add32 seg_end 1)))
+      (if (eq32 seg_end pos) (then (return (Err ErrSyntax))))
+      (if has_dot
+        (then
+          ; Embedded IPv4 must be the final segment.
+          (if (ne32 seg_end n) (then (return (Err ErrSyntax))))
+          (match (net_ipv4_parse_span (read b) pos seg_end)
+            ((Err e) (return (Err e)))
+            ((Ok ip4)
+              (let (w g_hi) (shr32 ip4 16))
+              (let (w g_lo) (and32 ip4 65535))
+              (if saw_dc
+                (then
+                  (dbuf_push right g_hi)
+                  (dbuf_push right g_lo))
+                (else
+                  (dbuf_push left g_hi)
+                  (dbuf_push left g_lo)))
+              (assign pos n))))
+        (else
+          (let (w slen) (sub32 seg_end pos))
+          (if (gt32 slen 4) (then (return (Err ErrSyntax))))
+          (var gv U32 0)
+          (for (k pos..seg_end)
+            (match (byte_hex_val (dbuf_get b k))
+              (None (return (Err ErrSyntax)))
+              ((Some d) (assign gv (or32 (shl32 gv 4) (u8_to_u32 d))))))
+          (if saw_dc
+            (then (dbuf_push right gv))
+            (else (dbuf_push left gv)))
+          (if (gt32 (add32 (dbuf_len left) (dbuf_len right)) 8)
+            (then (return (Err ErrSyntax))))
+          (if (ge32 seg_end n)
+            (then (assign pos n))
+            (else
+              ; Current byte is ':'.
+              (let (w nxt) (add32 seg_end 1))
+              (if (ge32 nxt n) (then (return (Err ErrSyntax))))
+              (if (eq8 (dbuf_get b nxt) ':')
+                (then
+                  (if saw_dc (then (return (Err ErrSyntax))))
+                  (assign saw_dc true)
+                  (assign pos (add32 nxt 1)))
+                (else (assign pos nxt))))))))
+    (let (w lc) (dbuf_len left))
+    (let (w rc) (dbuf_len right))
+    (if saw_dc
+      (then (if (ge32 (add32 lc rc) 8) (then (return (Err ErrSyntax)))))
+      (else (if (ne32 lc 8) (then (return (Err ErrSyntax))))))
+    (for (i 0..lc)
+      (dbuf_push gs (dbuf_get left i)))
+    (let (w zeros) (sub32 8 (add32 lc rc)))
+    (for (i 0..zeros)
+      (dbuf_push gs 0))
+    (for (i 0..rc)
+      (dbuf_push gs (dbuf_get right i)))
+    (return (Ok (net_ipv6_from_u16
+          (cast U16 (dbuf_get gs 0))
+          (cast U16 (dbuf_get gs 1))
+          (cast U16 (dbuf_get gs 2))
+          (cast U16 (dbuf_get gs 3))
+          (cast U16 (dbuf_get gs 4))
+          (cast U16 (dbuf_get gs 5))
+          (cast U16 (dbuf_get gs 6))
+          (cast U16 (dbuf_get gs 7)))))))
+
+; Strictly parses an RFC 4291 IPv6 literal (without surrounding brackets),
+; including "::" zero compression and trailing IPv4 ("a.b.c.d") form.
+(fn net_ipv6_parse_buf (params (read b (DynBuf U8))) (ret (Res Ipv6Addr))
+  (body
+    (let (1 left) (dbuf_new U32 8))
+    (let (1 right) (dbuf_new U32 8))
+    (let (1 gs) (dbuf_new U32 8))
+    (let (w r) (net_ipv6_parse_groups (read b) (inout left) (inout right) (inout gs)))
+    (dbuf_free left)
+    (dbuf_free right)
+    (dbuf_free gs)
+    (return r)))
+
+(fn net_ipv6_parse_str (params (w s Str)) (ret (Res Ipv6Addr))
+  (body
+    (let (1 b) (buf_from_str s))
+    (defer (dbuf_free b))
+    (return (net_ipv6_parse_buf (read b)))))
+
+(fn net_push_ipv4_be (params (w ipv4_be U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (buf_push_u32 (inout out) (and32 (shr32 ipv4_be 24) 255))
+    (dbuf_push out '.')
+    (buf_push_u32 (inout out) (and32 (shr32 ipv4_be 16) 255))
+    (dbuf_push out '.')
+    (buf_push_u32 (inout out) (and32 (shr32 ipv4_be 8) 255))
+    (dbuf_push out '.')
+    (buf_push_u32 (inout out) (and32 ipv4_be 255))))
+
+(fn net_push_hex_u16 (params (w v U16) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w x0) (cast U32 v))
+    (if (eq32 x0 0) (then (dbuf_push out '0') (return)))
+    (var started Bool false)
+    (for (i 0..4)
+      (let (w sh) (mul32 (sub32 3 i) 4))
+      (let (w nib) (and32 (shr32 x0 sh) 15))
+      (if (orb started (ne32 nib 0))
+        (then
+          (assign started true)
+          (if (lt32 nib 10)
+            (then (dbuf_push out (u32_to_u8 (add32 48 nib))))
+            (else (dbuf_push out (u32_to_u8 (add32 87 nib))))))))))
+
+; Formats an IPv6 address in canonical lowercase RFC 5952 form (with "::"
+; compression of the longest zero run >= 2, and "::ffff:a.b.c.d" for v4-mapped).
+(fn net_ipv6_format (params (w a Ipv6Addr) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (match (net_ipv6_to_ipv4_mapped a)
+      ((Some ip4)
+        (buf_push_str (inout out) "::ffff:")
+        (net_push_ipv4_be ip4 (inout out))
+        (return))
+      (None))
+    (let (1 gs) (dbuf_new U32 8))
+    (defer (dbuf_free gs))
+    (for (i 0..8)
+      (dbuf_push gs (cast U32 (net_ipv6_get_u16 a i))))
+    (var best_st U32 8)
+    (var best_ln U32 0)
+    (var cur_st U32 8)
+    (var cur_ln U32 0)
+    (for (i 0..8)
+      (if (eq32 (dbuf_get gs i) 0)
+        (then
+          (if (eq32 cur_ln 0) (then (assign cur_st i)))
+          (assign cur_ln (add32 cur_ln 1))
+          (if (gt32 cur_ln best_ln)
+            (then
+              (assign best_st cur_st)
+              (assign best_ln cur_ln))))
+        (else (assign cur_ln 0))))
+    (if (lt32 best_ln 2)
+      (then
+        (assign best_st 8)
+        (assign best_ln 0)))
+    (var i U32 0)
+    (while (lt32 i 8)
+      (if (eq32 i best_st)
+        (then
+          (buf_push_str (inout out) "::")
+          (assign i (add32 i best_ln)))
+        (else
+          (if (andb (gt32 i 0) (ne32 i (add32 best_st best_ln)))
+            (then (dbuf_push out ':')))
+          (net_push_hex_u16 (cast U16 (dbuf_get gs i)) (inout out))
+          (assign i (add32 i 1)))))))
+
+; ---- IPv6 & Dual-Stack TCP/UDP and Peer Address ----------------------------
+
+(fn tcp_listen_ipv6 (params (w addr Ipv6Addr) (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (1 s) (net_tcp_listen_ipv6 (get addr hi) (get addr lo) port false))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn tcp_listen_ipv6_loopback (params (w port U32)) (ret (Res Socket))
+  (body
+    (return (tcp_listen_ipv6 (net_ipv6_loopback) port))))
+
+(fn tcp_listen_dual_stack (params (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (w any) (net_ipv6_any))
+    (let (1 s) (net_tcp_listen_ipv6 (get any hi) (get any lo) port true))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn tcp_listen_reuseport_ipv6 (params (w addr Ipv6Addr) (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (1 s) (net_tcp_listen_reuseport_ipv6 (get addr hi) (get addr lo) port false))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn tcp_listen_reuseport_ipv6_loopback (params (w port U32)) (ret (Res Socket))
+  (body
+    (return (tcp_listen_reuseport_ipv6 (net_ipv6_loopback) port))))
+
+(fn tcp_listen_reuseport_dual_stack (params (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (w any) (net_ipv6_any))
+    (let (1 s) (net_tcp_listen_reuseport_ipv6 (get any hi) (get any lo) port true))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn tcp_connect_ipv6 (params (w addr Ipv6Addr) (w port U32)) (ret (Res Socket))
+  (body
+    (if (orb (eq32 port 0) (gt32 port 65535)) (then (return (Err ErrInvalid))))
+    (let (1 s) (net_tcp_connect_ipv6 (get addr hi) (get addr lo) port))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn tcp_connect_ipv6_loopback (params (w port U32)) (ret (Res Socket))
+  (body
+    (return (tcp_connect_ipv6 (net_ipv6_loopback) port))))
+
+(fn udp_bind_ipv6 (params (w addr Ipv6Addr) (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (1 s) (net_udp_bind_ipv6 (get addr hi) (get addr lo) port false))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn udp_bind_ipv6_loopback (params (w port U32)) (ret (Res Socket))
+  (body
+    (return (udp_bind_ipv6 (net_ipv6_loopback) port))))
+
+(fn udp_bind_dual_stack (params (w port U32)) (ret (Res Socket))
+  (body
+    (if (gt32 port 65535) (then (return (Err ErrInvalid))))
+    (let (w any) (net_ipv6_any))
+    (let (1 s) (net_udp_bind_ipv6 (get any hi) (get any lo) port true))
+    (if (net_is_valid s)
+      (then (return (Ok s)))
+      (else
+        (net_close s)
+        (return (Err ErrIo))))))
+
+(fn udp_send_to_ipv6 (params (inout sock Socket) (w addr Ipv6Addr) (w port U32) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (gt32 port 65535) (then (return (ErrUnit ErrInvalid))))
+    (if (net_udp_send_to_ipv6 sock (get addr hi) (get addr lo) port data)
+      (then (return OkUnit))
+      (else (return (ErrUnit ErrIo))))))
+
+; Receives one datagram; meta_u64 receives [family (4|6), hi, lo, port].
+(fn udp_recv_from_ipv6 (params (inout sock Socket) (inout out (DynBuf U8)) (w max_bytes U32) (inout meta_u64 (DynBuf U64))) (ret (Res U32))
+  (body
+    (let (w n) (net_udp_recv_from_ipv6 sock out max_bytes meta_u64))
+    (if (eq32 n 4294967295) (then (return (Err ErrIo))))
+    (if (eq32 n 4294967294) (then (return (Err ErrTimeout))))
+    (return (Ok n))))
+
+(enum PeerAddr
+  (PeerV4 U32 U32)
+  (PeerV6 Ipv6Addr U32))
+
+(fn net_peer_addr_get (params (read sock Socket)) (ret (Res PeerAddr))
+  (body
+    (let (1 meta) (dbuf_new U64 4))
+    (defer (dbuf_free meta))
+    (if (notb (net_peer_addr sock meta)) (then (return (Err ErrIo))))
+    (if (lt32 (dbuf_len meta) 4) (then (return (Err ErrIo))))
+    (let (w fam) (dbuf_get meta 0))
+    (let (w port) (cast U32 (dbuf_get meta 3)))
+    (if (eq64 fam 4)
+      (then (return (Ok (PeerV4 (cast U32 (dbuf_get meta 2)) port)))))
+    (if (eq64 fam 6)
+      (then (return (Ok (PeerV6 (Ipv6Addr (dbuf_get meta 1) (dbuf_get meta 2)) port)))))
+    (return (Err ErrIo))))
+
+; ---- Kernel Event Multiplexer (kqueue on macOS/BSD, epoll on Linux) --------
+
+(enum MuxBackend
+  (MuxKqueue)
+  (MuxEpoll)
+  (MuxPoll))
+
+(fn mux_backend (params) (ret MuxBackend)
+  (body
+    (let (w id) (net_mux_backend))
+    (if (eq32 id 1) (then (return MuxKqueue)))
+    (if (eq32 id 2) (then (return MuxEpoll)))
+    (return MuxPoll)))
+
+(fn mux_backend_name (params (w b MuxBackend)) (ret Str)
+  (body
+    (match b
+      (MuxKqueue (return "kqueue"))
+      (MuxEpoll (return "epoll"))
+      (MuxPoll (return "poll")))))
+
+(struct EventLoop linear
+  (mux EventMux)
+  (tokens (DynBuf U64))
+  (events (DynBuf U32)))
+
+(fn event_loop_new (params) (ret (Res EventLoop))
+  (body
+    (let (1 m) (net_mux_new))
+    (if (notb (net_mux_is_valid (read m)))
+      (then
+        (net_mux_close m)
+        (return (Err ErrIo))))
+    (let (1 tokens) (dbuf_new U64 64))
+    (let (1 events) (dbuf_new U32 64))
+    (return (Ok (EventLoop m tokens events)))))
+
+(fn event_loop_free (params (1 el EventLoop)) (ret Unit)
+  (body
+    (unpack el (mux tokens events))
+    (net_mux_close mux)
+    (dbuf_free tokens)
+    (dbuf_free events)))
+
+(fn res_event_loop_free (params (1 r (Res EventLoop))) (ret Unit)
+  (body
+    (match r
+      ((Ok el) (event_loop_free el))
+      ((Err _)))))
+
+(fn event_loop_add (params (inout el EventLoop) (read s Socket) (w tok U64) (w want U32)) (ret ResUnit)
+  (body
+    (if (net_mux_add (inout (field el mux)) (read s) tok want)
+      (then (return OkUnit))
+      (else (return (ErrUnit ErrIo))))))
+
+(fn event_loop_mod (params (inout el EventLoop) (read s Socket) (w tok U64) (w want U32)) (ret ResUnit)
+  (body
+    (if (net_mux_mod (inout (field el mux)) (read s) tok want)
+      (then (return OkUnit))
+      (else (return (ErrUnit ErrIo))))))
+
+(fn event_loop_del (params (inout el EventLoop) (read s Socket)) (ret ResUnit)
+  (body
+    (if (net_mux_del (inout (field el mux)) (read s))
+      (then (return OkUnit))
+      (else (return (ErrUnit ErrIo))))))
+
+; Waits up to timeout_ms (0xFFFFFFFF = forever) for up to max_events ready
+; registrations. Returns Ok count (0 on timeout or signal).
+(fn event_loop_wait (params (inout el EventLoop) (w max_events U32) (w timeout_ms U32)) (ret (Res U32))
+  (body
+    (let (w n) (net_mux_wait (inout (field el mux)) (inout (field el tokens)) (inout (field el events)) max_events timeout_ms))
+    (if (eq32 n 4294967295) (then (return (Err ErrIo))))
+    (return (Ok n))))
+
+(fn event_loop_ready_len (params (read el EventLoop)) (ret U32)
+  (body (return (dbuf_len (field el tokens)))))
+
+(fn event_loop_token (params (read el EventLoop) (w i U32)) (ret U64)
+  (body
+    (if (ge32 i (dbuf_len (field el tokens))) (then (return 0)))
+    (return (dbuf_get (field el tokens) i))))
+
+(fn event_loop_mask (params (read el EventLoop) (w i U32)) (ret U32)
+  (body
+    (if (ge32 i (dbuf_len (field el events))) (then (return 0)))
+    (return (dbuf_get (field el events) i))))
+
+(fn event_loop_readable (params (read el EventLoop) (w i U32)) (ret Bool)
+  (body (return (ne32 (and32 (event_loop_mask (read el) i) 1) 0))))
+
+(fn event_loop_writable (params (read el EventLoop) (w i U32)) (ret Bool)
+  (body (return (ne32 (and32 (event_loop_mask (read el) i) 2) 0))))
+
+(fn event_loop_hangup (params (read el EventLoop) (w i U32)) (ret Bool)
+  (body (return (ne32 (and32 (event_loop_mask (read el) i) 4) 0))))

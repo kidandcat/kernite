@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=106
+TOTAL=107
 
 check_no_runtime() {
     local cfile="$1"
@@ -1742,6 +1742,9 @@ cat << EOF > "$ALL_DIR/main.kn"
         (let (w loip) (net_ipv4_loopback))
         (let (w ipok) (eq32 loip 2130706433))
         (if ipok (then) (else (dbuf_free json_bytes) (dbuf_free fpath) (return 99)))
+        (let (w v6lo) (net_ipv6_loopback))
+        (if (notb (net_ipv6_is_loopback v6lo)) (then (dbuf_free json_bytes) (dbuf_free fpath) (return 99)))
+        (let (w _mb) (mux_backend))
 
         ; Exercise sha512, aes, curve25519, dns and tls across the combined std/ import
         (let (w d5a) (sha512_str "kernite-v4"))
@@ -2164,7 +2167,30 @@ assert_fails std_neg_f64_table_leak \
 (fn main (params) (ret U32) (body (let (1 t) (f64_table_new)) (return 0)))" \
 "is never consumed"
 
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (37/37 rejected)"
+assert_fails std_neg_eventmux_leaked \
+"(fn main (params) (ret U32) (body (let (1 m) (net_mux_new)) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_eventmux_consume \
+"(fn main (params) (ret U32) (body (let (1 m) (net_mux_new)) (consume m) (return 0)))" \
+"cannot use consume on an EventMux; use net_mux_close"
+
+assert_fails std_neg_eventloop_dropped \
+"(import \"std/net.kn\")
+(fn main (params) (ret U32) (body (let (1 r) (event_loop_new)) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_httpconn_dropped \
+"(import \"std/http.kn\")
+(fn drop_hc (params (1 c HttpConn)) (ret U32) (body (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_httpclient_dropped \
+"(import \"std/http.kn\")
+(fn main (params) (ret U32) (body (let (1 c) (http_client_default)) (return 0)))" \
+"is never consumed"
+
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (42/42 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.kn"
@@ -8318,6 +8344,25 @@ for s, line in zip(cases, out):
 print(f"      differential bit-exact check: {len(cases)}/{len(cases)} ok (stateless + F64Table)")
 PYDIFF
 echo "  [106/$TOTAL] ok: float_eisel_lemire (7/7 unit + zero-stdio/math/POSIX/strtod + differential bit-exactness vs Python)"
+
+
+# 107. net_mux_ipv6_keepalive (kqueue/epoll EventMux, IPv6/dual-stack, HTTP/1.1 keep-alive)
+"$KERNC" test "$ROOT/tests/unit/net_mux_ipv6_keepalive_test.kn" -o "$OUT_DIR/ut_net_mux_ipv6_keepalive_test.c"
+compile_c "$OUT_DIR/ut_net_mux_ipv6_keepalive_test.c" "$OUT_DIR/ut_net_mux_ipv6_keepalive_test" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+mux_out="$(run_bin "$OUT_DIR/ut_net_mux_ipv6_keepalive_test")"
+echo "$mux_out" | grep -q "10 passed, 0 failed" || { echo "FAIL: group 107 expected 10 passed, 0 failed, got:" >&2; echo "$mux_out" >&2; exit 1; }
+grep -q "sys/event.h" "$OUT_DIR/ut_net_mux_ipv6_keepalive_test.c" || { echo "FAIL: group 107 missing kqueue guard" >&2; exit 1; }
+grep -q "kqueue" "$OUT_DIR/ut_net_mux_ipv6_keepalive_test.c" || { echo "FAIL: group 107 missing kqueue impl" >&2; exit 1; }
+grep -q "sys/epoll.h" "$OUT_DIR/ut_net_mux_ipv6_keepalive_test.c" || { echo "FAIL: group 107 missing epoll guard" >&2; exit 1; }
+grep -q "epoll_create1" "$OUT_DIR/ut_net_mux_ipv6_keepalive_test.c" || { echo "FAIL: group 107 missing epoll impl" >&2; exit 1; }
+"$KERNC" build "$ROOT/examples/set_pixel.kn" -o "$OUT_DIR/net_hygiene_set_pixel.c"
+for hdr in "sys/event.h" "sys/epoll.h" "sys/socket.h" "_POSIX_C_SOURCE"; do
+    if grep -q "$hdr" "$OUT_DIR/net_hygiene_set_pixel.c"; then
+        echo "FAIL: group 107 non-net set_pixel.c leaked $hdr" >&2
+        exit 1
+    fi
+done
+echo "  [107/$TOTAL] ok: net_mux_ipv6_keepalive (10/10 unit + kqueue/epoll guards + zero non-net header leakage)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

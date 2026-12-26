@@ -31,6 +31,7 @@
       (VlFile (return true))
       (VlSocket (return true))
       (VlMmap (return true))
+      (VlEventMux (return true))
       (_ (return false)))))
 
 ; A (DynBuf (DynBuf T)) needs the typedef of its element buffer emitted first.
@@ -58,6 +59,7 @@
       (VlSender (return true))
       (VlReceiver (return true))
       (VlMmap (return true))
+      (VlEventMux (return true))
       (_ (return false)))))
 
 (fn rt_is_unit (params (read c Comp) (w val_id U32)) (ret Bool)
@@ -242,6 +244,7 @@
       (VlFile (return true))
       (VlSocket (return true))
       (VlMmap (return true))
+      (VlEventMux (return true))
       (VlStruct
         (let (w si) (find_struct (read c) a))
         (if (eq32 si none) (then (return false)))
@@ -425,6 +428,7 @@
       (VlFile (let (w sp) (pool_intern_str (inout c) "FILE*")) (return sp))
       (VlSocket (let (w sp) (pool_intern_str (inout c) "KnSocket")) (return sp))
       (VlMmap (set! c used_mmap true) (let (w sp) (pool_intern_str (inout c) "KnMmap")) (return sp))
+      (VlEventMux (set! c used_net true) (set! c net_ext_used (or32 (get c net_ext_used) 1)) (let (w sp) (pool_intern_str (inout c) "KnEventMux")) (return sp))
       (VlDynBuf (if (orb (rt_is_unit_or_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none)) (else)) (let (w ect) (rt_ctype (inout c) a)) (let (w no_e) (eq32 ect none)) (if no_e (then (return none)) (else)) (rt_record_nested_dbuf (inout c) a) (let (1 tmp) (dbuf_new U8 32)) (buf_push_str (inout tmp) "DynBuf_") (span_push_to (read c) (inout tmp) ect) (let (w sp) (pool_intern_buf (inout c) (read tmp))) (dbuf_free tmp) (return sp))
       (VlSlice (if (orb (rt_is_unit_or_array (read c) a) (rt_ty_has_slice (read c) a)) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (return (record_slice (inout c) ect false)))
       (VlSliceMut (if (orb (rt_is_unit_or_array (read c) a) (orb (rt_ty_has_slice (read c) a) (rt_is_linear_ty (read c) a))) (then (return none))) (let (w ect) (rt_ctype (inout c) a)) (if (eq32 ect none) (then (return none))) (return (record_slice (inout c) ect true)))
@@ -504,6 +508,7 @@
       (VlFile (set! c used_file true) (buf_push_str (inout body) "    if (*p) (void)fclose(*p);\n"))
       (VlSocket (set! c used_net true) (buf_push_str (inout body) "    if (p->fd >= 0) (void)close(p->fd);\n"))
       (VlMmap (set! c used_mmap true) (set! c used_mmap_close true) (buf_push_str (inout body) "    kn_mmap_close(*p);\n"))
+      (VlEventMux (set! c used_net true) (set! c net_ext_used (or32 (get c net_ext_used) 1)) (buf_push_str (inout body) "    kn_net_mux_close(*p);\n"))
       (VlHandle
         (record_scope_rt (inout c) 5)
         (buf_push_str (inout body) "    kn_scope_join(&p->core->link);\n")
@@ -865,6 +870,7 @@
       (VlFile (set! c used_file true) (let (w u8s) (pool_intern_str (inout c) "uint8_t")) (let (w _) (record_dbuf (inout c) u8s)))
       (VlSocket (set! c used_net true) (let (w u8s) (pool_intern_str (inout c) "uint8_t")) (let (w _) (record_dbuf (inout c) u8s)))
       (VlMmap (set! c used_mmap true))
+      (VlEventMux (set! c used_net true) (set! c net_ext_used (or32 (get c net_ext_used) 1)))
       (VlU8x16 (set! c simd_used (or32 (get c simd_used) 1)))
       (VlDynBuf (rt_register_ty (inout c) a) (let (w ect) (rt_ctype (inout c) a)) (let (w ok) (ne32 ect none)) (if ok (then (let (w _) (record_dbuf (inout c) ect))) (else)))
       (VlSlice (rt_register_ty (inout c) a) (let (w ect) (rt_ctype (inout c) a)) (if (ne32 ect none) (then (let (w _) (record_slice (inout c) ect false)))))

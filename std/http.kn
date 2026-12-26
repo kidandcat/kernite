@@ -527,7 +527,7 @@
     (buf_push_buf (inout out) (read (field resp reason)))
     (buf_push_str (inout out) "\r\n")
     (let (w blen) (dbuf_len (field resp body)))
-    (http_write_headers_block (read (field resp headers)) blen true (inout out))
+    (http_write_headers_block (read (field resp headers)) blen (notb (http_status_is_bodyless st)) (inout out))
     (buf_push_buf (inout out) (read (field resp body)))))
 
 ; ---- HTTP/1.1 Parsing Primitives -------------------------------------------
@@ -1418,9 +1418,29 @@
     (http_write_response_chunked (read resp) chunk_size (inout wire))
     (return (tcp_send_buf (inout sock) (read wire)))))
 
-; Splits "http://host[:port][/path][?query]" into host and path ("/" default)
-; and returns the port (80 default). Drops "#..." fragment; rejects other
-; schemes, userinfo, IPv6 literals, control bytes, or invalid ports.
+; Formats a Host header value; brackets IPv6 literals containing ':' and
+; omits :port when port equals default_port.
+(fn http_push_host_header_val (params (read host (DynBuf U8)) (w port U32) (w default_port U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len host))
+    (var is_v6 Bool false)
+    (for (i 0..n)
+      (if (eq8 (dbuf_get host i) ':') (then (assign is_v6 true) (break))))
+    (if is_v6
+      (then
+        (dbuf_push out '[')
+        (buf_push_buf (inout out) (read host))
+        (dbuf_push out ']'))
+      (else (buf_push_buf (inout out) (read host))))
+    (if (ne32 port default_port)
+      (then
+        (dbuf_push out ':')
+        (buf_push_u32 (inout out) port)))))
+
+; Splits "http://host[:port][/path][?query]" (including bracketed IPv6 like
+; "http://[::1]:8080/path") into unbracketed host and path ("/" default),
+; returning the port (80 default). Drops "#..." fragment; rejects other schemes,
+; userinfo, malformed IPv6 literals, control bytes, or invalid ports.
 (fn http_parse_url (params (read url (DynBuf U8)) (inout host (DynBuf U8)) (inout path (DynBuf U8))) (ret (Res U32))
   (body
     (dbuf_clear host)
@@ -1429,12 +1449,33 @@
     (if (notb (buf_starts_with_str (read url) "http://")) (then (return (Err ErrSyntax))))
     (var p U32 7)
     (var port U32 80)
-    (while (lt32 p n)
-      (let (w c) (dbuf_get url p))
-      (if (orb (orb (eq8 c '/') (eq8 c ':')) (orb (eq8 c '?') (eq8 c '#'))) (then (break)))
-      (if (orb (orb (eq8 c '@') (eq8 c '[')) (orb (le8 c 32) (eq8 c 127))) (then (return (Err ErrSyntax))))
-      (dbuf_push host c)
-      (assign p (add32 p 1)))
+    (if (ge32 p n) (then (return (Err ErrSyntax))))
+    (if (eq8 (dbuf_get url p) '[')
+      (then
+        (assign p (add32 p 1))
+        (var closed Bool false)
+        (while (lt32 p n)
+          (let (w c) (dbuf_get url p))
+          (if (eq8 c ']') (then (assign closed true) (assign p (add32 p 1)) (break)))
+          (if (orb (orb (eq8 c '@') (eq8 c '[')) (orb (le8 c 32) (eq8 c 127))) (then (return (Err ErrSyntax))))
+          (dbuf_push host c)
+          (assign p (add32 p 1)))
+        (if (notb closed) (then (return (Err ErrSyntax))))
+        (match (net_ipv6_parse_buf (read host))
+          ((Err _) (return (Err ErrSyntax)))
+          ((Ok _)))
+        (if (lt32 p n)
+          (then
+            (let (w nc) (dbuf_get url p))
+            (if (notb (orb (orb (eq8 nc '/') (eq8 nc ':')) (orb (eq8 nc '?') (eq8 nc '#'))))
+              (then (return (Err ErrSyntax)))))))
+      (else
+        (while (lt32 p n)
+          (let (w c) (dbuf_get url p))
+          (if (orb (orb (eq8 c '/') (eq8 c ':')) (orb (eq8 c '?') (eq8 c '#'))) (then (break)))
+          (if (orb (orb (eq8 c '@') (eq8 c '[')) (orb (le8 c 32) (eq8 c 127))) (then (return (Err ErrSyntax))))
+          (dbuf_push host c)
+          (assign p (add32 p 1)))))
     (if (eq32 (dbuf_len host) 0) (then (return (Err ErrSyntax))))
     (var has_port Bool false)
     (if (lt32 p n) (then (assign has_port (eq8 (dbuf_get url p) ':'))))
@@ -1737,8 +1778,7 @@
         (defer (dbuf_free hn))
         (let (1 hv) (dbuf_new U8 64))
         (defer (dbuf_free hv))
-        (buf_push_buf (inout hv) (read host))
-        (if (ne32 port 80) (then (dbuf_push hv ':') (buf_push_u32 (inout hv) port)))
+        (http_push_host_header_val (read host) port 80 (inout hv))
         (http_headers_add_buf (inout (field req headers)) (read hn) (read hv))))
     (if (notb (http_headers_has_str (read (field req headers)) "Connection"))
       (then (http_req_add_header (inout req) "Connection" "close")))
@@ -1841,3 +1881,634 @@
         (http_req_free req)
         (if (notb (res_unit_is_ok sres)) (then (return (Err (res_unit_err sres)))))
         (return (http_read_response (inout sock) 1048576))))))
+
+; ---- HTTP/1.1 Keep-Alive (RFC 9112 §9.3), HttpConn & Pooled HttpClient -----
+
+(fn http_status_is_bodyless (params (w status U32)) (ret Bool)
+  (body
+    (if (andb (ge32 status 100) (lt32 status 200)) (then (return true)))
+    (if (orb (eq32 status 204) (eq32 status 304)) (then (return true)))
+    (return false)))
+
+; Checks whether any Connection header lists `token` (comma-separated,
+; case-insensitive, OWS-trimmed).
+(fn http_headers_connection_has (params (read h HttpHeaders) (w token Str)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len (field h entries)))
+    (for (i 0..n)
+      (let (w e) (dbuf_get (field h entries) i))
+      (let (w nsp) (StrSpan (get e name_off) (get e name_len)))
+      (if (http_span_eq_ci_str (read (field h pool)) nsp "Connection")
+        (then
+          (let (w vstart) (get e val_off))
+          (let (w vend) (add32 vstart (get e val_len)))
+          (var pos U32 vstart)
+          (while (lt32 pos vend)
+            (var comma U32 vend)
+            (var j U32 pos)
+            (while (lt32 j vend)
+              (if (eq8 (dbuf_get (field h pool) j) ',') (then (assign comma j) (break)))
+              (assign j (add32 j 1)))
+            (let (w tsp) (http_trim_ows_span (read (field h pool)) (StrSpan pos (sub32 comma pos))))
+            (if (http_span_eq_ci_str (read (field h pool)) tsp token)
+              (then (return true)))
+            (if (ge32 comma vend) (then (break)))
+            (assign pos (add32 comma 1))))))
+    (return false)))
+
+(fn http_req_keep_alive (params (read req HttpRequest)) (ret Bool)
+  (body
+    (if (http_headers_connection_has (read (field req headers)) "close")
+      (then (return false)))
+    (if (buf_eq_str (read (field req version)) "HTTP/1.1")
+      (then (return true)))
+    (if (buf_eq_str (read (field req version)) "HTTP/1.0")
+      (then (return (http_headers_connection_has (read (field req headers)) "keep-alive"))))
+    (return false)))
+
+(fn http_resp_conn_keep_header (params (read resp HttpResponse)) (ret Bool)
+  (body
+    (if (http_headers_connection_has (read (field resp headers)) "close")
+      (then (return false)))
+    (if (buf_eq_str (read (field resp version)) "HTTP/1.1")
+      (then (return true)))
+    (if (buf_eq_str (read (field resp version)) "HTTP/1.0")
+      (then (return (http_headers_connection_has (read (field resp headers)) "keep-alive"))))
+    (return false)))
+
+(fn http_resp_keep_alive (params (read resp HttpResponse)) (ret Bool)
+  (body
+    (if (notb (http_resp_conn_keep_header (read resp)))
+      (then (return false)))
+    (if (http_status_is_bodyless (get resp status))
+      (then (return true)))
+    (if (http_headers_is_chunked (read (field resp headers)))
+      (then (return true)))
+    (return (res_u32_is_ok (http_headers_content_length (read (field resp headers)))))))
+
+(fn http_buf_drop_front (params (inout b (DynBuf U8)) (w n U32)) (ret Unit)
+  (body
+    (let (w len) (dbuf_len b))
+    (if (ge32 n len)
+      (then (dbuf_clear b) (return)))
+    (var i U32 n)
+    (while (lt32 i len)
+      (dbuf_set b (sub32 i n) (dbuf_get b i))
+      (assign i (add32 i 1)))
+    (dbuf_trunc b (sub32 len n))))
+
+; Buffered persistent HTTP/1.1 connection that preserves trailing pipelined
+; bytes in rx_buf across requests/responses.
+(struct HttpConn linear
+  (sock Socket)
+  (rx_buf (DynBuf U8))
+  (host (DynBuf U8))
+  (port U32)
+  (requests_served U64)
+  (keep_alive Bool)
+  (max_requests U32))
+
+(fn http_conn_from_socket (params (1 sock Socket)) (ret HttpConn)
+  (body
+    (return (HttpConn
+        :sock sock
+        :rx_buf (dbuf_new U8 4096)
+        :host (dbuf_new U8 0)
+        :port 0
+        :requests_served 0
+        :keep_alive true
+        :max_requests 0))))
+
+(fn http_conn_connect_buf (params (read host (DynBuf U8)) (w port U32)) (ret (Res HttpConn))
+  (body
+    (match (tcp_connect_buf (read host) port)
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (return (Ok (HttpConn
+              :sock sock
+              :rx_buf (dbuf_new U8 4096)
+              :host (buf_clone (read host))
+              :port port
+              :requests_served 0
+              :keep_alive true
+              :max_requests 0)))))))
+
+(fn http_conn_connect_str (params (w host Str) (w port U32)) (ret (Res HttpConn))
+  (body
+    (let (1 hb) (buf_from_str host))
+    (let (1 r) (http_conn_connect_buf (read hb) port))
+    (dbuf_free hb)
+    (return r)))
+
+(fn http_conn_close (params (1 c HttpConn)) (ret Unit)
+  (body
+    (unpack c (sock rx_buf host _ _ _ _))
+    (tcp_close sock)
+    (dbuf_free rx_buf)
+    (dbuf_free host)))
+
+(fn res_http_conn_free (params (1 r (Res HttpConn))) (ret Unit)
+  (body
+    (match r
+      ((Ok c) (http_conn_close c))
+      ((Err _)))))
+
+(fn http_conn_is_alive (params (read c HttpConn)) (ret Bool)
+  (body (return (get c keep_alive))))
+
+(fn http_conn_requests (params (read c HttpConn)) (ret U64)
+  (body (return (get c requests_served))))
+
+(fn http_conn_fd (params (read c HttpConn)) (ret U32)
+  (body (return (net_fd (read (field c sock))))))
+
+(fn http_conn_local_port (params (read c HttpConn)) (ret U32)
+  (body (return (tcp_local_port (read (field c sock))))))
+
+(fn http_conn_set_max_requests (params (inout c HttpConn) (w max_reqs U32)) (ret Unit)
+  (body (set! c max_requests max_reqs)))
+
+(fn http_conn_fill_header_end (params (inout c HttpConn) (w max_bytes U32)) (ret (Res U32))
+  (body
+    (var scan_from U32 0)
+    (while true
+      (match (http_find_header_end_from (read (field c rx_buf)) scan_from)
+        (None)
+        ((Some he) (return (Ok he))))
+      (let (w rlen) (dbuf_len (field c rx_buf)))
+      (if (ge32 rlen max_bytes) (then (return (Err ErrOverflow))))
+      (if (ge32 rlen 3) (then (assign scan_from (sub32 rlen 3))) (else (assign scan_from 0)))
+      (let (w rem) (sub32 max_bytes rlen))
+      (var want U32 4096)
+      (if (lt32 rem 4096) (then (assign want rem)))
+      (match (tcp_recv_chunk (inout (field c sock)) (inout (field c rx_buf)) want)
+        ((Err e) (return (Err e)))
+        ((Ok n)
+          (if (eq32 n 0) (then (return (Err ErrEof)))))))
+    (return (Err ErrEof))))
+
+(fn http_conn_decode_chunked_into (params (inout c HttpConn) (w body_off U32) (w max_bytes U32) (inout out (DynBuf U8))) (ret (Res U32))
+  (body
+    (while true
+      (dbuf_clear out)
+      (var done Bool false)
+      (var consumed U32 0)
+      (var need_more Bool false)
+      (var err ErrCode ErrNone)
+      (match (http_decode_chunked (read (field c rx_buf)) body_off (inout out))
+        ((Ok end_all) (assign done true) (assign consumed end_all))
+        ((Err de)
+          (if (err_code_eq de ErrEof)
+            (then (assign need_more true))
+            (else (assign err de)))))
+      (if done (then (return (Ok consumed))))
+      (if (notb need_more) (then (return (Err err))))
+      (let (w rlen) (dbuf_len (field c rx_buf)))
+      (if (ge32 rlen max_bytes) (then (return (Err ErrOverflow))))
+      (let (w rem) (sub32 max_bytes rlen))
+      (var want U32 4096)
+      (if (lt32 rem 4096) (then (assign want rem)))
+      (match (tcp_recv_chunk (inout (field c sock)) (inout (field c rx_buf)) want)
+        ((Err re) (return (Err re)))
+        ((Ok rn)
+          (if (eq32 rn 0) (then (return (Err ErrEof)))))))
+    (return (Err ErrEof))))
+
+(fn http_conn_read_request (params (inout c HttpConn) (w max_bytes U32)) (ret (Res HttpRequest))
+  (body
+    (var hend U32 0)
+    (match (http_conn_fill_header_end (inout c) max_bytes)
+      ((Err e) (set! c keep_alive false) (return (Err e)))
+      ((Ok he) (assign hend he)))
+    (let (1 req) (http_req_new "GET" "/"))
+    (let (w ph) (http_parse_req_head_into (read (field c rx_buf)) hend (inout req)))
+    (if (notb (res_unit_is_ok ph))
+      (then
+        (set! c keep_alive false)
+        (http_req_free req)
+        (return (Err (res_unit_err ph)))))
+    (let (w body_off) (add32 hend 4))
+    (if (http_headers_is_chunked (read (field req headers)))
+      (then
+        (let (1 ctmp) (dbuf_new U8 256))
+        (let (w dr) (http_conn_decode_chunked_into (inout c) body_off max_bytes (inout ctmp)))
+        (match dr
+          ((Err e)
+            (dbuf_free ctmp)
+            (set! c keep_alive false)
+            (http_req_free req)
+            (return (Err e)))
+          ((Ok end_all)
+            (buf_push_buf (inout (field req body)) (read ctmp))
+            (dbuf_free ctmp)
+            (http_buf_drop_front (inout (field c rx_buf)) end_all)
+            (let (w srv) (add64 (get c requests_served) 1))
+            (set! c requests_served srv)
+            (let (w mr) (get c max_requests))
+            (let (w within) (orb (eq32 mr 0) (lt64 srv (cast U64 mr))))
+            (set! c keep_alive (andb (http_req_keep_alive (read req)) within))
+            (return (Ok req))))))
+    (var cl U32 0)
+    (var has_cl Bool false)
+    (match (http_headers_content_length (read (field req headers)))
+      ((Ok v) (assign cl v) (assign has_cl true))
+      ((Err ce)
+        (if (notb (err_code_eq ce ErrNotFound))
+          (then
+            (set! c keep_alive false)
+            (http_req_free req)
+            (return (Err ce))))))
+    (if has_cl
+      (then
+        (if (gt32 cl max_bytes)
+          (then
+            (set! c keep_alive false)
+            (http_req_free req)
+            (return (Err ErrOverflow))))
+        (if (gt32 body_off (sub32 max_bytes cl))
+          (then
+            (set! c keep_alive false)
+            (http_req_free req)
+            (return (Err ErrOverflow))))
+        (let (w rlen) (dbuf_len (field c rx_buf)))
+        (let (w avail) (sub32 rlen body_off))
+        (if (lt32 avail cl)
+          (then
+            (let (w exr) (tcp_recv_exact (inout (field c sock)) (inout (field c rx_buf)) (sub32 cl avail)))
+            (if (notb (res_unit_is_ok exr))
+              (then
+                (set! c keep_alive false)
+                (http_req_free req)
+                (return (Err (res_unit_err exr)))))))
+        (buf_push_span (inout (field req body)) (read (field c rx_buf)) (StrSpan body_off cl))
+        (http_buf_drop_front (inout (field c rx_buf)) (add32 body_off cl)))
+      (else (http_buf_drop_front (inout (field c rx_buf)) body_off)))
+    (let (w srv) (add64 (get c requests_served) 1))
+    (set! c requests_served srv)
+    (let (w mr) (get c max_requests))
+    (let (w within) (orb (eq32 mr 0) (lt64 srv (cast U64 mr))))
+    (set! c keep_alive (andb (http_req_keep_alive (read req)) within))
+    (return (Ok req))))
+
+(fn http_conn_read_response_ex (params (inout c HttpConn) (w max_bytes U32) (w is_head Bool)) (ret (Res HttpResponse))
+  (body
+    (var hend U32 0)
+    (match (http_conn_fill_header_end (inout c) max_bytes)
+      ((Err e) (set! c keep_alive false) (return (Err e)))
+      ((Ok he) (assign hend he)))
+    (let (1 resp) (http_resp_new 200))
+    (let (w ph) (http_parse_resp_head_into (read (field c rx_buf)) hend (inout resp)))
+    (if (notb (res_unit_is_ok ph))
+      (then
+        (set! c keep_alive false)
+        (http_resp_free resp)
+        (return (Err (res_unit_err ph)))))
+    (let (w body_off) (add32 hend 4))
+    (if (orb is_head (http_status_is_bodyless (get resp status)))
+      (then
+        (http_buf_drop_front (inout (field c rx_buf)) body_off)
+        (set! c keep_alive (http_resp_conn_keep_header (read resp)))
+        (return (Ok resp))))
+    (if (http_headers_is_chunked (read (field resp headers)))
+      (then
+        (let (1 ctmp) (dbuf_new U8 256))
+        (let (w dr) (http_conn_decode_chunked_into (inout c) body_off max_bytes (inout ctmp)))
+        (match dr
+          ((Err e)
+            (dbuf_free ctmp)
+            (set! c keep_alive false)
+            (http_resp_free resp)
+            (return (Err e)))
+          ((Ok end_all)
+            (buf_push_buf (inout (field resp body)) (read ctmp))
+            (dbuf_free ctmp)
+            (http_buf_drop_front (inout (field c rx_buf)) end_all)
+            (set! c keep_alive (http_resp_keep_alive (read resp)))
+            (return (Ok resp))))))
+    (var cl U32 0)
+    (var has_cl Bool false)
+    (match (http_headers_content_length (read (field resp headers)))
+      ((Ok v) (assign cl v) (assign has_cl true))
+      ((Err ce)
+        (if (notb (err_code_eq ce ErrNotFound))
+          (then
+            (set! c keep_alive false)
+            (http_resp_free resp)
+            (return (Err ce))))))
+    (if has_cl
+      (then
+        (if (gt32 cl max_bytes)
+          (then
+            (set! c keep_alive false)
+            (http_resp_free resp)
+            (return (Err ErrOverflow))))
+        (if (gt32 body_off (sub32 max_bytes cl))
+          (then
+            (set! c keep_alive false)
+            (http_resp_free resp)
+            (return (Err ErrOverflow))))
+        (let (w rlen) (dbuf_len (field c rx_buf)))
+        (let (w avail) (sub32 rlen body_off))
+        (if (lt32 avail cl)
+          (then
+            (let (w exr) (tcp_recv_exact (inout (field c sock)) (inout (field c rx_buf)) (sub32 cl avail)))
+            (if (notb (res_unit_is_ok exr))
+              (then
+                (set! c keep_alive false)
+                (http_resp_free resp)
+                (return (Err (res_unit_err exr)))))))
+        (buf_push_span (inout (field resp body)) (read (field c rx_buf)) (StrSpan body_off cl))
+        (http_buf_drop_front (inout (field c rx_buf)) (add32 body_off cl))
+        (set! c keep_alive (http_resp_keep_alive (read resp)))
+        (return (Ok resp)))
+      (else
+        ; Close-delimited HTTP response: read until EOF, never keep-alive.
+        (var rem_max U32 0)
+        (let (w rlen0) (dbuf_len (field c rx_buf)))
+        (if (lt32 rlen0 max_bytes) (then (assign rem_max (sub32 max_bytes rlen0))))
+        (let (w rr) (tcp_recv_all (inout (field c sock)) (inout (field c rx_buf)) rem_max))
+        (set! c keep_alive false)
+        (if (notb (res_unit_is_ok rr))
+          (then
+            (http_resp_free resp)
+            (return (Err (res_unit_err rr)))))
+        (let (w rlen) (dbuf_len (field c rx_buf)))
+        (buf_push_span (inout (field resp body)) (read (field c rx_buf)) (StrSpan body_off (sub32 rlen body_off)))
+        (dbuf_clear (field c rx_buf))
+        (return (Ok resp))))))
+
+(fn http_conn_read_response (params (inout c HttpConn) (w max_bytes U32)) (ret (Res HttpResponse))
+  (body (return (http_conn_read_response_ex (inout c) max_bytes false))))
+
+(fn http_conn_send_request (params (inout c HttpConn) (read req HttpRequest)) (ret ResUnit)
+  (body
+    (let (w r) (http_send_request (inout (field c sock)) (read req)))
+    (if (notb (res_unit_is_ok r)) (then (set! c keep_alive false)))
+    (return r)))
+
+(fn http_conn_send_request_chunked (params (inout c HttpConn) (read req HttpRequest) (w chunk_size U32)) (ret ResUnit)
+  (body
+    (let (w r) (http_send_request_chunked (inout (field c sock)) (read req) chunk_size))
+    (if (notb (res_unit_is_ok r)) (then (set! c keep_alive false)))
+    (return r)))
+
+(fn http_conn_send_response (params (inout c HttpConn) (read resp HttpResponse)) (ret ResUnit)
+  (body
+    (let (w r) (http_send_response (inout (field c sock)) (read resp)))
+    (if (notb (res_unit_is_ok r)) (then (set! c keep_alive false)))
+    (return r)))
+
+(fn http_conn_send_response_chunked (params (inout c HttpConn) (read resp HttpResponse) (w chunk_size U32)) (ret ResUnit)
+  (body
+    (let (w r) (http_send_response_chunked (inout (field c sock)) (read resp) chunk_size))
+    (if (notb (res_unit_is_ok r)) (then (set! c keep_alive false)))
+    (return r)))
+
+; Sends one request on a persistent HttpConn (defaulting Connection: keep-alive)
+; and reads + decompresses its response while preserving keep-alive state.
+(fn http_conn_roundtrip (params (inout c HttpConn) (1 req HttpRequest) (w cfg HttpClientConfig)) (ret (Res HttpResponse))
+  (body
+    (defer (http_req_free req))
+    (let (w is_head) (buf_eq_str (read (field req method)) "HEAD"))
+    (if (andb (notb (http_headers_has_str (read (field req headers)) "Host")) (gt32 (dbuf_len (field c host)) 0))
+      (then
+        (let (1 hn) (buf_from_str "Host"))
+        (let (1 hv) (dbuf_new U8 64))
+        (http_push_host_header_val (read (field c host)) (get c port) 80 (inout hv))
+        (http_headers_add_buf (inout (field req headers)) (read hn) (read hv))
+        (dbuf_free hn)
+        (dbuf_free hv)))
+    (if (notb (http_headers_has_str (read (field req headers)) "Connection"))
+      (then (http_req_add_header (inout req) "Connection" "keep-alive")))
+    (if (notb (http_headers_has_str (read (field req headers)) "Accept-Encoding"))
+      (then (http_req_add_header (inout req) "Accept-Encoding" "gzip, zstd")))
+    (let (w req_wants_close) (http_headers_connection_has (read (field req headers)) "close"))
+    (if (gt32 (get cfg recv_timeout_ms) 0)
+      (then
+        (let (w rt) (tcp_set_recv_timeout_ms (inout (field c sock)) (get cfg recv_timeout_ms)))
+        (if (notb (res_unit_is_ok rt))
+          (then (set! c keep_alive false) (return (Err (res_unit_err rt)))))))
+    (if (gt32 (get cfg send_timeout_ms) 0)
+      (then
+        (let (w st) (tcp_set_send_timeout_ms (inout (field c sock)) (get cfg send_timeout_ms)))
+        (if (notb (res_unit_is_ok st))
+          (then (set! c keep_alive false) (return (Err (res_unit_err st)))))))
+    (var sr ResUnit OkUnit)
+    (if (get cfg use_chunked_req)
+      (then (assign sr (http_conn_send_request_chunked (inout c) (read req) 16384)))
+      (else (assign sr (http_conn_send_request (inout c) (read req)))))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (var max_b U32 (get cfg max_resp_bytes))
+    (if (eq32 max_b 0) (then (assign max_b 8388608)))
+    (match (http_conn_read_response_ex (inout c) max_b is_head)
+      ((Err e) (return (Err e)))
+      ((Ok resp)
+        (let (w srv) (add64 (get c requests_served) 1))
+        (set! c requests_served srv)
+        (let (w mr) (get c max_requests))
+        (let (w within) (orb (eq32 mr 0) (lt64 srv (cast U64 mr))))
+        (if (orb req_wants_close (notb within)) (then (set! c keep_alive false)))
+        (if (notb is_head)
+          (then
+            (let (w dr) (http_resp_decode_body (inout resp) max_b))
+            (if (notb (res_unit_is_ok dr))
+              (then
+                (http_resp_free resp)
+                (return (Err (res_unit_err dr)))))))
+        (return (Ok resp))))))
+
+; Serves sequential (or pipelined) HTTP/1.1 requests over one persistent
+; HttpConn until the peer closes, sends Connection: close, or max_reqs is
+; reached (0 = unlimited). Automatically sets Connection: keep-alive/close when
+; the handler omits it. Returns the count of requests served.
+(fn http_serve_conn (params (inout c HttpConn) (w max_bytes U32) (w max_reqs U32) (w handler (Fn ((read HttpRequest) (inout HttpResponse)) Unit))) (ret (Res U64))
+  (body
+    (var served U64 0)
+    (while true
+      (if (andb (gt32 max_reqs 0) (ge64 served (cast U64 max_reqs))) (then (break)))
+      (match (http_conn_read_request (inout c) max_bytes)
+        ((Err e)
+          (if (andb (err_code_eq e ErrEof) (eq32 (dbuf_len (field c rx_buf)) 0))
+            (then (return (Ok served)))
+            (else (return (Err e)))))
+        ((Ok req)
+          (let (1 resp) (http_resp_new 200))
+          (handler (read req) (inout resp))
+          (http_req_free req)
+          (let (w next_srv) (add64 served 1))
+          (var want_keep Bool (andb (get c keep_alive) (orb (eq32 max_reqs 0) (lt64 next_srv (cast U64 max_reqs)))))
+          (if (notb (http_resp_conn_keep_header (read resp)))
+            (then (assign want_keep false)))
+          (if (notb (res_unit_is_ok (http_headers_validate_framing (read (field resp headers)))))
+            (then (assign want_keep false)))
+          (if (notb (http_headers_has_str (read (field resp headers)) "Connection"))
+            (then
+              (if want_keep
+                (then (http_resp_add_header (inout resp) "Connection" "keep-alive"))
+                (else (http_resp_add_header (inout resp) "Connection" "close")))))
+          (let (w sr) (http_conn_send_response (inout c) (read resp)))
+          (http_resp_free resp)
+          (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+          (assign served next_srv)
+          (set! c keep_alive want_keep)
+          (if (notb want_keep) (then (break))))))
+    (return (Ok served))))
+
+; ---- Pooled HTTP/1.1 Keep-Alive Client -------------------------------------
+
+(struct HttpClient linear
+  (cfg HttpClientConfig)
+  (idle (DynBuf HttpConn))
+  (max_idle U32)
+  (reused_count U64)
+  (connect_count U64))
+
+(fn http_client_new (params (w cfg HttpClientConfig) (w max_idle U32)) (ret HttpClient)
+  (body
+    (var cap U32 4)
+    (if (andb (gt32 max_idle 0) (lt32 max_idle 32)) (then (assign cap max_idle)))
+    (return (HttpClient
+        :cfg cfg
+        :idle (dbuf_new HttpConn cap)
+        :max_idle max_idle
+        :reused_count 0
+        :connect_count 0))))
+
+(fn http_client_default (params) (ret HttpClient)
+  (body (return (http_client_new (http_client_config_default) 8))))
+
+(fn http_client_close_idle (params (inout cli HttpClient)) (ret Unit)
+  (body
+    (while (gt32 (dbuf_len (field cli idle)) 0)
+      (let (1 c) (dbuf_pop (field cli idle)))
+      (http_conn_close c))))
+
+(fn http_client_free (params (1 cli HttpClient)) (ret Unit)
+  (body
+    (unpack cli (:idle idle))
+    (while (gt32 (dbuf_len idle) 0)
+      (let (1 c) (dbuf_pop idle))
+      (http_conn_close c))
+    (dbuf_free idle)))
+
+(fn http_client_connect_count (params (read cli HttpClient)) (ret U64)
+  (body (return (get cli connect_count))))
+
+(fn http_client_reused_count (params (read cli HttpClient)) (ret U64)
+  (body (return (get cli reused_count))))
+
+(fn http_client_idle_count (params (read cli HttpClient)) (ret U32)
+  (body (return (dbuf_len (field cli idle)))))
+
+; Non-destructive liveness probe for an idle socket: alive iff keep_alive is
+; true, rx_buf is empty, and poll(0) reports no pending readability/EOF/error.
+(fn http_conn_probe_alive (params (read c HttpConn)) (ret Bool)
+  (body
+    (if (notb (get c keep_alive)) (then (return false)))
+    (if (gt32 (dbuf_len (field c rx_buf)) 0) (then (return false)))
+    (let (1 ps) (poll_new))
+    (let (w _idx) (poll_add (inout ps) (read (field c sock)) (poll_in)))
+    (let (w pr) (poll_wait (inout ps) 0))
+    (poll_free ps)
+    (match pr
+      ((Err _) (return false))
+      ((Ok n) (return (eq32 n 0))))))
+
+(fn http_conns_move_all (params (inout dst (DynBuf HttpConn)) (1 src (DynBuf HttpConn))) (ret Unit)
+  (body
+    (while (gt32 (dbuf_len src) 0)
+      (let (1 c) (dbuf_pop src))
+      (dbuf_push dst c))
+    (dbuf_free src)))
+
+(fn http_client_take_idle (params (inout cli HttpClient) (read host (DynBuf U8)) (w port U32)) (ret (Opt HttpConn))
+  (body
+    (let (1 keep) (dbuf_new HttpConn (dbuf_len (field cli idle))))
+    (let (1 chosen) (dbuf_new HttpConn 1))
+    (while (gt32 (dbuf_len (field cli idle)) 0)
+      (let (1 conn) (dbuf_pop (field cli idle)))
+      (let (w need) (eq32 (dbuf_len chosen) 0))
+      (var same_host Bool false)
+      (if (andb need (eq32 (get conn port) port))
+        (then (assign same_host (buf_eq (read (field conn host)) (read host)))))
+      (if same_host
+        (then
+          (if (http_conn_probe_alive (read conn))
+            (then (dbuf_push chosen conn))
+            (else (http_conn_close conn))))
+        (else (dbuf_push keep conn))))
+    (http_conns_move_all (inout (field cli idle)) keep)
+    (if (gt32 (dbuf_len chosen) 0)
+      (then
+        (let (1 c) (dbuf_pop chosen))
+        (dbuf_free chosen)
+        (return (Some c))))
+    (dbuf_free chosen)
+    (return None)))
+
+(fn http_client_put_idle (params (inout cli HttpClient) (1 conn HttpConn)) (ret Unit)
+  (body
+    (let (w lim) (get cli max_idle))
+    (if (orb (notb (get conn keep_alive)) (eq32 lim 0))
+      (then (http_conn_close conn) (return)))
+    (while (ge32 (dbuf_len (field cli idle)) lim)
+      (let (1 old) (dbuf_take (field cli idle) 0))
+      (http_conn_close old))
+    (dbuf_push (field cli idle) conn)))
+
+; Sends an arbitrary HTTP/1.1 request using a pooled keep-alive connection when
+; an alive matching (host, port) connection is available, returning it to the
+; idle pool afterward when the server keeps the connection open.
+(fn http_client_request (params (inout cli HttpClient) (read url (DynBuf U8)) (1 req HttpRequest)) (ret (Res HttpResponse))
+  (body
+    (let (1 host) (dbuf_new U8 64))
+    (let (1 path) (dbuf_new U8 64))
+    (var port U32 0)
+    (match (http_parse_url (read url) (inout host) (inout path))
+      ((Err e) (dbuf_free host) (dbuf_free path) (http_req_free req) (return (Err e)))
+      ((Ok pt) (assign port pt)))
+    (dbuf_clear (field req target))
+    (buf_push_buf (inout (field req target)) (read path))
+    (dbuf_free path)
+    (match (http_client_take_idle (inout cli) (read host) port)
+      ((Some conn)
+        (dbuf_free host)
+        (set! cli reused_count (add64 (get cli reused_count) 1))
+        (let (1 r) (http_conn_roundtrip (inout conn) req (get cli cfg)))
+        (http_client_put_idle (inout cli) conn)
+        (return r))
+      (None
+        (let (1 cr) (http_conn_connect_buf (read host) port))
+        (dbuf_free host)
+        (match cr
+          ((Err e) (http_req_free req) (return (Err e)))
+          ((Ok conn)
+            (set! cli connect_count (add64 (get cli connect_count) 1))
+            (let (1 r) (http_conn_roundtrip (inout conn) req (get cli cfg)))
+            (http_client_put_idle (inout cli) conn)
+            (return r)))))))
+
+(fn http_client_request_method (params (inout cli HttpClient) (w method Str) (read url (DynBuf U8)) (read extra_headers HttpHeaders) (read body (DynBuf U8))) (ret (Res HttpResponse))
+  (body
+    (let (1 req) (http_req_new method "/"))
+    (http_headers_merge (inout (field req headers)) (read extra_headers))
+    (if (gt32 (dbuf_len body) 0) (then (http_req_set_body_buf (inout req) (read body))))
+    (return (http_client_request (inout cli) (read url) req))))
+
+(fn http_client_get (params (inout cli HttpClient) (read url (DynBuf U8)) (read extra_headers HttpHeaders)) (ret (Res HttpResponse))
+  (body
+    (let (1 empty) (dbuf_new U8 0))
+    (defer (dbuf_free empty))
+    (return (http_client_request_method (inout cli) "GET" (read url) (read extra_headers) (read empty)))))
+
+(fn http_client_post (params (inout cli HttpClient) (read url (DynBuf U8)) (read extra_headers HttpHeaders) (read body (DynBuf U8))) (ret (Res HttpResponse))
+  (body
+    (return (http_client_request_method (inout cli) "POST" (read url) (read extra_headers) (read body)))))
+
+(fn http_client_get_str (params (inout cli HttpClient) (w url Str)) (ret (Res HttpResponse))
+  (body
+    (let (1 u) (buf_from_str url))
+    (defer (dbuf_free u))
+    (let (1 hdrs) (http_headers_new))
+    (defer (http_headers_free hdrs))
+    (return (http_client_get (inout cli) (read u) (read hdrs)))))

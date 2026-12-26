@@ -2733,7 +2733,7 @@
         ; 3. Enum variants and inductive constructors
         (if (notb capped) (then (assign capped (lsp_emit_variants (read c) (read forms) (read prefix) (inout items) (inout seen_pool) (inout seen_spans)))))
         ; 4. Built-in types & keywords
-        (if (notb capped) (then (assign capped (lsp_emit_words (inout items) (inout seen_pool) (inout seen_spans) (read prefix) "U8 U16 U32 U64 I32 I64 F32 F64 Bool Unit Str Nat Fin Array DynBuf Slice SliceMut File Socket Mmap U8x16 Handle ScopedHandle Sender Receiver Secret Fn Type Prop Eq Lt" 7 "built-in type" "4_"))))
+        (if (notb capped) (then (assign capped (lsp_emit_words (inout items) (inout seen_pool) (inout seen_spans) (read prefix) "U8 U16 U32 U64 I32 I64 F32 F64 Bool Unit Str Nat Fin Array DynBuf Slice SliceMut File Socket Mmap EventMux U8x16 Handle ScopedHandle Sender Receiver Secret Fn Type Prop Eq Lt" 7 "built-in type" "4_"))))
         (if (notb capped) (then (assign capped (lsp_emit_words (inout items) (inout seen_pool) (inout seen_spans) (read prefix) "fn struct enum const import def theorem inductive extern params ret body linear align read inout then else true false w imp" 14 "keyword" "4_"))))
         ; 5. Built-in primitives & special forms
         (if (notb capped) (then (assign capped (lsp_emit_primitives (inout items) (inout seen_pool) (inout seen_spans) (read prefix)))))))

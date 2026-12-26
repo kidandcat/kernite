@@ -1320,6 +1320,7 @@
     (if (span_eq_str (read c) hsp "dbuf_extend_slice") (then (return true)))
     (if (span_eq_str (read c) hsp "dbuf_free") (then (return true)))
     (if (span_eq_str (read c) hsp "mmap_close") (then (return true)))
+    (if (span_eq_str (read c) hsp "net_mux_close") (then (return true)))
     (return false)))
 
 (fn bce_is_io_buf_prim (params (read c Comp) (w hsp U32)) (ret Bool)
@@ -1330,6 +1331,9 @@
     (if (span_eq_str (read c) hsp "net_recv_buf") (then (return true)))
     (if (span_eq_str (read c) hsp "net_udp_recv_from") (then (return true)))
     (if (span_eq_str (read c) hsp "net_poll") (then (return true)))
+    (if (span_eq_str (read c) hsp "net_mux_wait") (then (return true)))
+    (if (span_eq_str (read c) hsp "net_udp_recv_from_ipv6") (then (return true)))
+    (if (span_eq_str (read c) hsp "net_peer_addr") (then (return true)))
     (if (span_eq_str (read c) hsp "os_getcwd") (then (return true)))
     (if (span_eq_str (read c) hsp "os_getenv") (then (return true)))
     (if (span_eq_str (read c) hsp "os_list_dir") (then (return true)))
