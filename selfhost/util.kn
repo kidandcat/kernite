@@ -167,6 +167,8 @@
   (body
     (let (w same_id) (eq32 a b))
     (if same_id (then (return true)) (else))
+    (let (w nsp) (dbuf_len (field c spans)))
+    (if (orb (ge32 a nsp) (ge32 b nsp)) (then (return false)) (else))
     (let (w sa) (dbuf_get (field c spans) a))
     (let (w sb) (dbuf_get (field c spans) b))
     (let (w la) (get sa len))
@@ -191,6 +193,7 @@
 
 (fn span_eq_str (params (read c Comp) (w sid U32) (w s Str)) (ret Bool)
   (body
+    (if (ge32 sid (dbuf_len (field c spans))) (then (return false)) (else))
     (let (w sp) (dbuf_get (field c spans) sid))
     (let (w la) (get sp len))
     (let (w lb) (str_len s))

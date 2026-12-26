@@ -1,0 +1,63 @@
+; Regression tests for bugs caught by tools/fuzz_qtt_mvs.py.
+
+(struct FuzzColF (a-b U32) (a_b U32))
+(struct FuzzRes linear (id U32) (buf (DynBuf U32)))
+(struct (FuzzPair A B) (fst A) (snd B))
+(enum (FuzzOpt T) (FuzzSome T) (FuzzNone))
+
+(fn fuzz-fn-name (params) (ret U32)
+  (body (return 11)))
+
+(fn fuzz_fn_name (params) (ret U32)
+  (body (return 22)))
+
+(fn fuzz_read_sl (params (read s (Slice U32))) (ret U32)
+  (body
+    (var acc U32 0)
+    (for (i 0.. (slice_len s))
+      (assign acc (add32 acc (slice_get s i))))
+    (return acc)))
+
+(fn test_fuzz_thread_scope_slice_parallel_read (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free b))
+    (dbuf_push b 10)
+    (dbuf_push b 32)
+    (let (w s) (dbuf_as_slice (read b)))
+    (var r1 U32 0)
+    (var r2 U32 0)
+    (thread_scope ((read s))
+      (let (1 h1) (scope_spawn fuzz_read_sl (read s)))
+      (let (1 h2) (scope_spawn fuzz_read_sl (read s)))
+      (assign r1 (thread_join h1))
+      (assign r2 (thread_join h2)))
+    (return (eq32 (add32 r1 r2) 84))))
+
+(fn test_fuzz_var_set_but_not_read_c99 (params) (ret Bool)
+  (body
+    (var scratch U32 0)
+    (assign scratch 42)
+    (var used U32 1)
+    (assign used (add32 used 9))
+    (return (eq32 used 10))))
+
+(fn test_fuzz_cname_hex_mangle_disjoint (params) (ret Bool)
+  (body
+    (let (w cf) (FuzzColF 1 2))
+    (let (w sum_f) (add32 (get cf a-b) (get cf a_b)))
+    (let (w sum_fn) (add32 (fuzz-fn-name) (fuzz_fn_name)))
+    (return (andb (eq32 sum_f 3) (eq32 sum_fn 33)))))
+
+(fn test_fuzz_nested_generic_drop_glue (params) (ret Bool)
+  (body
+    (let (1 bs) (dbuf_new (FuzzPair (FuzzOpt (DynBuf U32)) FuzzRes) 2))
+    (defer (dbuf_free bs))
+    (let (1 b1) (dbuf_new U32 2))
+    (dbuf_push b1 7)
+    (let (1 b2) (dbuf_new U32 2))
+    (dbuf_push b2 9)
+    (dbuf_push bs (FuzzPair (FuzzSome b1) (FuzzRes 1 b2)))
+    (let (1 p2 (FuzzPair (FuzzOpt (DynBuf U32)) FuzzRes)) (FuzzPair FuzzNone (FuzzRes 2 (dbuf_new U32 1))))
+    (dbuf_push bs p2)
+    (return (eq32 (dbuf_len bs) 2))))

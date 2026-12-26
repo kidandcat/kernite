@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=107
+TOTAL=108
 
 check_no_runtime() {
     local cfile="$1"
@@ -8363,6 +8363,18 @@ for hdr in "sys/event.h" "sys/epoll.h" "sys/socket.h" "_POSIX_C_SOURCE"; do
     fi
 done
 echo "  [107/$TOTAL] ok: net_mux_ipv6_keepalive (10/10 unit + kqueue/epoll guards + zero non-net header leakage)"
+
+# 108. qtt_mvs_fuzzer (deterministic QTT/MVS/defer/generic/kernel/BCE fuzzer + regression tests)
+"$KERNC" test "$ROOT/tests/unit/fuzz_regression_test.kn" -o "$OUT_DIR/ut_fuzz_regression_test.c"
+compile_c "$OUT_DIR/ut_fuzz_regression_test.c" "$OUT_DIR/ut_fuzz_regression_test" "-Wextra -Wconversion -Wsign-conversion -Wstrict-prototypes -Wold-style-definition"
+fuzz_reg_out="$(run_bin "$OUT_DIR/ut_fuzz_regression_test")"
+echo "$fuzz_reg_out" | grep -q "4 passed, 0 failed" || { echo "FAIL: group 108 fuzz_regression_test expected 4 passed, 0 failed, got:" >&2; echo "$fuzz_reg_out" >&2; exit 1; }
+python3 "$ROOT/tools/fuzz_qtt_mvs.py" --repro valid 20261226 3 --dump "$OUT_DIR/fuzz_repro_a.kn" >/dev/null
+python3 "$ROOT/tools/fuzz_qtt_mvs.py" --repro valid 20261226 3 --dump "$OUT_DIR/fuzz_repro_b.kn" >/dev/null
+cmp -s "$OUT_DIR/fuzz_repro_a.kn" "$OUT_DIR/fuzz_repro_b.kn" || { echo "FAIL: group 108 fuzz_qtt_mvs --repro is not deterministic" >&2; exit 1; }
+fuzz_out="$(CC="$CC" CC_ARCH_FLAGS="$CC_ARCH_FLAGS" CC_OPT_FLAGS="$CC_OPT_FLAGS" RUN_PREFIX="$RUN_PREFIX" python3 "$ROOT/tools/fuzz_qtt_mvs.py" --kernc "$KERNC" --seed 20261226 --valid 20 --invalid 80 --mutate 80 --kernel 25 --bce 25 --strict-c99 --check-json)"
+echo "$fuzz_out" | sed 's/^/      /'
+echo "  [108/$TOTAL] ok: qtt_mvs_fuzzer (4/4 regressions + deterministic repro + 230 fuzz cases across valid/invalid/mutate/kernel/bce)"
 
 # Live (opt-in, needs network): real TLS 1.3 + system roots against
 # api.steampowered.com, www.google.com and www.cloudflare.com.

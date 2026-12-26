@@ -1,0 +1,16 @@
+; expect: cannot mutate or move 'm' while it is immutably borrowed by an active thread_scope
+(fn fuzz_rd_u8 (params (read s (Slice U8))) (ret U32)
+  (body (return (slice_len s))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 p) (dbuf_new U8 4))
+    (defer (dbuf_free p))
+    (dbuf_push p 'a')
+    (let (1 m) (mmap_open_read p))
+    (let (w s) (mmap_as_slice m))
+    (thread_scope ((read s))
+      (let (1 h) (scope_spawn fuzz_rd_u8 (read s)))
+      (mmap_close m)
+      (let (w _z) (thread_join h)))
+    (return 0)))

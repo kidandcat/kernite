@@ -2137,6 +2137,51 @@
                       (assign ok false)
                       (break))
                     (else (dbuf_push (field c scope_borrows) ridx)))))))
+          (if (rt_ty_has_slice (read c) (get pl ty))
+            (then
+              (let (1 sroots) (dbuf_new U32 4))
+              (rt_collect_local_roots (read c) ridx (inout sroots))
+              (var sri U32 0)
+              (while (lt32 sri (dbuf_len sroots))
+                (let (w sbr) (dbuf_get sroots sri))
+                (let (w srl) (dbuf_get (field c locals) sbr))
+                (if (ge32 sbr scope_locals_mark)
+                  (then
+                    (if (err_at_start (inout c) arg)
+                      (then
+                        (err_append_str (inout c) "cannot borrow slice pointing to local '")
+                        (err_append_span (inout c) (get srl name))
+                        (err_append_str (inout c) "' declared inside thread_scope in scope_spawn: borrowed data must outlive the thread_scope")))
+                    (assign ok false)
+                    (break)))
+                (if (rt_is_scope_mut_frozen (read c) sbr)
+                  (then
+                    (if (err_at_start (inout c) arg)
+                      (then
+                        (err_append_str (inout c) "cannot borrow slice pointing to '")
+                        (err_append_span (inout c) (get srl name))
+                        (err_append_str (inout c) "' in scope_spawn while it is mutably borrowed in thread_scope")))
+                    (assign ok false)
+                    (break)))
+                (let (w smode) (get srl mode))
+                (let (w simmut) (orb (eq32 smode 2) (eq32 smode 4)))
+                (if (andb (notb simmut) (notb (rt_is_scope_frozen (read c) sbr)))
+                  (then
+                    (if (gt32 (get c fn_loop_depth) scope_loop_depth)
+                      (then
+                        (if (err_at_start (inout c) arg)
+                          (then
+                            (err_append_str (inout c) "cannot borrow slice pointing to mutable variable '")
+                            (err_append_span (inout c) (get srl name))
+                            (err_append_str (inout c) "' in scope_spawn inside a loop; freeze it for the whole scope with (thread_scope ((read ")
+                            (err_append_span (inout c) (get srl name))
+                            (err_append_str (inout c) ")) ...)")))
+                        (assign ok false)
+                        (break))
+                      (else (rt_buf_push_unique_u32 (inout (field c scope_borrows)) sbr)))))
+                (assign sri (add32 sri 1)))
+              (dbuf_free sroots)
+              (if (notb ok) (then (break)))))
           (let (w by_ref) (rt_is_by_ref_read (read c) (get pl ty)))
           (let (w ct) (rt_ctype (inout c) dom))
           (if by_ref
@@ -6402,6 +6447,7 @@
 
 (fn span_in_word_list (params (read c Comp) (w sp U32) (w words Str)) (ret Bool)
   (body
+    (if (ge32 sp (dbuf_len (field c spans))) (then (return false)) (else))
     (let (w s) (dbuf_get (field c spans) sp))
     (let (w off) (get s off))
     (let (w len) (get s len))
@@ -10722,6 +10768,27 @@
                       (if (get c has_err) (then (assign hdr_ok false) (break)))
                       (if (notb (rt_is_scope_frozen (read c) (get pl root_idx)))
                         (then (dbuf_push (field c scope_borrows) (get pl root_idx))))
+                      (if (rt_ty_has_slice (read c) (get pl ty))
+                        (then
+                          (let (1 sroots) (dbuf_new U32 4))
+                          (rt_collect_local_roots (read c) (get pl root_idx) (inout sroots))
+                          (var sri U32 0)
+                          (while (lt32 sri (dbuf_len sroots))
+                            (let (w sbr) (dbuf_get sroots sri))
+                            (if (rt_is_scope_mut_frozen (read c) sbr)
+                              (then
+                                (let (w srl) (dbuf_get (field c locals) sbr))
+                                (if (err_at_start (inout c) b_item)
+                                  (then
+                                    (err_append_str (inout c) "cannot freeze slice pointing to '")
+                                    (err_append_span (inout c) (get srl name))
+                                    (err_append_str (inout c) "' while it is mutably borrowed by an enclosing thread_scope")))
+                                (assign hdr_ok false)
+                                (break)))
+                            (rt_buf_push_unique_u32 (inout (field c scope_borrows)) sbr)
+                            (assign sri (add32 sri 1)))
+                          (dbuf_free sroots)
+                          (if (notb hdr_ok) (then (break)))))
                       (assign bi (add32 bi 1)))))))))
         (if (notb hdr_ok)
           (then
