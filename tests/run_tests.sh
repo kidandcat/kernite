@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=109
+TOTAL=113
 
 check_no_runtime() {
     local cfile="$1"
@@ -1602,7 +1602,7 @@ EOF
 build_and_run std_crypto "$OUT_DIR/std_crypto.kn" 42 0
 echo "  [26/$TOTAL] ok: std_crypto -> exit 42 (FIPS 180-4 & RFC 4231 verified)"
 
-# 27. std_all_combined_and_diamond_import (all 33 modules)
+# 27. std_all_combined_and_diamond_import (all 38 modules)
 ALL_DIR="$OUT_DIR/std_all_sub/nested"
 mkdir -p "$ALL_DIR"
 REL_TO_ROOT="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$ROOT" "$ALL_DIR")"
@@ -1640,6 +1640,11 @@ cat << EOF > "$ALL_DIR/main.kn"
 (import "$REL_TO_ROOT/std/ui.kn")
 (import "std/ui_sw.kn")
 (import "std/float.kn")
+(import "std/mime.kn")
+(import "std/dkim.kn")
+(import "std/spf.kn")
+(import "std/dmarc.kn")
+(import "std/smtp.kn")
 
 (fn main (params) (ret U32)
   (body
@@ -1872,7 +1877,7 @@ if [ "$all_rc" -ne 42 ] || [ "$all_out" != "std_all_ok" ] || [ -e "$ALL_TMP_FILE
     echo "FAIL: std_all failed (rc=$all_rc, out=$all_out)" >&2
     exit 1
 fi
-echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (33 modules)"
+echo "  [27/$TOTAL] ok: std_all_combined_and_diamond_import -> exit 42 (38 modules)"
 
 # 28. std_negative_linear_safety
 assert_fails std_neg_intmap \
@@ -2190,7 +2195,43 @@ assert_fails std_neg_httpclient_dropped \
 (fn main (params) (ret U32) (body (let (1 c) (http_client_default)) (return 0)))" \
 "is never consumed"
 
-echo "  [28/$TOTAL] ok: std_negative_linear_safety (42/42 rejected)"
+
+assert_fails std_neg_rsaprivkey_dropped \
+"(import \"std/rsa.kn\")
+(fn f (params (1 k RsaPrivKey)) (ret U32) (body (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_ecdsaprivkey_dropped \
+"(import \"std/ecdsa.kn\")
+(fn f (params (1 k EcdsaPrivKey)) (ret U32) (body (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_dnsresolver_dropped \
+"(import \"std/dns.kn\")
+(fn main (params) (ret U32) (body (let (1 r) (dns_resolver_new 1000 1)) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_mimemsg_dropped \
+"(import \"std/mime.kn\")
+(fn f (params (1 m MimeMessage)) (ret U32) (body (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_psltable_dropped \
+"(import \"std/dmarc.kn\")
+(fn main (params) (ret U32) (body (let (1 t) (psl_table_new 4)) (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_smtpconn_dropped \
+"(import \"std/smtp.kn\")
+(fn f (params (1 c SmtpConn)) (ret U32) (body (return 0)))" \
+"is never consumed"
+
+assert_fails std_neg_tlssrvcfg_dropped \
+"(import \"std/tls.kn\")
+(fn main (params) (ret U32) (body (let (1 c) (tls_server_config_new)) (return 0)))" \
+"is never consumed"
+
+echo "  [28/$TOTAL] ok: std_negative_linear_safety (49/49 rejected)"
 
 # 29. std_crypto_v2 (CSPRNG, hex, ct_eq, HKDF RFC 5869, PBKDF2 RFC 6070, ChaCha20 & Poly1305 & AEAD RFC 8439)
 cat << 'EOF' > "$OUT_DIR/std_crypto_v2.kn"
@@ -8447,5 +8488,46 @@ if [ "${KERNITE_LIVE:-}" = "1" ]; then
     echo "$live_out" | sed 's/^/      /'
     echo "  [live] ok: https_live (Steam Web API JSON + two reference TLS 1.3 hosts, chains validated against the system roots)"
 fi
+
+
+# 110. mail_dns (EDNS0, TC=1 TCP fallback, TXID check, NXDOMAIN/NoData/SERVFAIL, MX sort/Null MX, IPv4/IPv6 PTR)
+"$KERNC" build -Werror "$ROOT/tests/unit/mail_dns_test.kn" -o "$OUT_DIR/mail_dns_test.c"
+compile_c "$OUT_DIR/mail_dns_test.c" "$OUT_DIR/mail_dns_test" "-Wextra -Wconversion -Wsign-conversion"
+mail_dns_out="$(run_bin "$OUT_DIR/mail_dns_test")"
+if [ "$mail_dns_out" != "mail_dns_test_ok" ]; then
+    echo "FAIL: mail_dns_test ($mail_dns_out)" >&2
+    exit 1
+fi
+echo "  [110/$TOTAL] ok: mail_dns (EDNS0, TCP fallback, TXID validation, MX/Null MX, PTR)"
+
+# 111. mail_crypto_tls (RSA-2048 & ECDSA P-256 keygen/PEM/sign, 2-cert chains, IPv6 SAN, TLS 1.2/1.3, EMS, downgrade)
+"$KERNC" build -Werror "$ROOT/tests/unit/mail_crypto_tls_test.kn" -o "$OUT_DIR/mail_crypto_tls_test.c"
+compile_c "$OUT_DIR/mail_crypto_tls_test.c" "$OUT_DIR/mail_crypto_tls_test" "-Wextra -Wconversion -Wsign-conversion"
+mail_tls_out="$(run_bin "$OUT_DIR/mail_crypto_tls_test")"
+if [ "$mail_tls_out" != "mail_crypto_tls_test_ok" ]; then
+    echo "FAIL: mail_crypto_tls_test ($mail_tls_out)" >&2
+    exit 1
+fi
+echo "  [111/$TOTAL] ok: mail_crypto_tls (RSA/ECDSA keygen+PEM+chains, IPv6 SAN, TLS 1.2/1.3)"
+
+# 112. mail_proto (MIME/RFC2047/DSN, DKIM RFC8463+RSA-1024/2048, SPF IPv4/IPv6, DMARC+PSL, SMTP STARTTLS+anti-smuggling)
+"$KERNC" build -Werror "$ROOT/tests/unit/mail_proto_test.kn" -o "$OUT_DIR/mail_proto_test.c"
+compile_c "$OUT_DIR/mail_proto_test.c" "$OUT_DIR/mail_proto_test" "-Wextra -Wconversion -Wsign-conversion"
+mail_proto_out="$(run_bin "$OUT_DIR/mail_proto_test")"
+if [ "$mail_proto_out" != "mail_proto_test_ok" ]; then
+    echo "FAIL: mail_proto_test ($mail_proto_out)" >&2
+    exit 1
+fi
+echo "  [112/$TOTAL] ok: mail_proto (MIME, DKIM RFC8463, SPF, DMARC+PSL, SMTP STARTTLS)"
+
+# 113. mail_fuzz (2,000 mutations x 7 parsers = 14,000 hostile inputs)
+"$KERNC" build -Werror "$ROOT/tests/unit/mail_fuzz_test.kn" -o "$OUT_DIR/mail_fuzz_test.c"
+compile_c "$OUT_DIR/mail_fuzz_test.c" "$OUT_DIR/mail_fuzz_test" "-Wextra -Wconversion -Wsign-conversion"
+mail_fuzz_out="$(run_bin "$OUT_DIR/mail_fuzz_test")"
+if [ "$mail_fuzz_out" != "mail_fuzz_test_ok" ]; then
+    echo "FAIL: mail_fuzz_test ($mail_fuzz_out)" >&2
+    exit 1
+fi
+echo "  [113/$TOTAL] ok: mail_fuzz (14,000 deterministic mutations across 7 parsers)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

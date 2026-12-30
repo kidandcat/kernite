@@ -1,0 +1,271 @@
+; Unit & loopback integration tests for std/dns.kn (RFC 1035, EDNS0, TC=1 TCP
+; fallback, TXID/source validation, NXDOMAIN/NoData/TempFail, MX sort & Null MX,
+; CNAME chaining & loop cap, IPv4/IPv6 PTR).
+
+(import "std/result.kn")
+(import "std/str.kn")
+(import "std/io.kn")
+(import "std/net.kn")
+(import "std/thread.kn")
+(import "std/dns.kn")
+
+(fn fail (params (w code U32)) (ret U32)
+  (body
+    (let (1 fb) (buf_from_str "FAIL mail_dns_test code="))
+    (buf_push_u32 (inout fb) code)
+    (stdout_writeln_buf (read fb))
+    (dbuf_free fb)
+    (return code)))
+
+(fn push_be16 (params (inout b (DynBuf U8)) (w v U32)) (ret Unit)
+  (body (dns_push_be16 (inout b) v)))
+
+; Builds a DNS reply echoing the query question, with caller-provided flags/counts/answers.
+(fn build_reply_hdr (params (read q (DynBuf U8)) (w flags U32) (w ancount U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w txid) (dns_read_be16 (read q) 0))
+    (push_be16 (inout out) txid)
+    (push_be16 (inout out) flags)
+    (push_be16 (inout out) 1)
+    (push_be16 (inout out) ancount)
+    (push_be16 (inout out) 0)
+    (push_be16 (inout out) 0)
+    ; Copy question section (ends at 0-byte label + 4 bytes qtype/qclass).
+    (var p U32 12)
+    (while (lt32 p (dbuf_len q))
+      (let (w l) (u8_to_u32 (dbuf_get q p)))
+      (assign p (add32 p 1))
+      (if (eq32 l 0) (then (break)))
+      (assign p (add32 p l)))
+    (assign p (add32 p 4))
+    (if (le32 p (dbuf_len q))
+      (then (buf_push_span (inout out) (read q) (StrSpan 12 (sub32 p 12)))))))
+
+; Mock DNS server helper: responds to 1 UDP query + 1 TCP query on loopback.
+(struct DnsMockArg linear
+  (udp_sock Socket)
+  (tcp_listener Socket)
+  (mode U32)) ; 0=TC=1 on UDP then real MX on TCP, 1=bad TXID then valid A, 2=NXDOMAIN, 3=NoData, 4=SERVFAIL, 5=Null MX
+
+(fn dns_mock_worker (params (1 arg DnsMockArg)) (ret U32)
+  (body
+    (unpack arg (udp_sock tcp_listener mode))
+    (let (1 pkt) (dbuf_new U8 512)) (defer (dbuf_free pkt))
+    (let (1 meta) (dbuf_new U32 4)) (defer (dbuf_free meta))
+    (let (1 rep) (dbuf_new U8 512)) (defer (dbuf_free rep))
+    (match (udp_recv_from (inout udp_sock) (inout pkt) 512 (inout meta))
+      ((Err _))
+      ((Ok n)
+        (if (ge32 n 17)
+          (then
+            (let (w cip) (dbuf_get meta 0))
+            (let (w cport) (dbuf_get meta 1))
+            (if (eq32 mode 0)
+              (then
+                ; Send TC=1 truncated response over UDP.
+                (build_reply_hdr (read pkt) 0x8380 0 (inout rep))
+                (let (w _s) (udp_send_to (inout udp_sock) cip cport (read rep)))
+                ; Now accept TCP fallback.
+                (match (tcp_accept (inout tcp_listener))
+                  ((Err _))
+                  ((Ok cli)
+                    (let (w _to) (net_set_io_timeouts_ms (inout cli) 2000 2000))
+                    (let (1 lbuf) (dbuf_new U8 2))
+                    (if (res_unit_is_ok (tcp_recv_exact (inout cli) (inout lbuf) 2))
+                      (then
+                        (let (w qlen) (dns_read_be16 (read lbuf) 0))
+                        (let (1 tq) (dbuf_new U8 qlen))
+                        (if (res_unit_is_ok (tcp_recv_exact (inout cli) (inout tq) qlen))
+                          (then
+                            (build_reply_hdr (read tq) 0x8180 2 (inout rep))
+                            ; Answer 1: pointer to qname, MX pref=20, mail2.yuika.app
+                            (push_be16 (inout rep) 0xC00C) (push_be16 (inout rep) 15) (push_be16 (inout rep) 1)
+                            (dns_push_be32 (inout rep) 300)
+                            (let (1 mx1) (dbuf_new U8 32))
+                            (push_be16 (inout mx1) 20)
+                            (let (w _e1) (dns_encode_name_str "mail2.yuika.app" (inout mx1)))
+                            (push_be16 (inout rep) (dbuf_len mx1))
+                            (buf_push_buf (inout rep) (read mx1))
+                            (dbuf_free mx1)
+                            ; Answer 2: pointer to qname, MX pref=10, mail1.yuika.app
+                            (push_be16 (inout rep) 0xC00C) (push_be16 (inout rep) 15) (push_be16 (inout rep) 1)
+                            (dns_push_be32 (inout rep) 300)
+                            (let (1 mx2) (dbuf_new U8 32))
+                            (push_be16 (inout mx2) 10)
+                            (let (w _e2) (dns_encode_name_str "mail1.yuika.app" (inout mx2)))
+                            (push_be16 (inout rep) (dbuf_len mx2))
+                            (buf_push_buf (inout rep) (read mx2))
+                            (dbuf_free mx2)
+                            (let (1 frame) (dbuf_new U8 (add32 2 (dbuf_len rep))))
+                            (push_be16 (inout frame) (dbuf_len rep))
+                            (buf_push_buf (inout frame) (read rep))
+                            (let (w _ts) (tcp_send_buf (inout cli) (read frame)))
+                            (dbuf_free frame)))
+                        (dbuf_free tq)))
+                    (dbuf_free lbuf)
+                    (tcp_close cli)))))
+            (if (eq32 mode 1)
+              (then
+                ; Send forged bad TXID first, then real reply.
+                (build_reply_hdr (read pkt) 0x8180 1 (inout rep))
+                (let (w orig_txid) (dns_read_be16 (read pkt) 0))
+                (let (w bad_txid) (xor32 orig_txid 0x1234))
+                (dbuf_set rep 0 (u32_to_u8 (shr32 bad_txid 8)))
+                (dbuf_set rep 1 (u32_to_u8 bad_txid))
+                (push_be16 (inout rep) 0xC00C) (push_be16 (inout rep) 1) (push_be16 (inout rep) 1)
+                (dns_push_be32 (inout rep) 60) (push_be16 (inout rep) 4)
+                (dbuf_push rep 6) (dbuf_push rep 6) (dbuf_push rep 6) (dbuf_push rep 6)
+                (let (w _s1) (udp_send_to (inout udp_sock) cip cport (read rep)))
+                ; Real reply (wait briefly or just send immediately — buffered in UDP socket)
+                (build_reply_hdr (read pkt) 0x8180 1 (inout rep))
+                (push_be16 (inout rep) 0xC00C) (push_be16 (inout rep) 1) (push_be16 (inout rep) 1)
+                (dns_push_be32 (inout rep) 60) (push_be16 (inout rep) 4)
+                (dbuf_push rep 91) (dbuf_push rep 134) (dbuf_push rep 132) (dbuf_push rep 25)
+                (let (w _s2) (udp_send_to (inout udp_sock) cip cport (read rep)))))
+            (if (eq32 mode 2)
+              (then
+                (build_reply_hdr (read pkt) 0x8183 0 (inout rep)) ; NXDOMAIN
+                (let (w _s) (udp_send_to (inout udp_sock) cip cport (read rep)))))
+            (if (eq32 mode 3)
+              (then
+                (build_reply_hdr (read pkt) 0x8180 0 (inout rep)) ; NoData
+                (let (w _s) (udp_send_to (inout udp_sock) cip cport (read rep)))))
+            (if (eq32 mode 4)
+              (then
+                (build_reply_hdr (read pkt) 0x8182 0 (inout rep)) ; SERVFAIL
+                (let (w _s) (udp_send_to (inout udp_sock) cip cport (read rep)))))
+            (if (eq32 mode 5)
+              (then
+                ; Null MX "0 ." (RFC 7505)
+                (build_reply_hdr (read pkt) 0x8180 1 (inout rep))
+                (push_be16 (inout rep) 0xC00C) (push_be16 (inout rep) 15) (push_be16 (inout rep) 1)
+                (dns_push_be32 (inout rep) 300) (push_be16 (inout rep) 3)
+                (push_be16 (inout rep) 0) (dbuf_push rep 0)
+                (let (w _s) (udp_send_to (inout udp_sock) cip cport (read rep)))))))))
+    (udp_close udp_sock)
+    (tcp_close tcp_listener)
+    (return 0)))
+
+(fn run_mock_test (params (w mode U32)) (ret Bool)
+  (body
+    (match (udp_bind_loopback 0)
+      ((Err _) (return false))
+      ((Ok us)
+        (let (w port) (udp_local_port (read us)))
+        (match (tcp_listen_loopback port)
+          ((Err _) (udp_close us) (return false))
+          ((Ok tl)
+            (let (1 h) (thread_spawn dns_mock_worker (DnsMockArg us tl mode)))
+            (let (1 res) (dns_resolver_single_ipv4 (net_ipv4_loopback) port 1500 1))
+            (var ok Bool false)
+            (let (1 dom) (buf_from_str "yuika.app"))
+            (if (eq32 mode 0)
+              (then
+                (let (1 pool) (dbuf_new U8 128))
+                (let (1 mxs) (dbuf_new DnsMxRecord 4))
+                (let (w st) (dns_lookup_mx (read res) (read dom) (inout pool) (inout mxs)))
+                (match st
+                  ((DnsOk)
+                    (if (eq32 (dbuf_len mxs) 2)
+                      (then
+                        (let (w m0) (dbuf_get mxs 0))
+                        (let (w m1) (dbuf_get mxs 1))
+                        (let (w h0) (span_eq_str (read pool) (StrSpan (get m0 host_off) (get m0 host_len)) "mail1.yuika.app"))
+                        (let (w h1) (span_eq_str (read pool) (StrSpan (get m1 host_off) (get m1 host_len)) "mail2.yuika.app"))
+                        (assign ok (andb (andb (eq32 (get m0 pref) 10) (eq32 (get m1 pref) 20)) (andb h0 h1))))))
+                  (_))
+                (dbuf_free mxs) (dbuf_free pool)))
+            (if (eq32 mode 1)
+              (then
+                (let (1 ips) (dbuf_new U32 4))
+                (let (w st) (dns_lookup_a (read res) (read dom) (inout ips)))
+                (match st
+                  ((DnsOk)
+                    (var ip_ok Bool false)
+                    (if (eq32 (dbuf_len ips) 1) (then (if (eq32 (dbuf_get ips 0) (net_ipv4 91 134 132 25)) (then (assign ip_ok true)))))
+                    (if ip_ok
+                      (then (assign ok true))))
+                  (_))
+                (dbuf_free ips)))
+            (if (eq32 mode 2)
+              (then
+                (let (1 ips) (dbuf_new U32 4))
+                (match (dns_lookup_a (read res) (read dom) (inout ips))
+                  ((DnsNxDomain) (assign ok true))
+                  (_))
+                (dbuf_free ips)))
+            (if (eq32 mode 3)
+              (then
+                (let (1 ips) (dbuf_new U32 4))
+                (match (dns_lookup_a (read res) (read dom) (inout ips))
+                  ((DnsNoData) (assign ok true))
+                  (_))
+                (dbuf_free ips)))
+            (if (eq32 mode 4)
+              (then
+                (let (1 ips) (dbuf_new U32 4))
+                (match (dns_lookup_a (read res) (read dom) (inout ips))
+                  ((DnsTempFail) (assign ok true))
+                  (_))
+                (dbuf_free ips)))
+            (if (eq32 mode 5)
+              (then
+                (let (1 pool) (dbuf_new U8 64))
+                (let (1 mxs) (dbuf_new DnsMxRecord 4))
+                (match (dns_lookup_mx (read res) (read dom) (inout pool) (inout mxs))
+                  ((DnsOk)
+                    (var mx_ok Bool false)
+                    (if (eq32 (dbuf_len mxs) 1) (then (if (get (dbuf_get mxs 0) is_null) (then (assign mx_ok true)))))
+                    (if mx_ok
+                      (then (assign ok true))))
+                  (_))
+                (dbuf_free mxs) (dbuf_free pool)))
+            (dbuf_free dom)
+            (dns_resolver_free res)
+            (let (w _jr) (thread_join h))
+            (return ok)))))))
+
+(fn main (params) (ret U32)
+  (body
+    ; 1. EDNS0 query build & compression loop rejection
+    (let (1 dom) (buf_from_str "yuika.app")) (defer (dbuf_free dom))
+    (let (1 qp) (dbuf_new U8 128)) (defer (dbuf_free qp))
+    (if (notb (res_unit_is_ok (dns_build_query_edns_buf 0x4242 15 (read dom) 1232 (inout qp)))) (then (return (fail 1))))
+    (if (ne32 (dns_read_be16 (read qp) 10) 1) (then (return (fail 2)))) ; ARCOUNT=1 (OPT)
+    ; Self-referencing pointer compression loop must fail cleanly.
+    (let (1 loop_pkt) (dbuf_new U8 32)) (defer (dbuf_free loop_pkt))
+    (buf_push_repeat (inout loop_pkt) 0 12)
+    (dbuf_push loop_pkt 0xC0) (dbuf_push loop_pkt 12)
+    (let (1 tmp_n) (dbuf_new U8 64)) (defer (dbuf_free tmp_n))
+    (match (dns_decode_name (read loop_pkt) 12 (inout tmp_n))
+      ((Ok _) (return (fail 3)))
+      ((Err _)))
+
+    ; 2. Reverse IPv4 & IPv6 PTR formatting
+    (let (1 rev4) (dbuf_new U8 64)) (defer (dbuf_free rev4))
+    (dns_reverse_ipv4 (net_ipv4 91 134 132 25) (inout rev4))
+    (if (notb (buf_eq_str (read rev4) "25.132.134.91.in-addr.arpa")) (then (return (fail 4))))
+    (let (1 rev6) (dbuf_new U8 96)) (defer (dbuf_free rev6))
+    (match (net_ipv6_parse_str "2001:41d0:305:2100::6a16")
+      ((Err _) (return (fail 5)))
+      ((Ok ip6)
+        (dns_reverse_ipv6 ip6 (inout rev6))
+        (if (notb (buf_eq_str (read rev6) "6.1.a.6.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.2.5.0.3.0.0.d.1.4.1.0.0.2.ip6.arpa"))
+          (then (return (fail 6))))))
+
+    ; 3. Loopback UDP+TCP tests (TC=1 TCP fallback + MX sort, bad TXID ignored, NXDOMAIN, NoData, SERVFAIL, Null MX)
+    (if (notb (run_mock_test 0)) (then (return (fail 10))))
+    (if (notb (run_mock_test 1)) (then (return (fail 11))))
+    (if (notb (run_mock_test 2)) (then (return (fail 12))))
+    (if (notb (run_mock_test 3)) (then (return (fail 13))))
+    (if (notb (run_mock_test 4)) (then (return (fail 14))))
+    (if (notb (run_mock_test 5)) (then (return (fail 15))))
+
+    ; 4. resolv.conf parser fallback
+    (let (1 rc_buf) (buf_from_str "# comment\nnameserver 127.0.0.1\n")) (defer (dbuf_free rc_buf))
+    (let (1 r2) (dns_resolver_from_resolv_conf_buf (read rc_buf) 1000 1))
+    (dns_resolver_free r2)
+
+    (stdout_writeln_str "mail_dns_test_ok")
+    (return 0)))

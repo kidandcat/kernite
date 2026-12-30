@@ -1,0 +1,623 @@
+; Pure Kernite SPF evaluator (RFC 7208).
+; Supports IPv4 and IPv6 CIDR matching, all/ip4/ip6/a/mx/ptr/exists/include,
+; qualifiers + - ~ ?, redirect= modifier, basic macros, duplicate v=spf1
+; permerror detection, and strict RFC 7208 limits (10 DNS lookups, 2 void
+; lookups, 10 MX/PTR target evaluations, 10 recursion depth).
+
+(import "result.kn")
+(import "str.kn")
+(import "net.kn")
+(import "dns.kn")
+(import "x509.kn")
+
+(enum SpfResult
+  (SpfNone)
+  (SpfPass)
+  (SpfFail)
+  (SpfSoftFail)
+  (SpfNeutral)
+  (SpfTempError)
+  (SpfPermError))
+
+(fn spf_result_str (params (w r SpfResult)) (ret Str)
+  (body
+    (match r
+      ((SpfNone) (return "none"))
+      ((SpfPass) (return "pass"))
+      ((SpfFail) (return "fail"))
+      ((SpfSoftFail) (return "softfail"))
+      ((SpfNeutral) (return "neutral"))
+      ((SpfTempError) (return "temperror"))
+      ((SpfPermError) (return "permerror")))))
+
+(fn spf_result_is_pass (params (w r SpfResult)) (ret Bool)
+  (body
+    (match r
+      ((SpfPass) (return true))
+      (_ (return false)))))
+
+(fn spf_qual_result (params (w q U8)) (ret SpfResult)
+  (body
+    (if (eq8 q 45) (then (return SpfFail)))
+    (if (eq8 q 126) (then (return SpfSoftFail)))
+    (if (eq8 q 63) (then (return SpfNeutral)))
+    (return SpfPass)))
+
+; ---- CIDR Matching (IPv4 & IPv6, shift-UB safe) ------------------------------
+
+(fn spf_ipv4_be_from_bytes (params (read b4 (DynBuf U8))) (ret U32)
+  (body
+    (return (or32
+        (or32 (shl32 (u8_to_u32 (dbuf_get b4 0)) 24) (shl32 (u8_to_u32 (dbuf_get b4 1)) 16))
+        (or32 (shl32 (u8_to_u32 (dbuf_get b4 2)) 8) (u8_to_u32 (dbuf_get b4 3)))))))
+
+(fn spf_match_ipv4_cidr (params (w a U32) (w b U32) (w prefix U32)) (ret Bool)
+  (body
+    (if (gt32 prefix 32) (then (return false)))
+    (if (eq32 prefix 0) (then (return true)))
+    (if (eq32 prefix 32) (then (return (eq32 a b))))
+    (let (w shift) (sub32 32 prefix))
+    (return (eq32 (shr32 a shift) (shr32 b shift)))))
+
+(fn spf_match_ipv6_cidr (params (w a Ipv6Addr) (w b Ipv6Addr) (w prefix U32)) (ret Bool)
+  (body
+    (if (gt32 prefix 128) (then (return false)))
+    (if (eq32 prefix 0) (then (return true)))
+    (if (le32 prefix 64)
+      (then
+        (if (eq32 prefix 64) (then (return (eq64 (get a hi) (get b hi)))))
+        (let (w sh) (cast U64 (sub32 64 prefix)))
+        (return (eq64 (shr64 (get a hi) sh) (shr64 (get b hi) sh)))))
+    (if (ne64 (get a hi) (get b hi)) (then (return false)))
+    (let (w lo_p) (sub32 prefix 64))
+    (if (eq32 lo_p 64) (then (return (eq64 (get a lo) (get b lo)))))
+    (let (w sh2) (cast U64 (sub32 64 lo_p)))
+    (return (eq64 (shr64 (get a lo) sh2) (shr64 (get b lo) sh2)))))
+
+; ---- Basic SPF Macros (RFC 7208 §7) ----------------------------------------
+
+(fn spf_eq_ci_prefix (params (read b (DynBuf U8)) (w pfx Str)) (ret Bool)
+  (body
+    (let (w pl) (str_len pfx))
+    (if (lt32 (dbuf_len b) pl) (then (return false)))
+    (for (i 0..pl)
+      (if (ne8 (byte_to_lower (dbuf_get b i)) (byte_to_lower (str_get pfx i))) (then (return false))))
+    (return true)))
+
+(fn spf_push_reversed_labels (params (read src (DynBuf U8)) (w delim U8) (w keep U32) (inout out (DynBuf U8))) (ret Unit)
+  (body
+    (let (1 offs) (dbuf_new U32 16)) (defer (dbuf_free offs))
+    (let (1 lens) (dbuf_new U32 16)) (defer (dbuf_free lens))
+    (let (w n) (dbuf_len src))
+    (var start U32 0)
+    (for (i 0..n)
+      (if (eq8 (dbuf_get src i) delim)
+        (then
+          (dbuf_push offs start)
+          (dbuf_push lens (sub32 i start))
+          (assign start (add32 i 1)))))
+    (dbuf_push offs start)
+    (dbuf_push lens (sub32 n start))
+    (let (w cnt) (dbuf_len offs))
+    (var take U32 cnt)
+    (if (andb (gt32 keep 0) (lt32 keep take)) (then (assign take keep)))
+    (var k U32 0)
+    (while (lt32 k take)
+      (let (w idx) (sub32 (sub32 cnt 1) k))
+      (if (gt32 k 0) (then (dbuf_push out 46)))
+      (buf_push_span (inout out) (read src) (StrSpan (dbuf_get offs idx) (dbuf_get lens idx)))
+      (assign k (add32 k 1)))))
+
+(fn spf_expand_macro
+  (params
+    (read spec (DynBuf U8))
+    (w is_v6 Bool)
+    (read ip_str (DynBuf U8))
+    (read sender (DynBuf U8))
+    (read domain (DynBuf U8))
+    (read helo (DynBuf U8))
+    (inout out (DynBuf U8)))
+  (ret Bool)
+  (body
+    (dbuf_clear out)
+    (let (w n) (dbuf_len spec))
+    (var i U32 0)
+    (let (1 val) (dbuf_new U8 128)) (defer (dbuf_free val))
+    (var ok Bool true)
+    (while (lt32 i n)
+      (let (w c) (dbuf_get spec i))
+      (if (ne8 c 37) ; '%'
+        (then (dbuf_push out c) (assign i (add32 i 1)))
+        (else
+          (if (ge32 (add32 i 1) n) (then (assign ok false) (break)))
+          (let (w nx) (dbuf_get spec (add32 i 1)))
+          (if (eq8 nx 37) (then (dbuf_push out 37) (assign i (add32 i 2)))
+            (else (if (eq8 nx 95) (then (dbuf_push out 32) (assign i (add32 i 2)))
+                (else (if (eq8 nx 45) (then (buf_push_str (inout out) "%20") (assign i (add32 i 2)))
+                    (else
+                      (if (ne8 nx 123) (then (assign ok false) (break))) ; '{'
+                      (assign i (add32 i 2))
+                      (if (ge32 i n) (then (assign ok false) (break)))
+                      (let (w letter) (byte_to_lower (dbuf_get spec i)))
+                      (assign i (add32 i 1))
+                      (var keep U32 0)
+                      (while (lt32 i n)
+                        (if (byte_is_digit (dbuf_get spec i))
+                          (then (assign keep (add32 (mul32 keep 10) (u8_to_u32 (sub8 (dbuf_get spec i) 48)))) (assign i (add32 i 1)))
+                          (else (break))))
+                      (var rev Bool false)
+                      (if (lt32 i n)
+                        (then (if (eq8 (byte_to_lower (dbuf_get spec i)) 114) (then (assign rev true) (assign i (add32 i 1))))))
+                      (var delim U8 46)
+                      (if (lt32 i n)
+                        (then (if (ne8 (dbuf_get spec i) 125) (then (assign delim (dbuf_get spec i)) (assign i (add32 i 1))))))
+                      (var bad_close Bool (ge32 i n))
+                      (if (notb bad_close) (then (if (ne8 (dbuf_get spec i) 125) (then (assign bad_close true)))))
+                      (if bad_close (then (assign ok false) (break)))
+                      (assign i (add32 i 1))
+                      (dbuf_clear val)
+                      (if (eq8 letter 115) (then (buf_push_buf (inout val) (read sender))))
+                      (if (eq8 letter 108)
+                        (then
+                          (let (w at) (buf_find_byte (read sender) 64 0))
+                          (if (opt_u32_is_some at)
+                            (then (buf_push_span (inout val) (read sender) (StrSpan 0 (opt_u32_unwrap_or at 0))))
+                            (else (buf_push_str (inout val) "postmaster")))))
+                      (if (eq8 letter 111)
+                        (then
+                          (let (w at) (buf_find_byte (read sender) 64 0))
+                          (if (opt_u32_is_some at)
+                            (then (let (w ao) (add32 (opt_u32_unwrap_or at 0) 1)) (buf_push_span (inout val) (read sender) (StrSpan ao (sub32 (dbuf_len sender) ao))))
+                            (else (buf_push_buf (inout val) (read domain))))))
+                      (if (eq8 letter 100) (then (buf_push_buf (inout val) (read domain))))
+                      (if (eq8 letter 105) (then (buf_push_buf (inout val) (read ip_str))))
+                      (if (eq8 letter 104) (then (buf_push_buf (inout val) (read helo))))
+                      (if (eq8 letter 118) (then (if is_v6 (then (buf_push_str (inout val) "ip6")) (else (buf_push_str (inout val) "in-addr")))))
+                      (if (eq8 letter 99) (then (buf_push_buf (inout val) (read ip_str))))
+                      (if (eq8 letter 114) (then (buf_push_str (inout val) "unknown")))
+                      (if (eq8 letter 116) (then (buf_push_str (inout val) "0")))
+                      (if rev
+                        (then (spf_push_reversed_labels (read val) delim keep (inout out)))
+                        (else (buf_push_buf (inout out) (read val))))
+                      (if (gt32 (dbuf_len out) 253) (then (assign ok false) (break))))))))))))
+    (return ok)))
+
+; ---- Helper: Parse domain[/cidr4][/cidr6] ---------------------------------
+
+(fn spf_parse_cidr_pair
+  (params
+    (read arg (DynBuf U8))
+    (inout dom_out (DynBuf U8))
+    (inout c4_out (DynBuf U32))
+    (inout c6_out (DynBuf U32)))
+  (ret Bool)
+  (body
+    (dbuf_clear dom_out)
+    (dbuf_clear c4_out)
+    (dbuf_clear c6_out)
+    (var c4 U32 32)
+    (var c6 U32 128)
+    (var dom_end U32 (dbuf_len arg))
+    (let (w s1) (buf_find_byte (read arg) 47 0))
+    (if (opt_u32_is_some s1)
+      (then
+        (let (w p1) (opt_u32_unwrap_or s1 0))
+        (assign dom_end p1)
+        (let (w s2) (buf_find_byte (read arg) 47 (add32 p1 1)))
+        (let (1 n1) (dbuf_new U8 8))
+        (var ok Bool true)
+        (if (opt_u32_is_some s2)
+          (then
+            (let (w p2) (opt_u32_unwrap_or s2 0))
+            (buf_push_span (inout n1) (read arg) (StrSpan (add32 p1 1) (sub32 (sub32 p2 p1) 1)))
+            (match (buf_parse_u32 (read n1)) ((Ok v) (assign c4 v)) ((Err _) (assign ok false)))
+            (dbuf_clear n1)
+            (buf_push_span (inout n1) (read arg) (StrSpan (add32 p2 1) (sub32 (sub32 (dbuf_len arg) p2) 1)))
+            (match (buf_parse_u32 (read n1)) ((Ok v) (assign c6 v)) ((Err _) (assign ok false))))
+          (else
+            (buf_push_span (inout n1) (read arg) (StrSpan (add32 p1 1) (sub32 (sub32 (dbuf_len arg) p1) 1)))
+            (match (buf_parse_u32 (read n1)) ((Ok v) (assign c4 v) (assign c6 v)) ((Err _) (assign ok false)))))
+        (dbuf_free n1)
+        (if (orb (notb ok) (gt32 c6 128)) (then (return false)))))
+    (buf_push_span (inout dom_out) (read arg) (StrSpan 0 dom_end))
+    (dbuf_push c4_out c4)
+    (dbuf_push c6_out c6)
+    (return true)))
+
+(fn spf_check_a_match
+  (params
+    (read resolver DnsResolver)
+    (w is_v6 Bool)
+    (w ip4 U32)
+    (w ip6 Ipv6Addr)
+    (read target (DynBuf U8))
+    (w c4 U32)
+    (w c6 U32)
+    (w count_void Bool)
+    (inout counters (DynBuf U32)))
+  (ret (Res Bool))
+  (body
+    (if is_v6
+      (then
+        (let (1 ips) (dbuf_new Ipv6Addr 8)) (defer (dbuf_free ips))
+        (let (w st) (dns_lookup_aaaa (read resolver) (read target) (inout ips)))
+        (match st
+          ((DnsTempFail) (return (Err ErrTimeout)))
+          ((DnsNxDomain) (if count_void (then (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))) (return (Ok false)))
+          ((DnsNoData) (if count_void (then (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))) (return (Ok false)))
+          ((DnsOk)
+            (var hit6 Bool false)
+            (for (i 0.. (dbuf_len ips))
+              (if (spf_match_ipv6_cidr ip6 (dbuf_get ips i) c6) (then (assign hit6 true) (break))))
+            (return (Ok hit6)))
+          (_ (return (Ok false))))))
+    (let (1 ips4) (dbuf_new U32 8)) (defer (dbuf_free ips4))
+    (let (w st4) (dns_lookup_a (read resolver) (read target) (inout ips4)))
+    (match st4
+      ((DnsTempFail) (return (Err ErrTimeout)))
+      ((DnsNxDomain) (if count_void (then (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))) (return (Ok false)))
+      ((DnsNoData) (if count_void (then (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))) (return (Ok false)))
+      ((DnsOk)
+        (var hit4 Bool false)
+        (for (i 0.. (dbuf_len ips4))
+          (if (spf_match_ipv4_cidr ip4 (dbuf_get ips4 i) c4) (then (assign hit4 true) (break))))
+        (return (Ok hit4)))
+      (_ (return (Ok false))))))
+
+; Counters buffer layout: [0]=dns_lookups (max 10), [1]=void_lookups (max 2)
+(fn spf_eval_record
+  (params
+    (read resolver DnsResolver)
+    (w is_v6 Bool)
+    (w ip4 U32)
+    (w ip6 Ipv6Addr)
+    (read ip_str (DynBuf U8))
+    (read sender (DynBuf U8))
+    (read helo (DynBuf U8))
+    (read domain (DynBuf U8))
+    (read record (DynBuf U8))
+    (w depth U32)
+    (inout counters (DynBuf U32)))
+  (ret SpfResult)
+  (body
+    (if (gt32 depth 10) (then (return SpfPermError)))
+    (let (w n) (dbuf_len record))
+    (var i U32 0)
+    ; Skip "v=spf1"
+    (while (lt32 i n) (if (ne8 (dbuf_get record i) 32) (then (assign i (add32 i 1))) (else (break))))
+    (let (1 tok) (dbuf_new U8 256)) (defer (dbuf_free tok))
+    (let (1 arg) (dbuf_new U8 256)) (defer (dbuf_free arg))
+    (let (1 exp_arg) (dbuf_new U8 256)) (defer (dbuf_free exp_arg))
+    (let (1 dom) (dbuf_new U8 256)) (defer (dbuf_free dom))
+    (let (1 c4_b) (dbuf_new U32 1)) (defer (dbuf_free c4_b))
+    (let (1 c6_b) (dbuf_new U32 1)) (defer (dbuf_free c6_b))
+    (let (1 redirect_dom) (dbuf_new U8 256)) (defer (dbuf_free redirect_dom))
+    (var has_redirect Bool false)
+    (var done Bool false)
+    (var out_res SpfResult SpfNeutral)
+    (while (lt32 i n)
+      (while (lt32 i n) (if (orb (eq8 (dbuf_get record i) 32) (eq8 (dbuf_get record i) 9)) (then (assign i (add32 i 1))) (else (break))))
+      (if (ge32 i n) (then (break)))
+      (let (w ts) i)
+      (while (lt32 i n) (if (andb (ne8 (dbuf_get record i) 32) (ne8 (dbuf_get record i) 9)) (then (assign i (add32 i 1))) (else (break))))
+      (dbuf_clear tok)
+      (buf_push_span (inout tok) (read record) (StrSpan ts (sub32 i ts)))
+      (if (gt32 (dbuf_get counters 1) 2) (then (assign out_res SpfPermError) (assign done true) (break)))
+      ; Modifier check: redirect= / exp=
+      (if (spf_eq_ci_prefix (read tok) "redirect=")
+        (then
+          (dbuf_clear arg)
+          (buf_push_span (inout arg) (read tok) (StrSpan 9 (sub32 (dbuf_len tok) 9)))
+          (if (notb (spf_expand_macro (read arg) is_v6 (read ip_str) (read sender) (read domain) (read helo) (inout redirect_dom)))
+            (then (assign out_res SpfPermError) (assign done true) (break)))
+          (assign has_redirect true))
+        (else
+          (if (spf_eq_ci_prefix (read tok) "exp=")
+            (then) ; ignore explanation modifier
+            (else
+              (var qual U8 43) ; '+'
+              (var start U32 0)
+              (let (w t0) (dbuf_get tok 0))
+              (if (orb (orb (eq8 t0 43) (eq8 t0 45)) (orb (eq8 t0 126) (eq8 t0 63)))
+                (then (assign qual t0) (assign start 1)))
+              (dbuf_clear arg)
+              (buf_push_span (inout arg) (read tok) (StrSpan start (sub32 (dbuf_len tok) start)))
+              (if (spf_eq_ci_prefix (read arg) "all")
+                (then
+                  (if (eq32 (dbuf_len arg) 3)
+                    (then (assign out_res (spf_qual_result qual)) (assign done true) (break))
+                    (else (assign out_res SpfPermError) (assign done true) (break))))
+                (else
+                  (if (spf_eq_ci_prefix (read arg) "ip4:")
+                    (then
+                      (let (1 ip_s) (dbuf_new U8 64))
+                      (buf_push_span (inout ip_s) (read arg) (StrSpan 4 (sub32 (dbuf_len arg) 4)))
+                      (let (1 d_s) (dbuf_new U8 64))
+                      (let (w ok_c) (spf_parse_cidr_pair (read ip_s) (inout d_s) (inout c4_b) (inout c6_b)))
+                      (dbuf_free ip_s)
+                      (let (1 b4) (dbuf_new U8 4))
+                      (var ok_ip Bool false)
+                      (if ok_c
+                        (then
+                          (if (le32 (dbuf_get c4_b 0) 32)
+                            (then (assign ok_ip (x509_parse_ipv4 (read d_s) (inout b4)))))))
+                      (dbuf_free d_s)
+                      (if (notb ok_ip)
+                        (then (dbuf_free b4) (assign out_res SpfPermError) (assign done true) (break)))
+                      (let (w net_ip) (spf_ipv4_be_from_bytes (read b4)))
+                      (dbuf_free b4)
+                      (if (andb (notb is_v6) (spf_match_ipv4_cidr ip4 net_ip (dbuf_get c4_b 0)))
+                        (then (assign out_res (spf_qual_result qual)) (assign done true) (break))))
+                    (else
+                      (if (spf_eq_ci_prefix (read arg) "ip6:")
+                        (then
+                          (let (1 ip_s) (dbuf_new U8 96))
+                          (buf_push_span (inout ip_s) (read arg) (StrSpan 4 (sub32 (dbuf_len arg) 4)))
+                          (let (1 d_s) (dbuf_new U8 96))
+                          (let (w ok_c) (spf_parse_cidr_pair (read ip_s) (inout d_s) (inout c4_b) (inout c6_b)))
+                          (dbuf_free ip_s)
+                          (var parsed_ok Bool false)
+                          (var net6 Ipv6Addr (net_ipv6_any))
+                          (if ok_c
+                            (then
+                              (match (net_ipv6_parse_buf (read d_s))
+                                ((Ok v6) (assign net6 v6) (assign parsed_ok true))
+                                ((Err _)))))
+                          (dbuf_free d_s)
+                          (if (notb parsed_ok) (then (assign out_res SpfPermError) (assign done true) (break)))
+                          (if (andb is_v6 (spf_match_ipv6_cidr ip6 net6 (dbuf_get c6_b 0)))
+                            (then (assign out_res (spf_qual_result qual)) (assign done true) (break))))
+                        (else
+                          ; DNS-consuming mechanisms: enforce 10-lookup cap
+                          (if (ge32 (dbuf_get counters 0) 10)
+                            (then (assign out_res SpfPermError) (assign done true) (break)))
+                          (dbuf_set counters 0 (add32 (dbuf_get counters 0) 1))
+                          (var is_a_mech Bool (orb (spf_eq_ci_prefix (read arg) "a:") (spf_eq_ci_prefix (read arg) "a/")))
+                          (if (eq32 (dbuf_len arg) 1) (then (if (eq8 (byte_to_lower (dbuf_get arg 0)) 97) (then (assign is_a_mech true)))))
+                          (if is_a_mech
+                            (then
+                              (let (1 rest) (dbuf_new U8 256))
+                              (if (spf_eq_ci_prefix (read arg) "a:")
+                                (then (buf_push_span (inout rest) (read arg) (StrSpan 2 (sub32 (dbuf_len arg) 2))))
+                                (else
+                                  (buf_push_buf (inout rest) (read domain))
+                                  (if (gt32 (dbuf_len arg) 1) (then (buf_push_span (inout rest) (read arg) (StrSpan 1 (sub32 (dbuf_len arg) 1)))))))
+                              (let (w ok_cp) (spf_parse_cidr_pair (read rest) (inout exp_arg) (inout c4_b) (inout c6_b)))
+                              (dbuf_free rest)
+                              (if (notb ok_cp) (then (assign out_res SpfPermError) (assign done true) (break)))
+                              (if (gt32 (dbuf_get c4_b 0) 32) (then (assign out_res SpfPermError) (assign done true) (break)))
+                              (if (notb (spf_expand_macro (read exp_arg) is_v6 (read ip_str) (read sender) (read domain) (read helo) (inout dom))) (then (assign out_res SpfPermError) (assign done true) (break)))
+                              (match (spf_check_a_match (read resolver) is_v6 ip4 ip6 (read dom) (dbuf_get c4_b 0) (dbuf_get c6_b 0) true (inout counters))
+                                ((Err _) (assign out_res SpfTempError) (assign done true) (break))
+                                ((Ok hit) (if hit (then (assign out_res (spf_qual_result qual)) (assign done true) (break))))))
+                            (else
+                              (if (orb (spf_eq_ci_prefix (read arg) "mx:") (orb (andb (eq32 (dbuf_len arg) 2) (spf_eq_ci_prefix (read arg) "mx")) (spf_eq_ci_prefix (read arg) "mx/")))
+                                (then
+                                  (let (1 rest) (dbuf_new U8 256))
+                                  (if (spf_eq_ci_prefix (read arg) "mx:")
+                                    (then (buf_push_span (inout rest) (read arg) (StrSpan 3 (sub32 (dbuf_len arg) 3))))
+                                    (else
+                                      (buf_push_buf (inout rest) (read domain))
+                                      (if (gt32 (dbuf_len arg) 2) (then (buf_push_span (inout rest) (read arg) (StrSpan 2 (sub32 (dbuf_len arg) 2)))))))
+                                  (let (w ok_cp) (spf_parse_cidr_pair (read rest) (inout exp_arg) (inout c4_b) (inout c6_b)))
+                                  (dbuf_free rest)
+                                  (if (notb ok_cp) (then (assign out_res SpfPermError) (assign done true) (break)))
+                                  (if (gt32 (dbuf_get c4_b 0) 32) (then (assign out_res SpfPermError) (assign done true) (break)))
+                                  (if (notb (spf_expand_macro (read exp_arg) is_v6 (read ip_str) (read sender) (read domain) (read helo) (inout dom)))
+                                    (then (assign out_res SpfPermError) (assign done true) (break)))
+                                  (let (1 pool) (dbuf_new U8 512))
+                                  (let (1 mxs) (dbuf_new DnsMxRecord 16))
+                                  (let (w mst) (dns_lookup_mx (read resolver) (read dom) (inout pool) (inout mxs)))
+                                  (var mx_err Bool false)
+                                  (var mx_hit Bool false)
+                                  (match mst
+                                    ((DnsTempFail) (assign mx_err true))
+                                    ((DnsNxDomain) (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))
+                                    ((DnsNoData) (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))
+                                    ((DnsOk)
+                                      (var limit_m U32 (dbuf_len mxs))
+                                      (if (gt32 limit_m 10) (then (assign limit_m 10)))
+                                      (let (1 mhost) (dbuf_new U8 256))
+                                      (for (mi 0..limit_m)
+                                        (let (w mr) (dbuf_get mxs mi))
+                                        (if (notb (get mr is_null))
+                                          (then
+                                            (dbuf_clear mhost)
+                                            (buf_push_span (inout mhost) (read pool) (StrSpan (get mr host_off) (get mr host_len)))
+                                            (match (spf_check_a_match (read resolver) is_v6 ip4 ip6 (read mhost) (dbuf_get c4_b 0) (dbuf_get c6_b 0) false (inout counters))
+                                              ((Err _) (assign mx_err true) (break))
+                                              ((Ok h) (if h (then (assign mx_hit true) (break))))))))
+                                      (dbuf_free mhost))
+                                    (_))
+                                  (dbuf_free mxs) (dbuf_free pool)
+                                  (if mx_err (then (assign out_res SpfTempError) (assign done true) (break)))
+                                  (if mx_hit (then (assign out_res (spf_qual_result qual)) (assign done true) (break))))
+                                (else
+                                  (if (spf_eq_ci_prefix (read arg) "include:")
+                                    (then
+                                      (dbuf_clear exp_arg)
+                                      (buf_push_span (inout exp_arg) (read arg) (StrSpan 8 (sub32 (dbuf_len arg) 8)))
+                                      (if (notb (spf_expand_macro (read exp_arg) is_v6 (read ip_str) (read sender) (read domain) (read helo) (inout dom)))
+                                        (then (assign out_res SpfPermError) (assign done true) (break)))
+                                      (let (w ir) (spf_check_domain_rec (read resolver) is_v6 ip4 ip6 (read ip_str) (read sender) (read helo) (read dom) (add32 depth 1) (inout counters)))
+                                      (match ir
+                                        ((SpfPass) (assign out_res (spf_qual_result qual)) (assign done true) (break))
+                                        ((SpfTempError) (assign out_res SpfTempError) (assign done true) (break))
+                                        ((SpfPermError) (assign out_res SpfPermError) (assign done true) (break))
+                                        ((SpfNone) (assign out_res SpfPermError) (assign done true) (break))
+                                        (_)))
+                                    (else
+                                      (if (spf_eq_ci_prefix (read arg) "exists:")
+                                        (then
+                                          (dbuf_clear exp_arg)
+                                          (buf_push_span (inout exp_arg) (read arg) (StrSpan 7 (sub32 (dbuf_len arg) 7)))
+                                          (if (notb (spf_expand_macro (read exp_arg) is_v6 (read ip_str) (read sender) (read domain) (read helo) (inout dom)))
+                                            (then (assign out_res SpfPermError) (assign done true) (break)))
+                                          (let (1 ips4) (dbuf_new U32 4))
+                                          (let (w est) (dns_lookup_a (read resolver) (read dom) (inout ips4)))
+                                          (let (w ehit) (gt32 (dbuf_len ips4) 0))
+                                          (dbuf_free ips4)
+                                          (match est
+                                            ((DnsTempFail) (assign out_res SpfTempError) (assign done true) (break))
+                                            ((DnsOk) (if ehit (then (assign out_res (spf_qual_result qual)) (assign done true) (break))))
+                                            ((DnsNxDomain) (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))
+                                            ((DnsNoData) (dbuf_set counters 1 (add32 (dbuf_get counters 1) 1)))
+                                            (_)))
+                                        (else
+                                          (if (orb (spf_eq_ci_prefix (read arg) "ptr:") (andb (eq32 (dbuf_len arg) 3) (spf_eq_ci_prefix (read arg) "ptr")))
+                                            (then
+                                              (dbuf_clear dom)
+                                              (if (gt32 (dbuf_len arg) 4)
+                                                (then
+                                                  (dbuf_clear exp_arg)
+                                                  (buf_push_span (inout exp_arg) (read arg) (StrSpan 4 (sub32 (dbuf_len arg) 4)))
+                                                  (if (notb (spf_expand_macro (read exp_arg) is_v6 (read ip_str) (read sender) (read domain) (read helo) (inout dom)))
+                                                    (then (assign out_res SpfPermError) (assign done true) (break))))
+                                                (else (buf_push_buf (inout dom) (read domain))))
+                                              (let (1 pool) (dbuf_new U8 512))
+                                              (let (1 spans) (dbuf_new StrSpan 16))
+                                              (var pst DnsStatus DnsNoData)
+                                              (if is_v6
+                                                (then (assign pst (dns_lookup_ptr_ipv6 (read resolver) ip6 (inout pool) (inout spans))))
+                                                (else (assign pst (dns_lookup_ptr_ipv4 (read resolver) ip4 (inout pool) (inout spans)))))
+                                              (var ptr_hit Bool false)
+                                              (var ptr_err Bool false)
+                                              (match pst
+                                                ((DnsTempFail) (assign ptr_err true))
+                                                ((DnsOk)
+                                                  (var plim U32 (dbuf_len spans))
+                                                  (if (gt32 plim 10) (then (assign plim 10)))
+                                                  (let (1 pnm) (dbuf_new U8 256))
+                                                  (for (pi 0..plim)
+                                                    (dbuf_clear pnm)
+                                                    (buf_push_span (inout pnm) (read pool) (dbuf_get spans pi))
+                                                    (buf_to_lower_inplace (inout pnm))
+                                                    (let (1 ldom) (buf_clone (read dom)))
+                                                    (buf_to_lower_inplace (inout ldom))
+                                                    (var suffix_ok Bool (buf_eq (read pnm) (read ldom)))
+                                                    (if (andb (notb suffix_ok) (gt32 (dbuf_len pnm) (dbuf_len ldom)))
+                                                      (then
+                                                        (let (w dpos) (sub32 (dbuf_len pnm) (dbuf_len ldom)))
+                                                        (if (eq8 (dbuf_get pnm (sub32 dpos 1)) 46)
+                                                          (then (assign suffix_ok (span_eq (read pnm) (StrSpan dpos (dbuf_len ldom)) (read ldom) (StrSpan 0 (dbuf_len ldom))))))))
+                                                    (dbuf_free ldom)
+                                                    (if suffix_ok
+                                                      (then
+                                                        (match (spf_check_a_match (read resolver) is_v6 ip4 ip6 (read pnm) 32 128 false (inout counters))
+                                                          ((Err _) (assign ptr_err true) (break))
+                                                          ((Ok fh) (if fh (then (assign ptr_hit true) (break))))))))
+                                                  (dbuf_free pnm))
+                                                (_))
+                                              (dbuf_free spans) (dbuf_free pool)
+                                              (if ptr_err (then (assign out_res SpfTempError) (assign done true) (break)))
+                                              (if ptr_hit (then (assign out_res (spf_qual_result qual)) (assign done true) (break))))
+                                            (else (assign out_res SpfPermError) (assign done true) (break))))))))))))))))))))))
+    (if done (then (return out_res)))
+    (if (gt32 (dbuf_get counters 1) 2) (then (return SpfPermError)))
+    (if has_redirect
+      (then
+        (if (ge32 (dbuf_get counters 0) 10) (then (return SpfPermError)))
+        (dbuf_set counters 0 (add32 (dbuf_get counters 0) 1))
+        (let (w rr) (spf_check_domain_rec (read resolver) is_v6 ip4 ip6 (read ip_str) (read sender) (read helo) (read redirect_dom) (add32 depth 1) (inout counters)))
+        (match rr
+          ((SpfNone) (return SpfPermError))
+          (_ (return rr)))))
+    (return SpfNeutral)))
+
+(fn spf_is_record_txt (params (read txt (DynBuf U8))) (ret Bool)
+  (body
+    (if (notb (spf_eq_ci_prefix (read txt) "v=spf1")) (then (return false)))
+    (if (eq32 (dbuf_len txt) 6) (then (return true)))
+    (let (w c6) (dbuf_get txt 6))
+    (return (orb (eq8 c6 32) (eq8 c6 9)))))
+
+(fn spf_check_domain_rec
+  (params
+    (read resolver DnsResolver)
+    (w is_v6 Bool)
+    (w ip4 U32)
+    (w ip6 Ipv6Addr)
+    (read ip_str (DynBuf U8))
+    (read sender (DynBuf U8))
+    (read helo (DynBuf U8))
+    (read domain (DynBuf U8))
+    (w depth U32)
+    (inout counters (DynBuf U32)))
+  (ret SpfResult)
+  (body
+    (if (gt32 depth 10) (then (return SpfPermError)))
+    (let (1 pool) (dbuf_new U8 1024)) (defer (dbuf_free pool))
+    (let (1 spans) (dbuf_new StrSpan 16)) (defer (dbuf_free spans))
+    (let (w dst) (dns_lookup_txt (read resolver) (read domain) (inout pool) (inout spans)))
+    (match dst
+      ((DnsTempFail) (return SpfTempError))
+      ((DnsNxDomain) (return SpfNone))
+      ((DnsNoData) (return SpfNone))
+      ((DnsPermFail) (return SpfPermError))
+      ((DnsOk)
+        (var spf_count U32 0)
+        (let (1 rec) (dbuf_new U8 512)) (defer (dbuf_free rec))
+        (let (1 cand) (dbuf_new U8 512)) (defer (dbuf_free cand))
+        (for (i 0.. (dbuf_len spans))
+          (dbuf_clear cand)
+          (buf_push_span (inout cand) (read pool) (dbuf_get spans i))
+          (if (spf_is_record_txt (read cand))
+            (then
+              (assign spf_count (add32 spf_count 1))
+              (if (eq32 spf_count 1) (then (buf_push_buf (inout rec) (read cand)))))))
+        (if (eq32 spf_count 0) (then (return SpfNone)))
+        (if (gt32 spf_count 1) (then (return SpfPermError)))
+        (return (spf_eval_record (read resolver) is_v6 ip4 ip6 (read ip_str) (read sender) (read helo) (read domain) (read rec) depth (inout counters)))))))
+
+; Offline helper (no DNS required for ip4/ip6/all/neutral records).
+(fn spf_eval_record_str (params (read resolver DnsResolver) (read client_ip (DynBuf U8)) (read helo (DynBuf U8)) (read mail_from (DynBuf U8)) (read domain (DynBuf U8)) (read spf_record (DynBuf U8))) (ret SpfResult)
+  (body
+    (let (1 b4) (dbuf_new U8 4)) (defer (dbuf_free b4))
+    (var is_v6 Bool false)
+    (var ip4 U32 0)
+    (var ip6 Ipv6Addr (net_ipv6_any))
+    (if (x509_parse_ipv4 (read client_ip) (inout b4))
+      (then (assign ip4 (spf_ipv4_be_from_bytes (read b4))))
+      (else
+        (match (net_ipv6_parse_buf (read client_ip))
+          ((Ok v6) (assign is_v6 true) (assign ip6 v6))
+          ((Err _) (return SpfPermError)))))
+    (let (1 counters) (dbuf_new U32 2)) (defer (dbuf_free counters))
+    (dbuf_push counters 0) (dbuf_push counters 0)
+    (return (spf_eval_record (read resolver) is_v6 ip4 ip6 (read client_ip) (read mail_from) (read helo) (read domain) (read spf_record) 0 (inout counters)))))
+
+; Full RFC 7208 check using MAIL FROM domain (or HELO domain for null sender <>).
+(fn spf_check
+  (params
+    (read resolver DnsResolver)
+    (read client_ip (DynBuf U8))
+    (read helo (DynBuf U8))
+    (read mail_from (DynBuf U8))
+    (inout checked_domain_out (DynBuf U8)))
+  (ret SpfResult)
+  (body
+    (dbuf_clear checked_domain_out)
+    (let (1 dom) (dbuf_new U8 256)) (defer (dbuf_free dom))
+    (let (w at) (buf_find_byte (read mail_from) 64 0))
+    (if (opt_u32_is_some at)
+      (then
+        (let (w p) (add32 (opt_u32_unwrap_or at 0) 1))
+        (if (lt32 p (dbuf_len mail_from))
+          (then (buf_push_span (inout dom) (read mail_from) (StrSpan p (sub32 (dbuf_len mail_from) p))))))
+      (else (buf_push_buf (inout dom) (read helo))))
+    (buf_to_lower_inplace (inout dom))
+    (if (eq32 (dbuf_len dom) 0) (then (return SpfNone)))
+    (buf_push_buf (inout checked_domain_out) (read dom))
+    (let (1 b4) (dbuf_new U8 4)) (defer (dbuf_free b4))
+    (var is_v6 Bool false)
+    (var ip4 U32 0)
+    (var ip6 Ipv6Addr (net_ipv6_any))
+    (if (x509_parse_ipv4 (read client_ip) (inout b4))
+      (then (assign ip4 (spf_ipv4_be_from_bytes (read b4))))
+      (else
+        (match (net_ipv6_parse_buf (read client_ip))
+          ((Ok v6) (assign is_v6 true) (assign ip6 v6))
+          ((Err _) (return SpfPermError)))))
+    (let (1 counters) (dbuf_new U32 2)) (defer (dbuf_free counters))
+    (dbuf_push counters 0) (dbuf_push counters 0)
+    (return (spf_check_domain_rec (read resolver) is_v6 ip4 ip6 (read client_ip) (read mail_from) (read helo) (read dom) 0 (inout counters)))))

@@ -1,0 +1,656 @@
+; Pure Kernite SMTP client and server building blocks (RFC 5321, RFC 3207).
+; Hardened against SMTP smuggling (bare CR, bare LF, and NUL rejected in both
+; command/reply lines and DATA bodies; DATA ends strictly on CRLF.CRLF) and
+; STARTTLS command injection (pipelined bytes in rx_buf rejected before upgrade).
+
+(import "result.kn")
+(import "str.kn")
+(import "net.kn")
+(import "crypto.kn")
+(import "tls.kn")
+
+(struct SmtpLimits
+  (max_cmd_line U32)
+  (max_reply_line U32)
+  (max_data_line U32)
+  (max_data_bytes U32)
+  (max_rcpts U32)
+  (max_bad_cmds U32))
+
+(fn smtp_limits_default (params) (ret SmtpLimits)
+  (body
+    (return (SmtpLimits 512 1024 1000 26214400 100 5))))
+
+; Flat transport state (Socket + optional upgraded TLS record state) avoids
+; consuming a linear enum on every send/recv borrow.
+(struct SmtpConn linear
+  (sock Socket)
+  (rx_buf (DynBuf U8))
+  (limits SmtpLimits)
+  (tls_active Bool)
+  (tls_version U32)
+  (tls_ems Bool)
+  (tls_cs U32)
+  (send_key (DynBuf U8))
+  (send_iv (DynBuf U8))
+  (recv_key (DynBuf U8))
+  (recv_iv (DynBuf U8))
+  (send_seq_hi U32)
+  (send_seq_lo U32)
+  (recv_seq_hi U32)
+  (recv_seq_lo U32)
+  (tls_closed Bool)
+  (supports_starttls Bool)
+  (supports_8bitmime Bool)
+  (supports_pipelining Bool)
+  (supports_enhanced Bool)
+  (max_size U32))
+
+(fn smtp_conn_new_plain (params (1 sock Socket) (w limits SmtpLimits)) (ret SmtpConn)
+  (body
+    (return (SmtpConn
+        sock
+        (dbuf_new U8 1024)
+        limits
+        false 0 false 0
+        (dbuf_new U8 0) (dbuf_new U8 0)
+        (dbuf_new U8 0) (dbuf_new U8 0)
+        0 0 0 0 false
+        false false false false 0))))
+
+(fn smtp_conn_free (params (1 c SmtpConn)) (ret Unit)
+  (body
+    (unpack c (sock rx _lim _ta _tv _te _cs sk siv rk riv _shi _slo _rhi _rlo _tcl _st _8b _pp _en _ms))
+    (secure_zero riv) (dbuf_free riv)
+    (secure_zero rk) (dbuf_free rk)
+    (secure_zero siv) (dbuf_free siv)
+    (secure_zero sk) (dbuf_free sk)
+    (dbuf_free rx)
+    (tcp_close sock)))
+
+(fn res_smtp_conn_free (params (1 r (Res SmtpConn))) (ret Unit)
+  (body
+    (match r
+      ((Ok c) (smtp_conn_free c))
+      ((Err _)))))
+
+(fn smtp_conn_is_tls (params (read c SmtpConn)) (ret Bool)
+  (body (return (get c tls_active))))
+
+(fn smtp_conn_tls_version (params (read c SmtpConn)) (ret U32)
+  (body (return (get c tls_version))))
+
+(fn smtp_conn_set_timeout_ms (params (inout c SmtpConn) (w recv_ms U32) (w send_ms U32)) (ret ResUnit)
+  (body (return (net_set_io_timeouts_ms (inout (field c sock)) recv_ms send_ms))))
+
+(fn smtp_conn_has_buffered (params (read c SmtpConn)) (ret Bool)
+  (body (return (gt32 (dbuf_len (field c rx_buf)) 0))))
+
+(fn smtp_tls_send_rec (params (inout c SmtpConn) (w ctype U8) (read pt (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (get c tls_closed) (then (return (ErrUnit ErrEof))))
+    (let (w shi) (get c send_seq_hi))
+    (let (w slo) (get c send_seq_lo))
+    (if (andb (eq32 shi 4294967295) (eq32 slo 4294967295)) (then (return (ErrUnit ErrOverflow))))
+    (let (w cs) (get c tls_cs))
+    (let (1 rec) (dbuf_new U8 512))
+    (defer (dbuf_free rec))
+    (if (tls_is_tls12_cs cs)
+      (then (try _ (tls12_record_encrypt cs (read (field c send_key)) (read (field c send_iv)) shi slo ctype (read pt) (inout rec))))
+      (else (try _ (tls13_record_encrypt cs (read (field c send_key)) (read (field c send_iv)) shi slo ctype (read pt) (inout rec)))))
+    (let (w sr) (tcp_send_buf (inout (field c sock)) (read rec)))
+    (if (res_unit_is_ok sr)
+      (then
+        (let (w slo2) (add32 slo 1))
+        (set! c send_seq_lo slo2)
+        (if (eq32 slo2 0) (then (set! c send_seq_hi (add32 shi 1))))))
+    (return sr)))
+
+(fn smtp_send_all (params (inout c SmtpConn) (read data (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (notb (get c tls_active))
+      (then (return (tcp_send_buf (inout (field c sock)) (read data)))))
+    (let (w n) (dbuf_len data))
+    (if (eq32 n 0) (then (return OkUnit)))
+    (let (1 chunk) (dbuf_new U8 16384))
+    (defer (dbuf_free chunk))
+    (var off U32 0)
+    (var failed Bool false)
+    (var ec ErrCode ErrNone)
+    (while (lt32 off n)
+      (var take U32 (sub32 n off))
+      (if (gt32 take 16384) (then (assign take 16384)))
+      (dbuf_clear chunk)
+      (buf_push_span (inout chunk) (read data) (StrSpan off take))
+      (let (w sr) (smtp_tls_send_rec (inout c) 23 (read chunk)))
+      (if (notb (res_unit_is_ok sr)) (then (assign ec (res_unit_err sr)) (assign failed true) (break)))
+      (assign off (add32 off take)))
+    (if failed (then (return (ErrUnit ec))))
+    (return OkUnit)))
+
+(fn smtp_send_str (params (inout c SmtpConn) (w s Str)) (ret ResUnit)
+  (body
+    (let (1 b) (buf_from_str s))
+    (defer (dbuf_free b))
+    (return (smtp_send_all (inout c) (read b)))))
+
+(fn smtp_tls_recv_into_rx (params (inout c SmtpConn)) (ret (Res U32))
+  (body
+    (if (get c tls_closed) (then (return (Err ErrEof))))
+    (let (w cs) (get c tls_cs))
+    (let (w is12) (tls_is_tls12_cs cs))
+    (let (1 hdr5) (dbuf_new U8 5)) (defer (dbuf_free hdr5))
+    (let (1 rec_b) (dbuf_new U8 512)) (defer (dbuf_free rec_b))
+    (let (1 pt_b) (dbuf_new U8 512)) (defer (dbuf_free pt_b))
+    (var hops U32 0)
+    (var mode U32 0) ; 0=err, 1=got, 2=eof
+    (var out_err ErrCode ErrNone)
+    (var got_len U32 0)
+    (while true
+      (if (ge32 hops 8) (then (assign out_err ErrSyntax) (assign mode 0) (break)))
+      (var rr ResUnit OkUnit)
+      (if is12
+        (then (assign rr (tls12_read_raw_record (inout (field c sock)) (inout hdr5) (inout rec_b))))
+        (else (assign rr (tls13_read_raw_record (inout (field c sock)) (inout hdr5) (inout rec_b)))))
+      (if (notb (res_unit_is_ok rr))
+        (then (assign out_err (res_unit_err rr)) (assign mode 0) (break)))
+      (let (w rhi) (get c recv_seq_hi))
+      (let (w rlo) (get c recv_seq_lo))
+      (var dok Bool false)
+      (var ctype U8 0)
+      (if is12
+        (then
+          (match (tls12_record_decrypt cs (read (field c recv_key)) (read (field c recv_iv)) rhi rlo (read hdr5) (read rec_b) (inout pt_b))
+            ((Err e) (assign out_err e))
+            ((Ok ct) (assign ctype ct) (assign dok true))))
+        (else
+          (match (tls13_record_decrypt cs (read (field c recv_key)) (read (field c recv_iv)) rhi rlo (read hdr5) (read rec_b) (inout pt_b))
+            ((Err e) (assign out_err e))
+            ((Ok ct) (assign ctype ct) (assign dok true)))))
+      (if (notb dok) (then (assign mode 0) (break)))
+      (let (w rlo2) (add32 rlo 1))
+      (set! c recv_seq_lo rlo2)
+      (if (eq32 rlo2 0) (then (set! c recv_seq_hi (add32 rhi 1))))
+      (if (eq8 ctype 23)
+        (then
+          (let (w pl) (dbuf_len pt_b))
+          (if (gt32 pl 0)
+            (then
+              (buf_push_buf (inout (field c rx_buf)) (read pt_b))
+              (assign got_len pl)
+              (assign mode 1)
+              (break))
+            (else (assign hops (add32 hops 1)))))
+        (else
+          (if (eq8 ctype 21)
+            (then
+              (var is_cn Bool false)
+              (if (eq32 (dbuf_len pt_b) 2) (then (if (andb (eq8 (dbuf_get pt_b 0) 1) (eq8 (dbuf_get pt_b 1) 0)) (then (assign is_cn true)))))
+              (if is_cn
+                (then (set! c tls_closed true) (assign mode 2) (break))
+                (else (assign out_err ErrIo) (assign mode 0) (break))))
+            (else
+              ; Allow post-handshake tickets (22) only in TLS 1.3; reject renegotiation in TLS 1.2.
+              (if (andb (notb is12) (eq8 ctype 22))
+                (then (assign hops (add32 hops 1)))
+                (else (assign out_err ErrSyntax) (assign mode 0) (break))))))))
+    (if (eq32 mode 1) (then (return (Ok got_len))))
+    (if (eq32 mode 2) (then (return (Err ErrEof))))
+    (return (Err out_err))))
+
+(fn smtp_fill_rx (params (inout c SmtpConn) (w max_bytes U32)) (ret (Res U32))
+  (body
+    (if (get c tls_active)
+      (then (return (smtp_tls_recv_into_rx (inout c)))))
+    (let (1 tmp) (dbuf_new U8 4096))
+    (defer (dbuf_free tmp))
+    (match (tcp_recv_chunk (inout (field c sock)) (inout tmp) max_bytes)
+      ((Err e) (return (Err e)))
+      ((Ok n)
+        (if (eq32 n 0) (then (return (Err ErrEof))))
+        (buf_push_buf (inout (field c rx_buf)) (read tmp))
+        (return (Ok n))))))
+
+(fn smtp_consume_rx (params (inout c SmtpConn) (w count U32)) (ret Unit)
+  (body
+    (let (w cur) (dbuf_len (field c rx_buf)))
+    (if (ge32 count cur)
+      (then (dbuf_clear (field c rx_buf)) (return)))
+    (let (w rem) (sub32 cur count))
+    (let (1 rest) (dbuf_new U8 rem))
+    (buf_push_span (inout rest) (read (field c rx_buf)) (StrSpan count rem))
+    (dbuf_clear (field c rx_buf))
+    (buf_push_buf (inout (field c rx_buf)) (read rest))
+    (dbuf_free rest)))
+
+; Reads one strict CRLF-terminated line (without trailing CRLF).
+; Rejects bare CR, bare LF, NUL, and lines exceeding max_len bytes.
+(fn smtp_read_line_strict (params (inout c SmtpConn) (w max_len U32) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (dbuf_clear out)
+    (var scanned U32 0)
+    (while true
+      (let (w cur) (dbuf_len (field c rx_buf)))
+      (while (lt32 scanned cur)
+        (let (w ch) (dbuf_get (field c rx_buf) scanned))
+        (if (eq8 ch 0) (then (return (ErrUnit ErrSyntax))))
+        (if (eq8 ch 10) (then (return (ErrUnit ErrSyntax)))) ; bare LF
+        (if (eq8 ch 13)
+          (then
+            (if (lt32 (add32 scanned 1) cur)
+              (then
+                (if (ne8 (dbuf_get (field c rx_buf) (add32 scanned 1)) 10)
+                  (then (return (ErrUnit ErrSyntax)))) ; bare CR
+                (if (gt32 scanned max_len) (then (return (ErrUnit ErrOverflow))))
+                (buf_push_span (inout out) (read (field c rx_buf)) (StrSpan 0 scanned))
+                (smtp_consume_rx (inout c) (add32 scanned 2))
+                (return OkUnit))
+              (else
+                (if (gt32 scanned max_len) (then (return (ErrUnit ErrOverflow))))
+                (break)))))
+        (if (ge32 scanned max_len) (then (return (ErrUnit ErrOverflow))))
+        (assign scanned (add32 scanned 1)))
+      (match (smtp_fill_rx (inout c) 4096)
+        ((Err e) (return (ErrUnit e)))
+        ((Ok _n))))
+    (return (ErrUnit ErrIo))))
+
+; ---- Helpers ---------------------------------------------------------------
+
+(fn smtp_has_bad_ctrl (params (read b (DynBuf U8))) (ret Bool)
+  (body
+    (let (w n) (dbuf_len b))
+    (for (i 0..n)
+      (let (w c) (dbuf_get b i))
+      (if (orb (orb (eq8 c 13) (eq8 c 10)) (eq8 c 0)) (then (return true))))
+    (return false)))
+
+(fn smtp_eq_ci_str (params (read b (DynBuf U8)) (w s Str)) (ret Bool)
+  (body
+    (let (w sl) (str_len s))
+    (if (ne32 (dbuf_len b) sl) (then (return false)))
+    (for (i 0..sl)
+      (if (ne8 (byte_to_lower (dbuf_get b i)) (byte_to_lower (str_get s i))) (then (return false))))
+    (return true)))
+
+(fn smtp_starts_ci_str (params (read b (DynBuf U8)) (w s Str)) (ret Bool)
+  (body
+    (let (w sl) (str_len s))
+    (if (lt32 (dbuf_len b) sl) (then (return false)))
+    (for (i 0..sl)
+      (if (ne8 (byte_to_lower (dbuf_get b i)) (byte_to_lower (str_get s i))) (then (return false))))
+    (return true)))
+
+(fn smtp_is_valid_addr_arg (params (read addr (DynBuf U8))) (ret Bool)
+  (body
+    (if (gt32 (dbuf_len addr) 320) (then (return false)))
+    (for (i 0.. (dbuf_len addr))
+      (let (w c) (dbuf_get addr i))
+      (if (orb (lt8 c 33) (eq8 c 127)) (then (return false)))
+      (if (orb (eq8 c 60) (eq8 c 62)) (then (return false))))
+    (return true)))
+
+(fn smtp_push_3digits (params (inout out (DynBuf U8)) (w code U32)) (ret Unit)
+  (body
+    (dbuf_push out (u32_to_u8 (add32 48 (mod32 (div32 code 100) 10))))
+    (dbuf_push out (u32_to_u8 (add32 48 (mod32 (div32 code 10) 10))))
+    (dbuf_push out (u32_to_u8 (add32 48 (mod32 code 10))))))
+
+; ---- Strict DATA Write (dot-stuffing) & Read (anti-smuggling) --------------
+
+(fn smtp_write_data (params (inout c SmtpConn) (read msg (DynBuf U8))) (ret ResUnit)
+  (body
+    (let (w n) (dbuf_len msg))
+    (let (1 wire) (dbuf_new U8 (add32 n 64)))
+    (defer (dbuf_free wire))
+    (var at_bol Bool true)
+    (var has_nul Bool false)
+    (var i U32 0)
+    (while (lt32 i n)
+      (let (w ch) (dbuf_get msg i))
+      (if (eq8 ch 0) (then (assign has_nul true) (break)))
+      (if (andb at_bol (eq8 ch 46)) (then (dbuf_push wire 46)))
+      (if (eq8 ch 13)
+        (then
+          (buf_push_str (inout wire) "\r\n")
+          (var has_lf Bool false)
+          (if (lt32 (add32 i 1) n) (then (if (eq8 (dbuf_get msg (add32 i 1)) 10) (then (assign has_lf true)))))
+          (if has_lf
+            (then (assign i (add32 i 2)))
+            (else (assign i (add32 i 1))))
+          (assign at_bol true))
+        (else
+          (if (eq8 ch 10)
+            (then
+              (buf_push_str (inout wire) "\r\n")
+              (assign i (add32 i 1))
+              (assign at_bol true))
+            (else
+              (dbuf_push wire ch)
+              (assign i (add32 i 1))
+              (assign at_bol false))))))
+    (if has_nul (then (return (ErrUnit ErrInvalid))))
+    (if (notb at_bol) (then (buf_push_str (inout wire) "\r\n")))
+    (buf_push_str (inout wire) ".\r\n")
+    (return (smtp_send_all (inout c) (read wire)))))
+
+(fn smtp_read_data (params (inout c SmtpConn) (inout out (DynBuf U8))) (ret ResUnit)
+  (body
+    (dbuf_clear out)
+    (let (w max_line) (get (field c limits) max_data_line))
+    (let (w max_bytes) (get (field c limits) max_data_bytes))
+    (let (1 line) (dbuf_new U8 1024))
+    (defer (dbuf_free line))
+    (var err ErrCode ErrNone)
+    (var failed Bool false)
+    (while true
+      (let (w lr) (smtp_read_line_strict (inout c) max_line (inout line)))
+      (if (notb (res_unit_is_ok lr))
+        (then (assign err (res_unit_err lr)) (assign failed true) (break)))
+      (let (w ll) (dbuf_len line))
+      (var is_eod Bool false)
+      (if (eq32 ll 1) (then (if (eq8 (dbuf_get line 0) 46) (then (assign is_eod true)))))
+      (if is_eod (then (break)))
+      (var start U32 0)
+      (if (gt32 ll 0) (then (if (eq8 (dbuf_get line 0) 46) (then (assign start 1)))))
+      (let (w add_len) (add32 (sub32 ll start) 2))
+      (if (gt32 (add32 (dbuf_len out) add_len) max_bytes)
+        (then (assign err ErrOverflow) (assign failed true) (break)))
+      (buf_push_span (inout out) (read line) (StrSpan start (sub32 ll start)))
+      (buf_push_str (inout out) "\r\n"))
+    (if failed (then (dbuf_clear out) (return (ErrUnit err))))
+    (return OkUnit)))
+
+; ---- Client Building Blocks ------------------------------------------------
+
+(fn smtp_read_reply (params (inout c SmtpConn) (inout text_out (DynBuf U8)) (w record_ehlo Bool)) (ret (Res U32))
+  (body
+    (dbuf_clear text_out)
+    (let (w max_len) (get (field c limits) max_reply_line))
+    (let (1 line) (dbuf_new U8 256))
+    (defer (dbuf_free line))
+    (var code U32 0)
+    (var lines U32 0)
+    (var failed Bool false)
+    (var err ErrCode ErrNone)
+    (if record_ehlo
+      (then
+        (set! c supports_starttls false)
+        (set! c supports_8bitmime false)
+        (set! c supports_pipelining false)
+        (set! c supports_enhanced false)
+        (set! c max_size 0)))
+    (while true
+      (if (ge32 lines 64) (then (assign err ErrOverflow) (assign failed true) (break)))
+      (assign lines (add32 lines 1))
+      (let (w lr) (smtp_read_line_strict (inout c) max_len (inout line)))
+      (if (notb (res_unit_is_ok lr))
+        (then (assign err (res_unit_err lr)) (assign failed true) (break)))
+      (let (w ll) (dbuf_len line))
+      (if (lt32 ll 3) (then (assign err ErrSyntax) (assign failed true) (break)))
+      (let (w d0) (dbuf_get line 0))
+      (let (w d1) (dbuf_get line 1))
+      (let (w d2) (dbuf_get line 2))
+      (if (notb (andb (byte_is_digit d0) (andb (byte_is_digit d1) (byte_is_digit d2))))
+        (then (assign err ErrSyntax) (assign failed true) (break)))
+      (let (w lc) (add32 (add32 (mul32 (u8_to_u32 (sub8 d0 48)) 100) (mul32 (u8_to_u32 (sub8 d1 48)) 10)) (u8_to_u32 (sub8 d2 48))))
+      (if (eq32 lines 1)
+        (then (assign code lc))
+        (else (if (ne32 lc code) (then (assign err ErrSyntax) (assign failed true) (break)))))
+      (var is_cont Bool false)
+      (var msg_start U32 3)
+      (if (gt32 ll 3)
+        (then
+          (let (w sep) (dbuf_get line 3))
+          (if (eq8 sep 45) (then (assign is_cont true) (assign msg_start 4))
+            (else (if (eq8 sep 32) (then (assign msg_start 4))
+                (else (assign err ErrSyntax) (assign failed true) (break)))))))
+      (let (1 part) (dbuf_new U8 (sub32 ll msg_start)))
+      (buf_push_span (inout part) (read line) (StrSpan msg_start (sub32 ll msg_start)))
+      (if (andb record_ehlo (andb (eq32 code 250) (gt32 lines 1)))
+        (then
+          (if (smtp_eq_ci_str (read part) "STARTTLS") (then (set! c supports_starttls true)))
+          (if (smtp_eq_ci_str (read part) "8BITMIME") (then (set! c supports_8bitmime true)))
+          (if (smtp_eq_ci_str (read part) "PIPELINING") (then (set! c supports_pipelining true)))
+          (if (smtp_eq_ci_str (read part) "ENHANCEDSTATUSCODES") (then (set! c supports_enhanced true)))
+          (if (smtp_starts_ci_str (read part) "SIZE ")
+            (then
+              (let (1 szb) (dbuf_new U8 32))
+              (buf_push_span (inout szb) (read part) (StrSpan 5 (sub32 (dbuf_len part) 5)))
+              (match (buf_parse_u32 (read szb)) ((Ok v) (set! c max_size v)) ((Err _)))
+              (dbuf_free szb)))))
+      (if (gt32 (dbuf_len text_out) 0) (then (buf_push_str (inout text_out) "\n")))
+      (buf_push_buf (inout text_out) (read part))
+      (dbuf_free part)
+      (if (notb is_cont) (then (break))))
+    (if failed (then (return (Err err))))
+    (return (Ok code))))
+
+(fn smtp_client_connect (params (read host (DynBuf U8)) (w port U32) (w timeout_ms U32) (w limits SmtpLimits) (inout banner_out (DynBuf U8))) (ret (Res SmtpConn))
+  (body
+    (match (tcp_connect_buf (read host) port)
+      ((Err e) (return (Err e)))
+      ((Ok sock)
+        (let (1 c) (smtp_conn_new_plain sock limits))
+        (let (w _to) (smtp_conn_set_timeout_ms (inout c) timeout_ms timeout_ms))
+        (match (smtp_read_reply (inout c) (inout banner_out) false)
+          ((Err e) (smtp_conn_free c) (return (Err e)))
+          ((Ok code)
+            (if (ne32 code 220) (then (smtp_conn_free c) (return (Err ErrInvalid))))
+            (return (Ok c))))))))
+
+(fn smtp_client_ehlo (params (inout c SmtpConn) (read helo_name (DynBuf U8)) (inout reply_out (DynBuf U8))) (ret (Res U32))
+  (body
+    (if (smtp_has_bad_ctrl (read helo_name)) (then (return (Err ErrInvalid))))
+    (let (1 cmd) (dbuf_new U8 128))
+    (defer (dbuf_free cmd))
+    (buf_push_str (inout cmd) "EHLO ")
+    (buf_push_buf (inout cmd) (read helo_name))
+    (buf_push_str (inout cmd) "\r\n")
+    (let (w sr) (smtp_send_all (inout c) (read cmd)))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (return (smtp_read_reply (inout c) (inout reply_out) true))))
+
+(fn smtp_pack_upgraded_tls (params (1 tc TlsConn) (w lim SmtpLimits) (w ver U32) (w ems Bool)) (ret SmtpConn)
+  (body
+    (unpack tc (sock cs sk siv rk riv shi slo rhi rlo tcl))
+    (return (SmtpConn
+        sock (dbuf_new U8 1024) lim
+        true ver ems cs sk siv rk riv shi slo rhi rlo tcl
+        false false false false 0))))
+
+(fn smtp_client_starttls (params (1 c SmtpConn) (read tls_cfg TlsClientConfig) (inout status_out (DynBuf U32))) (ret (Res SmtpConn))
+  (body
+    (if (get c tls_active) (then (smtp_conn_free c) (return (Err ErrInvalid))))
+    (let (1 reply) (dbuf_new U8 256))
+    (let (w sr) (smtp_send_str (inout c) "STARTTLS\r\n"))
+    (if (notb (res_unit_is_ok sr))
+      (then (dbuf_free reply) (smtp_conn_free c) (return (Err (res_unit_err sr)))))
+    (var code U32 0)
+    (var rok Bool false)
+    (match (smtp_read_reply (inout c) (inout reply) false)
+      ((Err _) (assign rok false))
+      ((Ok cd) (assign code cd) (assign rok true)))
+    (dbuf_free reply)
+    (if (orb (notb rok) (ne32 code 220))
+      (then (smtp_conn_free c) (return (Err ErrInvalid))))
+    ; Anti-STARTTLS-injection: reject any extra plaintext bytes queued after 220.
+    (if (gt32 (dbuf_len (field c rx_buf)) 0)
+      (then (smtp_conn_free c) (return (Err ErrSyntax))))
+    (unpack c (sock rx lim _ta _tv _te _cs sk siv rk riv _shi _slo _rhi _rlo _tcl _st _8b _pp _en _ms))
+    (dbuf_free sk) (dbuf_free siv) (dbuf_free rk) (dbuf_free riv) (dbuf_free rx)
+    (match (tls_client_upgrade sock (read tls_cfg) (inout status_out))
+      ((Err e) (return (Err e)))
+      ((Ok tc)
+        (let (w ver) (tls_conn_version (read tc)))
+        (return (Ok (smtp_pack_upgraded_tls tc lim ver true)))))))
+
+(fn smtp_client_mail_from (params (inout c SmtpConn) (read from_addr (DynBuf U8)) (w use_8bitmime Bool) (inout reply_out (DynBuf U8))) (ret (Res U32))
+  (body
+    (if (notb (smtp_is_valid_addr_arg (read from_addr))) (then (return (Err ErrInvalid))))
+    (let (1 cmd) (dbuf_new U8 360))
+    (defer (dbuf_free cmd))
+    (buf_push_str (inout cmd) "MAIL FROM:<")
+    (buf_push_buf (inout cmd) (read from_addr))
+    (buf_push_str (inout cmd) ">")
+    (if (andb use_8bitmime (get c supports_8bitmime))
+      (then (buf_push_str (inout cmd) " BODY=8BITMIME")))
+    (buf_push_str (inout cmd) "\r\n")
+    (let (w sr) (smtp_send_all (inout c) (read cmd)))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (return (smtp_read_reply (inout c) (inout reply_out) false))))
+
+(fn smtp_client_rcpt_to (params (inout c SmtpConn) (read rcpt_addr (DynBuf U8)) (inout reply_out (DynBuf U8))) (ret (Res U32))
+  (body
+    (if (orb (eq32 (dbuf_len rcpt_addr) 0) (notb (smtp_is_valid_addr_arg (read rcpt_addr))))
+      (then (return (Err ErrInvalid))))
+    (let (1 cmd) (dbuf_new U8 360))
+    (defer (dbuf_free cmd))
+    (buf_push_str (inout cmd) "RCPT TO:<")
+    (buf_push_buf (inout cmd) (read rcpt_addr))
+    (buf_push_str (inout cmd) ">\r\n")
+    (let (w sr) (smtp_send_all (inout c) (read cmd)))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (return (smtp_read_reply (inout c) (inout reply_out) false))))
+
+(fn smtp_client_data (params (inout c SmtpConn) (read msg (DynBuf U8)) (inout reply_out (DynBuf U8))) (ret (Res U32))
+  (body
+    (let (w sr) (smtp_send_str (inout c) "DATA\r\n"))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (match (smtp_read_reply (inout c) (inout reply_out) false)
+      ((Err e) (return (Err e)))
+      ((Ok code)
+        (if (ne32 code 354) (then (return (Ok code))))
+        (let (w wr) (smtp_write_data (inout c) (read msg)))
+        (if (notb (res_unit_is_ok wr)) (then (return (Err (res_unit_err wr)))))
+        (return (smtp_read_reply (inout c) (inout reply_out) false))))))
+
+(fn smtp_client_rset (params (inout c SmtpConn) (inout reply_out (DynBuf U8))) (ret (Res U32))
+  (body
+    (let (w sr) (smtp_send_str (inout c) "RSET\r\n"))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (return (smtp_read_reply (inout c) (inout reply_out) false))))
+
+(fn smtp_client_quit (params (inout c SmtpConn) (inout reply_out (DynBuf U8))) (ret (Res U32))
+  (body
+    (let (w sr) (smtp_send_str (inout c) "QUIT\r\n"))
+    (if (notb (res_unit_is_ok sr)) (then (return (Err (res_unit_err sr)))))
+    (return (smtp_read_reply (inout c) (inout reply_out) false))))
+
+; ---- Server Building Blocks ------------------------------------------------
+
+(fn smtp_server_accept_conn (params (1 sock Socket) (w timeout_ms U32) (w limits SmtpLimits)) (ret SmtpConn)
+  (body
+    (let (1 c) (smtp_conn_new_plain sock limits))
+    (let (w _to) (smtp_conn_set_timeout_ms (inout c) timeout_ms timeout_ms))
+    (return c)))
+
+(fn smtp_server_send_reply (params (inout c SmtpConn) (w code U32) (read text (DynBuf U8))) (ret ResUnit)
+  (body
+    (if (orb (lt32 code 200) (gt32 code 599)) (then (return (ErrUnit ErrInvalid))))
+    (if (smtp_has_bad_ctrl (read text)) (then (return (ErrUnit ErrInvalid))))
+    (let (1 buf) (dbuf_new U8 (add32 16 (dbuf_len text))))
+    (defer (dbuf_free buf))
+    (smtp_push_3digits (inout buf) code)
+    (dbuf_push buf 32)
+    (buf_push_buf (inout buf) (read text))
+    (buf_push_str (inout buf) "\r\n")
+    (return (smtp_send_all (inout c) (read buf)))))
+
+(fn smtp_server_send_reply_str (params (inout c SmtpConn) (w code U32) (w text Str)) (ret ResUnit)
+  (body
+    (let (1 b) (buf_from_str text))
+    (defer (dbuf_free b))
+    (return (smtp_server_send_reply (inout c) code (read b)))))
+
+(fn smtp_server_send_ehlo_caps
+  (params
+    (inout c SmtpConn)
+    (read hostname (DynBuf U8))
+    (w offer_starttls Bool)
+    (w max_size U32))
+  (ret ResUnit)
+  (body
+    (if (smtp_has_bad_ctrl (read hostname)) (then (return (ErrUnit ErrInvalid))))
+    (let (1 buf) (dbuf_new U8 256))
+    (defer (dbuf_free buf))
+    (buf_push_str (inout buf) "250-")
+    (buf_push_buf (inout buf) (read hostname))
+    (buf_push_str (inout buf) "\r\n250-SIZE ")
+    (buf_push_u32 (inout buf) max_size)
+    (buf_push_str (inout buf) "\r\n250-8BITMIME\r\n")
+    (if (andb offer_starttls (notb (get c tls_active)))
+      (then (buf_push_str (inout buf) "250-STARTTLS\r\n")))
+    (buf_push_str (inout buf) "250 ENHANCEDSTATUSCODES\r\n")
+    (return (smtp_send_all (inout c) (read buf)))))
+
+(fn smtp_server_read_cmd (params (inout c SmtpConn) (inout verb_out (DynBuf U8)) (inout arg_out (DynBuf U8))) (ret ResUnit)
+  (body
+    (dbuf_clear verb_out)
+    (dbuf_clear arg_out)
+    (let (1 line) (dbuf_new U8 512))
+    (defer (dbuf_free line))
+    (try _ (smtp_read_line_strict (inout c) (get (field c limits) max_cmd_line) (inout line)))
+    (let (w n) (dbuf_len line))
+    (var sp U32 n)
+    (let (w sp_opt) (buf_find_byte (read line) 32 0))
+    (if (opt_u32_is_some sp_opt) (then (assign sp (opt_u32_unwrap_or sp_opt 0))))
+    (for (i 0..sp)
+      (dbuf_push verb_out (byte_to_upper (dbuf_get line i))))
+    (if (lt32 sp n)
+      (then
+        (var a U32 (add32 sp 1))
+        (while (lt32 a n) (if (eq8 (dbuf_get line a) 32) (then (assign a (add32 a 1))) (else (break))))
+        (buf_push_span (inout arg_out) (read line) (StrSpan a (sub32 n a)))))
+    (return OkUnit)))
+
+(fn smtp_parse_envelope_path (params (read arg (DynBuf U8)) (w prefix Str) (w allow_empty Bool) (inout addr_out (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear addr_out)
+    (if (smtp_has_bad_ctrl (read arg)) (then (return false)))
+    (let (w plen) (str_len prefix))
+    (if (notb (smtp_starts_ci_str (read arg) prefix)) (then (return false)))
+    (var p U32 plen)
+    (let (w n) (dbuf_len arg))
+    (while (lt32 p n) (if (eq8 (dbuf_get arg p) 32) (then (assign p (add32 p 1))) (else (break))))
+    (if (ge32 p n) (then (return false)))
+    (if (ne8 (dbuf_get arg p) 60) (then (return false)))
+    (assign p (add32 p 1))
+    (let (w gt_opt) (buf_find_byte (read arg) 62 p))
+    (if (notb (opt_u32_is_some gt_opt)) (then (return false)))
+    (let (w gt) (opt_u32_unwrap_or gt_opt 0))
+    (let (w alen) (sub32 gt p))
+    (if (andb (eq32 alen 0) (notb allow_empty)) (then (return false)))
+    (if (gt32 alen 320) (then (return false)))
+    (if (lt32 (add32 gt 1) n) (then (if (ne8 (dbuf_get arg (add32 gt 1)) 32) (then (return false)))))
+    (for (i p..gt)
+      (let (w ch) (dbuf_get arg i))
+      (if (orb (lt8 ch 33) (eq8 ch 127)) (then (return false)))
+      (dbuf_push addr_out ch))
+    (return true)))
+
+(fn smtp_server_upgrade_tls (params (1 c SmtpConn) (read tls_cfg TlsServerConfig)) (ret (Res SmtpConn))
+  (body
+    (if (get c tls_active) (then (smtp_conn_free c) (return (Err ErrInvalid))))
+    ; Anti-STARTTLS-injection: reject any pipelined plaintext already buffered!
+    (if (gt32 (dbuf_len (field c rx_buf)) 0)
+      (then
+        (let (w _r) (smtp_server_send_reply_str (inout c) 554 "5.5.1 Pipelining after STARTTLS prohibited"))
+        (smtp_conn_free c)
+        (return (Err ErrSyntax))))
+    (let (w sr) (smtp_server_send_reply_str (inout c) 220 "2.0.0 Ready to start TLS"))
+    (if (notb (res_unit_is_ok sr)) (then (smtp_conn_free c) (return (Err (res_unit_err sr)))))
+    (unpack c (sock rx lim _ta _tv _te _cs sk siv rk riv _shi _slo _rhi _rlo _tcl _st _8b _pp _en _ms))
+    (dbuf_free sk) (dbuf_free siv) (dbuf_free rk) (dbuf_free riv) (dbuf_free rx)
+    (let (1 sni) (dbuf_new U8 64))
+    (let (1 ver) (dbuf_new U32 1))
+    (let (1 ems) (dbuf_new Bool 1))
+    (let (1 ur) (tls_server_upgrade_ex sock (read tls_cfg) (inout sni) (inout ver) (inout ems)))
+    (var v U32 0)
+    (var e Bool false)
+    (if (gt32 (dbuf_len ver) 0) (then (assign v (dbuf_get ver 0))))
+    (if (gt32 (dbuf_len ems) 0) (then (assign e (dbuf_get ems 0))))
+    (dbuf_free ems) (dbuf_free ver) (dbuf_free sni)
+    (match ur
+      ((Err ec) (return (Err ec)))
+      ((Ok tc) (return (Ok (smtp_pack_upgraded_tls tc lim v e)))))))

@@ -1,0 +1,101 @@
+; Deterministic mutation fuzz harness for Phase 1 mail parsers:
+; DNS, RSA/ECDSA PEM, MIME + RFC 2047, DKIM, SPF, DMARC + PSL, SMTP.
+; Executes 2,000 hostile mutations per parser verifying zero crashes/hangs.
+
+(import "std/result.kn")
+(import "std/str.kn")
+(import "std/io.kn")
+(import "std/crypto.kn")
+(import "std/rsa.kn")
+(import "std/ecdsa.kn")
+(import "std/dns.kn")
+(import "std/mime.kn")
+(import "std/dkim.kn")
+(import "std/spf.kn")
+(import "std/dmarc.kn")
+(import "std/smtp.kn")
+
+(fn fuzz_next (params (inout st (DynBuf U32))) (ret U32)
+  (body
+    (var x U32 (dbuf_get st 0))
+    (assign x (xor32 x (shl32 x 13)))
+    (assign x (xor32 x (shr32 x 17)))
+    (assign x (xor32 x (shl32 x 5)))
+    (dbuf_set st 0 x)
+    (return x)))
+
+(fn mutate_into (params (inout st (DynBuf U32)) (read seed (DynBuf U8)) (inout out (DynBuf U8)) (w max_len U32)) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w slen) (dbuf_len seed))
+    (var take U32 slen)
+    (if (gt32 slen 0)
+      (then
+        (let (w op) (mod32 (fuzz_next (inout st)) 4))
+        (if (eq32 op 0) (then (assign take (mod32 (fuzz_next (inout st)) (add32 slen 1)))))))
+    (if (gt32 take max_len) (then (assign take max_len)))
+    (buf_push_span (inout out) (read seed) (StrSpan 0 take))
+    (let (w flips) (add32 1 (mod32 (fuzz_next (inout st)) 6)))
+    (for (f 0..flips)
+      (if (gt32 (dbuf_len out) 0)
+        (then
+          (let (w pos) (mod32 (fuzz_next (inout st)) (dbuf_len out)))
+          (let (w r) (mod32 (fuzz_next (inout st)) 5))
+          (if (eq32 r 0) (then (dbuf_set out pos 0))
+            (else (if (eq32 r 1) (then (dbuf_set out pos 13))
+                (else (if (eq32 r 2) (then (dbuf_set out pos 10))
+                    (else (if (eq32 r 3) (then (dbuf_set out pos 0xC0))
+                        (else (dbuf_set out pos (u32_to_u8 (fuzz_next (inout st)))))))))))))))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 st) (dbuf_new U32 1)) (defer (dbuf_free st))
+    (dbuf_push st 0x9E3779B9)
+    (let (1 mut) (dbuf_new U8 1024)) (defer (dbuf_free mut))
+    (let (1 out) (dbuf_new U8 512)) (defer (dbuf_free out))
+    (let (1 out2) (dbuf_new U8 512)) (defer (dbuf_free out2))
+    (let (1 out3) (dbuf_new U8 512)) (defer (dbuf_free out3))
+    (let (1 psl) (psl_table_default)) (defer (psl_table_free psl))
+    (let (1 res) (dns_resolver_single_ipv4 0x7F000001 1 50 0)) (defer (dns_resolver_free res))
+    (let (1 dns_seed) (dbuf_new U8 64)) (defer (dbuf_free dns_seed))
+    (let (w _dh) (crypto_hex_decode_str "123481800001000100000000057975696b610361707000000f0001c00c000f00010000012c0004000ac00c" (inout dns_seed)))
+    (let (1 pem_seed) (buf_from_str "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8=\n-----END PRIVATE KEY-----\n")) (defer (dbuf_free pem_seed))
+    (let (1 mime_seed) (buf_from_str "From: a@b\r\nSubject: =?UTF-8?B?SGVsbG8=?=\r\nContent-Type: multipart/mixed; boundary=\"x\"\r\n\r\n--x\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHi=20=0A\r\n--x--\r\n")) (defer (dbuf_free mime_seed))
+    (let (1 dkim_seed) (buf_from_str "DKIM-Signature: v=1; a=ed25519-sha256; d=a.b; s=sel; h=from; bh=AAAA; b=BBBB\r\nFrom: a@a.b\r\n\r\nhi\r\n")) (defer (dbuf_free dkim_seed))
+    (let (1 dkim_txt) (buf_from_str "v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")) (defer (dbuf_free dkim_txt))
+    (let (1 spf_seed) (buf_from_str "v=spf1 ip4:1.2.3.4/24 ip6:2001:db8::/32 -all")) (defer (dbuf_free spf_seed))
+    (let (1 dmarc_seed) (buf_from_str "v=DMARC1; p=reject; sp=quarantine; adkim=s; aspf=r; pct=50")) (defer (dbuf_free dmarc_seed))
+    (let (1 smtp_seed) (buf_from_str "FROM:<user@example.com> SIZE=123 BODY=8BITMIME")) (defer (dbuf_free smtp_seed))
+    (let (1 ip_s) (buf_from_str "1.2.3.4")) (defer (dbuf_free ip_s))
+    (let (1 dom_s) (buf_from_str "yuika.app")) (defer (dbuf_free dom_s))
+
+    (let (w lim) (mime_limits_default))
+    (for (iter 0..2000)
+      ; 1. DNS wire parser
+      (mutate_into (inout st) (read dns_seed) (inout mut) 512)
+      (res_dns_msg_free (dns_parse_message (read mut)))
+      ; 2. RSA & ECDSA PEM parsers
+      (mutate_into (inout st) (read pem_seed) (inout mut) 512)
+      (res_rsa_privkey_free (rsa_privkey_from_pem (read mut)))
+      (res_ecdsa_privkey_free (ecdsa_privkey_from_pem (read mut)))
+      ; 3. MIME + RFC 2047 + addr parser
+      (mutate_into (inout st) (read mime_seed) (inout mut) 512)
+      (res_mime_msg_free (mime_parse_message (read mut) lim))
+      (mime_decode_rfc2047 (read mut) (inout out))
+      (let (w _ap) (mime_parse_addr_spec (read mut) (inout out2)))
+      ; 4. DKIM parser/verifier
+      (mutate_into (inout st) (read dkim_seed) (inout mut) 512)
+      (let (w _dk) (dkim_verify_msg_with_txt (read mut) (read dkim_txt) 1735500000 2048))
+      ; 5. SPF offline evaluator
+      (mutate_into (inout st) (read spf_seed) (inout mut) 256)
+      (let (w _sp) (spf_eval_record_str (read res) (read ip_s) (read dom_s) (read dom_s) (read dom_s) (read mut)))
+      ; 6. DMARC + PSL
+      (mutate_into (inout st) (read dmarc_seed) (inout mut) 256)
+      (let (w _dm) (dmarc_parse_record (read mut)))
+      (let (w _ps) (psl_registrable_domain (read psl) (read mut) (inout out3)))
+      ; 7. SMTP envelope parser
+      (mutate_into (inout st) (read smtp_seed) (inout mut) 256)
+      (let (w _sm) (smtp_parse_envelope_path (read mut) "FROM:" true (inout out))))
+
+    (stdout_writeln_str "mail_fuzz_test_ok")
+    (return 0)))

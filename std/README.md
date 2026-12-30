@@ -1,6 +1,6 @@
 # Kernite Standard Library (`std/`)
 
-Pure Kernite standard library (**33 modules, 34,688 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
+Pure Kernite standard library (**38 modules, 45,091 lines**) with no `extern` calls to third-party C libraries, no GC, and no RC—statically verified through QTT linearity + *Mutable Value Semantics* (MVS) and compiled to **strict C99** (`-std=c99 -Wall -Werror -pedantic`).
 
 ## Design principles
 
@@ -11,12 +11,12 @@ Pure Kernite standard library (**33 modules, 34,688 lines**) with no `extern` ca
    * `std/str.kn`, `std/float.kn`, `std/map.kn`, `std/math3d.kn`, `std/ui.kn`, `std/ui_sw.kn`, `std/sha512.kn`, `std/aes.kn`, `std/curve25519.kn`, `std/deflate.kn`, `std/compress.kn`, `std/regex.kn`, `std/bignum.kn`, and `std/ecdsa.kn` are pure C99 **without `<stdio.h>` or POSIX** (`_POSIX_C_SOURCE = 0`, `<stdio.h> = 0`).
    * `std/crypto.kn` stays pure ISO C99 (uses `/dev/urandom` via `<stdio.h>` in `crypto_random_bytes`; zero `_POSIX_C_SOURCE` and zero network dependency).
    * `#define _POSIX_C_SOURCE 200112L`, `<unistd.h>`, `<sys/time.h>`, `<time.h>`, `<poll.h>`, `<pthread.h>`, and `<math.h>` are emitted only when a program uses primitives that require them.
-4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `f64_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`, `adler32_*`, `gzip_*`, `zlib_*`, `inflate_*`, `deflate_*`, `regex_*`, `bn_*`, `rsa_*`, `ec_*`, `ecdsa_*`, `pki_*`, `base64_*`, `der_*`, `x509_*`, `certpool_*`, `https_*`, `poll_*`, `nbio_*`, `env_*`, `sig_*`, `sha1_*`, `ws_*`, `chan_*`, `cpu_count`, `sleep_ms`, `thread_*`, `chunk_*`, `par_*`, `threadpool_*`, `computepool_*`), plus `xxh64_*`, `zstd_*`, `compress_*`, `decompress_*`, `wss_*`, `pack_*`, `unpack_*`, `vec2_*`, `vec3_*`, `quat_*`, `ui_*`, `draw_cmd_*`, and `ui_sw_*`, so all **33 modules** can be imported together with diamond deduplication.
+4. **Collision-free namespaces**: all `enum` constructors and functions carry module prefixes (`err_code_*`, `ord_*`, `sint_*`, `opt_*`, `res_*`, `byte_*`, `str_*`, `buf_*`, `span_*`, `f64_*`, `hash_*`, `intmap_*`, `strmap_*`, `json_*`, `stdout_*`, `stderr_*`, `stdin_*`, `cli_*`, `fs_*`, `sha256_*`, `hmac_sha256_*`, `crypto_*`, `hkdf_*`, `pbkdf2_*`, `chacha20_*`, `poly1305_*`, `aead_*`, `u64_*`, `sha512_*`, `sha384_*`, `hmac_sha512_*`, `hmac_sha384_*`, `aes*`, `x25519_*`, `ed25519_*`, `ed_point_*`, `net_*`, `tcp_*`, `udp_*`, `http_*`, `dns_*`, `tls*`, `time_*`, `crc32_*`, `pager_*`, `db_*`, `sql_*`, `adler32_*`, `gzip_*`, `zlib_*`, `inflate_*`, `deflate_*`, `regex_*`, `bn_*`, `rsa_*`, `ec_*`, `ecdsa_*`, `pki_*`, `base64_*`, `der_*`, `x509_*`, `certpool_*`, `https_*`, `poll_*`, `nbio_*`, `env_*`, `sig_*`, `sha1_*`, `ws_*`, `chan_*`, `cpu_count`, `sleep_ms`, `thread_*`, `chunk_*`, `par_*`, `threadpool_*`, `computepool_*`), plus `xxh64_*`, `zstd_*`, `compress_*`, `decompress_*`, `wss_*`, `pack_*`, `unpack_*`, `vec2_*`, `vec3_*`, `quat_*`, `ui_*`, `draw_cmd_*`, and `ui_sw_*`, so all **38 modules** can be imported together with diamond deduplication.
 5. **UB-free C99 & hardware constant-time cryptography**: total arithmetic and shifts, native wrapping `U64` in `std/sha512.kn`, Poly1305 in 13×10-bit `U32` limbs, zero-heap 5×51-bit radix-$2^{51}$ `Field25519` over `(Secret U64)` with verified ARM64 `PSTATE.DIT` `asm_ct` (`mul`/`umulh`/`adds`/`adc`/`extr`/`cmp`/`csel`/`eor`/`and`) + pure C99 `ct_barrier` fallback in `std/curve25519.kn`, `(with_hardware_dit ...)` silicon timing boundaries across `std/{crypto,sha512,aes,curve25519,tls}.kn`, overflow-checked decimal/hex/calendar parsing, explicit `max_out` decompression bounds, linear-time regex matching, type-checked `(Secret T)` comparisons & selects (`crypto_ct_eq`, `crypto_ct_eq_secret`, `aes_ct_eq`, `fe_cswap`, `fe_cmov`, `fe_reduce_canonical`, `x25519_is_zero`, `ed_point_cmov`), DSE-immune `secure_zero` wiping of ephemeral keys and round-key buffers, canonical Ed25519 validation ($S < \ell$, $y < p$), DNS compression jump limits (max 64), and CRC32 page/WAL integrity checks.
 
 ---
 
-## Modules (33 modules, 35,845 lines)
+## Modules (38 modules, 45,091 lines)
 
 | Module | Lines | Dependencies | Summary |
 |---|---:|---|---|
@@ -383,3 +383,14 @@ Architecture: **1 Pure Kernite Core + Thin Swappable Backends** (see [`docs/ui.m
 ## Future Directions
 
 Potential additions under consideration: TLS 1.2 interoperability, X.509 CRL/OCSP revocation, P-521 and Ed448 curves, RSA/ECDSA TLS server keys and client certificates, TLS `KeyUpdate`, and session resumption.
+
+### Transactional Mail & Extended PKI/TLS Additions
+
+* `std/dns.kn`: EDNS0, `TC=1` automatic TCP fallback, CSPRNG TXID & source validation, `NXDOMAIN`/`NoData`/`TempFail` status, `MX`/`TXT`/`A`/`AAAA`/`PTR`/`CNAME`, RFC 7505 Null MX.
+* `std/bignum.kn`, `std/rsa.kn`, `std/ecdsa.kn`, `std/x509.kn`: constant-time Montgomery mul/pow (`with_hardware_dit`), RSA-2048..4096 keygen/PEM/PKCS#8/PKCS#1 & blinded Garner CRT + Bellcore fault-check signing (PKCS#1 v1.5 & PSS), ECDSA P-256 keygen/PEM/signing & ECDHE P-256, IPv6 SAN matching, RSA & ECDSA X.509 cert builders.
+* `std/tls.kn`: TLS 1.3 `TLS_AES_256_GCM_SHA384` (`0x1302`) + dual `x25519`/`secp256r1` `key_share`, TLS 1.2 client & server (AEAD ECDHE suites only), RFC 7627 EMS, RFC 5746 `renegotiation_info`, RFC 8446 downgrade sentinel, RFC 7507 `TLS_FALLBACK_SCSV`, multi-identity SNI (`TlsServerConfig`), `STARTTLS` upgrade (`tls_client_upgrade`, `tls_server_upgrade_ex`).
+* `std/mime.kn`: RFC 5322/MIME parse & build with strict limits, header-injection defense, QP/base64 76-col, RFC 2047 UTF-8/Latin-1/Win-1252, RFC 2231 `filename*`, filename sanitization, RFC 3464 DSN build/parse.
+* `std/dkim.kn`: RFC 6376 / RFC 8301 `rsa-sha256` (default min 2048-bit) and RFC 8463 `ed25519-sha256` sign & verify, `from` oversigning, bottom-up duplicate match, revoked `p=` and `i=`/`d=` checks.
+* `std/spf.kn`: RFC 7208 IPv4/IPv6 CIDR, mechanisms/qualifiers/`redirect=`/macros, 10 DNS lookup & 2 void lookup limits, duplicate `v=spf1` PermError.
+* `std/dmarc.kn`: RFC 7489 DMARC with embedded Mozilla Public Suffix List (MPL-2.0, 10,637 punycode rules in `<= 3400`-byte C99 literals), strict/relaxed alignment, `p=`/`sp=`, sanitized `Authentication-Results`.
+* `std/smtp.kn`: RFC 5321/3207 client & server with bare CR/LF/NUL anti-smuggling rejection (strict `<CRLF>.<CRLF>`), dot-stuffing, and `STARTTLS` pipelining guard.
