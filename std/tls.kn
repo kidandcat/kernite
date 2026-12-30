@@ -3375,13 +3375,38 @@
     (let (w rm1) (tls13_next_hs_msg (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout rseq) (inout hs_buf) (inout msg)))
     (assign step_ok (andb (res_unit_is_ok rm1) (tls13_msg_is (read msg) 8 6)))
     (if step_ok (then (buf_push_buf (inout tr) (read msg))))
-    ; 2. Certificate (skip optional CertificateRequest? Reject if CR since no client cert)
+    ; 2. Optional CertificateRequest (13), then Certificate (11)
     (let (1 h_cert) (dbuf_new U8 hlen))
     (let (1 chain) (certpool_new))
+    (var got_cr Bool false)
+    (let (1 cr_ctx) (dbuf_new U8 32))
     (if step_ok
       (then
         (let (w rm2) (tls13_next_hs_msg (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout rseq) (inout hs_buf) (inout msg)))
-        (assign step_ok (andb (res_unit_is_ok rm2) (tls13_msg_is (read msg) 11 12)))
+        (if (res_unit_is_ok rm2)
+          (then
+            (if (tls13_msg_is (read msg) 13 7)
+              (then
+                (let (w ml) (dbuf_len msg))
+                (let (w body_l) (tls_read_be24 (read msg) 1))
+                (let (w ctx_l) (u8_to_u32 (dbuf_get msg 4)))
+                (var cr_ok Bool false)
+                (if (andb (eq32 (add32 4 body_l) ml) (le32 (add32 7 ctx_l) ml))
+                  (then
+                    (let (w ext_l) (tls_read_be16 (read msg) (add32 5 ctx_l)))
+                    (if (eq32 (add32 (add32 7 ctx_l) ext_l) ml)
+                      (then (assign cr_ok true)))))
+                (if cr_ok
+                  (then
+                    (assign got_cr true)
+                    (if (gt32 ctx_l 0)
+                      (then (buf_push_span (inout cr_ctx) (read msg) (StrSpan 5 ctx_l))))
+                    (buf_push_buf (inout tr) (read msg))
+                    (let (w rm2b) (tls13_next_hs_msg (inout sock) chosen_cs (read s_hs_key) (read s_hs_iv) (inout rseq) (inout hs_buf) (inout msg)))
+                    (assign step_ok (andb (res_unit_is_ok rm2b) (tls13_msg_is (read msg) 11 12))))
+                  (else (assign step_ok false))))
+              (else (assign step_ok (tls13_msg_is (read msg) 11 12)))))
+          (else (assign step_ok false)))
         (if step_ok
           (then
             (if (tls13_parse_cert_list (read msg) (inout chain))
@@ -3449,18 +3474,37 @@
     (secure_zero s_hs_ts) (dbuf_free s_hs_ts)
     (if (notb step_ok)
       (then
-        (dbuf_free h_sf) (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key)
+        (dbuf_free cr_ctx) (dbuf_free h_sf) (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key)
         (secure_zero c_hs_ts) (dbuf_free c_hs_ts) (secure_zero hs) (dbuf_free hs) (dbuf_free empty_h)
         (tcp_close sock) (return (Err ErrInvalid))))
-    ; Send Client Finished
+    ; Send optional empty client Certificate (RFC 8446 §4.4.2) + Client Finished
+    (let (1 wseq) (dbuf_new U32 2))
+    (dbuf_push wseq 0) (dbuf_push wseq 0)
+    (let (1 h_cf_in) (buf_clone (read h_sf)))
+    (var rscr ResUnit OkUnit)
+    (if got_cr
+      (then
+        (let (1 cc_body) (dbuf_new U8 (add32 4 (dbuf_len cr_ctx))))
+        (dbuf_push cc_body (u32_to_u8 (dbuf_len cr_ctx)))
+        (buf_push_buf (inout cc_body) (read cr_ctx))
+        (dbuf_push cc_body 0)
+        (dbuf_push cc_body 0)
+        (dbuf_push cc_body 0)
+        (let (1 cc_msg) (dbuf_new U8 (add32 8 (dbuf_len cr_ctx))))
+        (tls13_wrap_hs_msg 11 (read cc_body) (inout cc_msg))
+        (dbuf_free cc_body)
+        (assign rscr (tls13_send_enc_hs_any (inout sock) chosen_cs (read c_hs_key) (read c_hs_iv) (inout wseq) (read cc_msg)))
+        (buf_push_buf (inout tr) (read cc_msg))
+        (tls_hash_buf_ex use384 (read tr) (inout h_cf_in))
+        (dbuf_free cc_msg)))
+    (dbuf_free cr_ctx)
     (let (1 c_vd) (dbuf_new U8 hlen))
-    (let (w rcv) (tls13_finished_vd_ex use384 (read c_hs_ts) (read h_sf) (inout c_vd)))
+    (let (w rcv) (tls13_finished_vd_ex use384 (read c_hs_ts) (read h_cf_in) (inout c_vd)))
+    (dbuf_free h_cf_in)
     (secure_zero c_hs_ts) (dbuf_free c_hs_ts)
     (let (1 cf_msg) (dbuf_new U8 (add32 4 hlen)))
     (tls13_wrap_hs_msg 20 (read c_vd) (inout cf_msg))
     (dbuf_free c_vd)
-    (let (1 wseq) (dbuf_new U32 2))
-    (dbuf_push wseq 0) (dbuf_push wseq 0)
     (let (w rscf) (tls13_send_enc_hs_any (inout sock) chosen_cs (read c_hs_key) (read c_hs_iv) (inout wseq) (read cf_msg)))
     (dbuf_free cf_msg) (dbuf_free wseq)
     (secure_zero c_hs_iv) (dbuf_free c_hs_iv) (secure_zero c_hs_key) (dbuf_free c_hs_key)
@@ -3485,7 +3529,7 @@
     (let (w rcak) (tls13_derive_traffic_keys_ex use384 (read c_ap_ts) chosen_cs (inout c_ap_key) (inout c_ap_iv)))
     (let (w rsak) (tls13_derive_traffic_keys_ex use384 (read s_ap_ts) chosen_cs (inout s_ap_key) (inout s_ap_iv)))
     (secure_zero c_ap_ts) (dbuf_free c_ap_ts) (secure_zero s_ap_ts) (dbuf_free s_ap_ts)
-    (let (w all_ok) (andb (andb (res_unit_is_ok rcv) (res_unit_is_ok rscf)) (andb (andb (res_unit_is_ok rd2) (res_unit_is_ok rca)) (andb (res_unit_is_ok rsa) (andb (res_unit_is_ok rcak) (res_unit_is_ok rsak))))))
+    (let (w all_ok) (andb (res_unit_is_ok rscr) (andb (andb (res_unit_is_ok rcv) (res_unit_is_ok rscf)) (andb (andb (res_unit_is_ok rd2) (res_unit_is_ok rca)) (andb (res_unit_is_ok rsa) (andb (res_unit_is_ok rcak) (res_unit_is_ok rsak)))))))
     (if (notb all_ok)
       (then
         (secure_zero s_ap_iv) (dbuf_free s_ap_iv) (secure_zero s_ap_key) (dbuf_free s_ap_key)
@@ -3569,17 +3613,46 @@
                   (else (assign step_ok false))))
               (else (assign step_ok false)))))))
     (certpool_free chain)
-    ; 3. ServerHelloDone (type 14) - reject CertificateRequest (13) cleanly
+    ; 3. Optional CertificateRequest (type 13), then ServerHelloDone (type 14)
+    (var got_cr12 Bool false)
     (if step_ok
       (then
-        (var shd_ok Bool false)
-        (if (res_unit_is_ok (tls12_next_plain_hs_msg (inout sock) (inout hs_buf) (inout msg))) (then (if (eq32 (dbuf_len msg) 4) (then (if (eq8 (dbuf_get msg 0) 14) (then (assign shd_ok true)))))))
-        (if shd_ok
-          (then (buf_push_buf (inout tr) (read msg)))
+        (if (res_unit_is_ok (tls12_next_plain_hs_msg (inout sock) (inout hs_buf) (inout msg)))
+          (then
+            (if (tls13_msg_is (read msg) 13 8)
+              (then
+                (if (eq32 (add32 4 (tls_read_be24 (read msg) 1)) (dbuf_len msg))
+                  (then
+                    (assign got_cr12 true)
+                    (buf_push_buf (inout tr) (read msg))
+                    (if (notb (res_unit_is_ok (tls12_next_plain_hs_msg (inout sock) (inout hs_buf) (inout msg))))
+                      (then (assign step_ok false))))
+                  (else (assign step_ok false)))))
+            (if step_ok
+              (then
+                (var shd_ok Bool false)
+                (if (eq32 (dbuf_len msg) 4)
+                  (then (if (eq8 (dbuf_get msg 0) 14) (then (assign shd_ok true)))))
+                (if shd_ok
+                  (then (buf_push_buf (inout tr) (read msg)))
+                  (else (assign step_ok false))))))
           (else (assign step_ok false)))))
     (if (notb step_ok)
       (then (dbuf_free s_pub) (dbuf_free msg) (tcp_close sock) (return (Err ErrInvalid))))
-    ; 4. Ephemeral ECDHE + ClientKeyExchange (type 16)
+    ; 4. Optional empty client Certificate (RFC 5246 §7.4.6) + Ephemeral ECDHE + ClientKeyExchange (type 16)
+    (var rs_cc12 ResUnit OkUnit)
+    (if got_cr12
+      (then
+        (let (1 cc12_body) (dbuf_new U8 3))
+        (dbuf_push cc12_body 0)
+        (dbuf_push cc12_body 0)
+        (dbuf_push cc12_body 0)
+        (let (1 cc12_msg) (dbuf_new U8 8))
+        (tls13_wrap_hs_msg 11 (read cc12_body) (inout cc12_msg))
+        (dbuf_free cc12_body)
+        (buf_push_buf (inout tr) (read cc12_msg))
+        (assign rs_cc12 (tls_send_plain_hs_msg (inout sock) 3 (read cc12_msg)))
+        (dbuf_free cc12_msg)))
     (let (1 c_priv) (dbuf_new U8 32))
     (let (1 c_pub) (dbuf_new U8 65))
     (let (1 pms) (dbuf_new U8 32))
@@ -3608,7 +3681,7 @@
     (let (w rs_cke) (tls_send_plain_hs_msg (inout sock) 3 (read cke_msg)))
     (dbuf_free cke_msg)
     (let (w rs_ccs) (tls_send_ccs (inout sock)))
-    (if (notb (andb (res_unit_is_ok rs_cke) (res_unit_is_ok rs_ccs)))
+    (if (notb (andb (res_unit_is_ok rs_cc12) (andb (res_unit_is_ok rs_cke) (res_unit_is_ok rs_ccs))))
       (then (secure_zero pms) (dbuf_free pms) (dbuf_free msg) (tcp_close sock) (return (Err ErrIo))))
     ; Derive master secret + key block
     (let (1 master) (dbuf_new U8 48))
