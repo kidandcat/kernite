@@ -830,7 +830,7 @@
     (return (eq32 rc 0))))
 
 ; Compile a .kn file into C99 in out_c. Prints warnings/diagnostics.
-(fn cli_compile_kn (params (read in_path (DynBuf U8)) (w is_test Bool) (w is_check Bool) (w json Bool) (w bce_report Bool) (w warn_indent Bool) (w warn_as_error Bool) (read entry_sym (DynBuf U8)) (inout out_c (DynBuf U8)) (inout out_warn_json (DynBuf U8)) (inout out_bce (DynBuf U8))) (ret U32)
+(fn cli_compile_kn (params (read in_path (DynBuf U8)) (w is_test Bool) (w is_check Bool) (w json Bool) (w bce_report Bool) (w emit_lib Bool) (w warn_indent Bool) (w warn_as_error Bool) (read entry_sym (DynBuf U8)) (inout out_c (DynBuf U8)) (inout out_warn_json (DynBuf U8)) (inout out_bce (DynBuf U8))) (ret U32)
   (body
     (dbuf_clear out_warn_json)
     (dbuf_clear out_bce)
@@ -857,6 +857,7 @@
     (set! comp warn_indent warn_indent)
     (set! comp warn_as_error warn_as_error)
     (set! comp want_bce_report bce_report)
+    (set! comp emit_lib emit_lib)
     (if (gt32 (dbuf_len entry_sym) 0)
       (then (buf_push_buf (inout (field comp entry_sym)) (read entry_sym))))
     (if is_test
@@ -1019,7 +1020,7 @@
     (let (1 warn_json) (dbuf_new U8 1))
     (let (1 bce_out) (dbuf_new U8 1))
     (let (1 empty_entry) (dbuf_new U8 1))
-    (let (w crc) (cli_compile_kn (read in_path) false false false false warn_indent warn_as_error (read empty_entry) (inout c_src) (inout warn_json) (inout bce_out)))
+    (let (w crc) (cli_compile_kn (read in_path) false false false false false warn_indent warn_as_error (read empty_entry) (inout c_src) (inout warn_json) (inout bce_out)))
     (dbuf_free empty_entry)
     (dbuf_free bce_out)
     (dbuf_free warn_json)
@@ -1131,7 +1132,7 @@
     (let (1 warn_json) (dbuf_new U8 1))
     (let (1 bce_out) (dbuf_new U8 1))
     (let (1 empty_entry) (dbuf_new U8 1))
-    (let (w crc) (cli_compile_kn (read path) true false false false warn_indent warn_as_error (read empty_entry) (inout c_src) (inout warn_json) (inout bce_out)))
+    (let (w crc) (cli_compile_kn (read path) true false false false false warn_indent warn_as_error (read empty_entry) (inout c_src) (inout warn_json) (inout bce_out)))
     (dbuf_free empty_entry)
     (dbuf_free bce_out)
     (dbuf_free warn_json)
@@ -2488,7 +2489,7 @@
     (let (1 c_src) (dbuf_new U8 16384))
     (let (1 warn_json) (dbuf_new U8 256))
     (let (1 bce_out) (dbuf_new U8 256))
-    (let (w crc) (cli_compile_kn (read in_path) is_test is_check json bce_report warn_indent warn_as_error (read eff_entry) (inout c_src) (inout warn_json) (inout bce_out)))
+    (let (w crc) (cli_compile_kn (read in_path) is_test is_check json bce_report emit_lib warn_indent warn_as_error (read eff_entry) (inout c_src) (inout warn_json) (inout bce_out)))
     (dbuf_free eff_entry)
     (if (ne32 crc 0)
       (then

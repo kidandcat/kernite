@@ -888,6 +888,7 @@
           (if _a112
             (then
               (let (1 pb) (dbuf_new U8 64))
+              (bce_emit_requires_comment (read c) (get sig req_sexp) (inout pb))
               (span_push_to (read c) (inout pb) proto)
               (buf_push_str (inout pb) ";\n")
               (buf_push_buf (inout (field c protos_c)) (read pb))
@@ -1822,6 +1823,14 @@
               (err_at (inout tc) name "a test fn must take no parameters and return Bool: (fn test_x (params) (ret Bool) ...)")
               (dbuf_free nb)
               (break)))
+          (var tc_k U32 4)
+          (while (lt32 tc_k (sexp_list_len (read tc) f))
+            (if (sexp_head_is (read tc) (sexp_list_get (read tc) f tc_k) "requires")
+              (then
+                (err_at_code (inout tc) (sexp_list_get (read tc) f tc_k) 17 "test_* fn cannot have a (requires ...) contract")
+                (break)))
+            (assign tc_k (add32 tc_k 1)))
+          (if (get tc has_err) (then (dbuf_free nb) (break)))
           (buf_push_str (inout gen) "    (kn_test_say \"")
           (buf_push_buf (inout gen) (read nb))
           (buf_push_str (inout gen) " ... \")\n    (if (")

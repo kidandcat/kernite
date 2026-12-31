@@ -12134,11 +12134,15 @@
         (while (lt32 pi plen)
           (rt_trap_reg_local (inout c) pi)
           (assign pi (add32 pi 1)))))
+    (bce_assume_fn_requires (inout c) fi)
     (let (w body_s) (get sig body_sexp))
     (let (w div) (rt_block (inout c) body_s 1))
     (let (w _a809) (get c has_err))
     (if _a809
       (then
+        (set! c cur_no_trap_mode 0)
+        (set! c cur_fn_idx (none_id))
+        (set! c cur_fn_sp 0)
         (err_append_str (inout c) "\n  in fn '")
         (err_append_span (inout c) name)
         (err_append_str (inout c) "'")
@@ -12175,6 +12179,7 @@
       (else))
     (let (w out_len) (dbuf_len (field c fn_out)))
     (let (1 fb) (dbuf_new U8 256))
+    (bce_emit_requires_comment (read c) (get sig req_sexp) (inout fb))
     (span_push_to (read c) (inout fb) def_hdr)
     (buf_push_str (inout fb) " {\n")
     (let (w _a813) (gt32 out_len 0))

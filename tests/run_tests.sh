@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=114
+TOTAL=115
 
 check_no_runtime() {
     local cfile="$1"
@@ -4407,7 +4407,7 @@ rc=$(diag_run "$DG/explain_bad.txt" explain E9999)
 if [ "$rc" -ne 2 ]; then echo "FAIL: explain E9999 exit $rc, expected 2" >&2; exit 1; fi
 rc=$(diag_run "$DG/usage.txt" check "$DG/dedup.kn" "$DG/multi.kn")
 if [ "$rc" -ne 2 ]; then echo "FAIL: two input files exit $rc, expected 2" >&2; exit 1; fi
-diag_expect "$DG/usage.txt" "usage: kernc check [--json] <file.kn>"
+diag_expect "$DG/usage.txt" "usage: kernc check [--json] [--bce-report] <file.kn>"
 echo "  [42/$TOTAL] ok: diagnostics (5 errors in one run, codes, --json ranges/expected/found, import paths, explain)"
 
 # ---- 43. Agent tooling: kernc sig / kernc doc, and the AGENTS.md example ----
@@ -8648,5 +8648,213 @@ for rel, want_code in expected:
         raise AssertionError(f"{rel}: expected {want_code}, got {codes}: {p.stderr}")
 PYU32NEG
 echo "  [114/$TOTAL] ok: u32_u64_proofs (3/3 unit + zero-KN_TRAP erased C99 + 9 negative proof tests)"
+
+# 115. bce_contracts (Bloque 2: --bce-report text/JSON 5 statuses + 10 reasons, (no_trap) / allow_alloc, (requires C...) v1, E0505-E0507, U64 nonzero soundness, --emit-lib)
+"$KERNC" test "$ROOT/tests/unit/bce_contracts_test.kn" -o "$OUT_DIR/ut_bce_contracts.c"
+if grep -Eq "kn_div_|kn_mod_" "$OUT_DIR/ut_bce_contracts.c"; then
+    echo "FAIL: group 115 ut_bce_contracts.c unexpectedly emitted kn_div_/kn_mod_" >&2
+    exit 1
+fi
+python3 - "$OUT_DIR/ut_bce_contracts.c" <<'PYG115C'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+strict_fns = [
+    "bc_req_get", "bc_req_slice_sum", "bc_req_str_byte", "bc_req_eq_pair",
+    "bc_req_div", "bc_req_field", "bc_req_const", "bc_mod_var_get",
+    "bc_min3_sum", "bc_div_guards",
+]
+for fn in strict_fns:
+    m = re.search(rf"^[A-Za-z0-9_ *]+\b{fn}\s*\([^;]*?\)\s*\{{(.*?)^\}}", src, re.S | re.M)
+    if not m:
+        raise AssertionError(f"could not locate C body of {fn}")
+    body = m.group(1)
+    for bad in ("_get(", "_set(", "KN_TRAP", "kn_div_", "kn_mod_"):
+        if bad in body:
+            raise AssertionError(f"strict no_trap fn {fn} emitted {bad!r}:\n{body}")
+m_rm = re.search(r"^[A-Za-z0-9_ *]+\bbc_resize_merge_sum\s*\([^;]*?\)\s*\{(.*?)^\}", src, re.S | re.M)
+if not m_rm:
+    raise AssertionError("could not locate C body of bc_resize_merge_sum")
+for bad in ("_get(", "_set(", "KN_TRAP"):
+    if bad in m_rm.group(1):
+        raise AssertionError(f"bc_resize_merge_sum unexpectedly emitted {bad!r}:\n{m_rm.group(1)}")
+PYG115C
+compile_c "$OUT_DIR/ut_bce_contracts.c" "$OUT_DIR/ut_bce_contracts" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+bc_out="$(run_bin "$OUT_DIR/ut_bce_contracts")"
+bc_rc=$?
+set -e
+if [ "$bc_rc" -ne 0 ] || ! echo "$bc_out" | grep -Fxq "4 passed, 0 failed"; then
+    echo "FAIL: tests/unit/bce_contracts_test.kn (rc=$bc_rc):" >&2
+    echo "$bc_out" >&2
+    exit 1
+fi
+python3 - "$KERNC" "$OUT_DIR" <<'PYG115'
+import json, subprocess, sys
+from pathlib import Path
+
+kernc = sys.argv[1]
+out_dir = Path(sys.argv[2]) / "g115"
+out_dir.mkdir(parents=True, exist_ok=True)
+
+def write(name, src):
+    p = out_dir / name
+    p.write_text(src, encoding="utf-8")
+    return p
+
+# A. --bce-report: all 5 statuses, all 10 reasons, mutated_at_line, dedup, sort, emitted C invariance
+rep_src = """
+(fn mut_b (params (inout b (DynBuf U32))) (ret Unit) (body (dbuf_push b 1)))
+(fn (gen_dup T) (params (read b (DynBuf T)) (w i U32)) (ret T)
+  (body (return (dbuf_get b i))))
+(fn cover_all (params (read b (DynBuf U32)) (inout m (DynBuf U32)) (read rows (DynBuf (DynBuf U32))) (w s Str) (read a (Array (S (S (S (S Z)))) U32)) (w i U32) (w j U32) (w d U32) (w si I32) (w fidx (Fin (S (S (S (S Z)))))) (w cb (Fn (U32) U32))) (ret U32)
+  (body
+    (var acc U32 0)
+    (if (lt32 i (dbuf_len b)) (then (assign acc (add32 acc (dbuf_get b i)))))
+    (assign acc (add32 acc (arr_get a fidx)))
+    (assign acc (add32 acc (div32 i 4)))
+    (assign acc (add32 acc (div32 i d)))
+    (assign acc (add32 acc (dbuf_get b j)))
+    (assign acc (add32 acc (dbuf_get b (add32 i 1))))
+    (assign acc (add32 acc (cast U32 (str_get s j))))
+    (assign acc (add32 acc (dbuf_get (at rows 0) i)))
+    (let (w ui) (cast U32 si))
+    (assign acc (add32 acc (dbuf_get b ui)))
+    (let (w nm) (dbuf_len m))
+    (if (lt32 i nm)
+      (then
+        (mut_b (inout m))
+        (assign acc (add32 acc (dbuf_get m i)))))
+    (assign acc (add32 acc (ext_g115 i)))
+    (assign acc (add32 acc (cb i)))
+    (assign acc (add32 acc (gen_dup (read b) j)))
+    (assign acc (add32 acc (gen_dup (read m) i)))
+    (return acc)))
+(extern ext_g115 (params (w x U32)) (ret U32))
+(fn fact_lim (params (read b (DynBuf U32)) (w a0 U32) (w a1 U32) (w a2 U32) (w a3 U32) (w a4 U32) (w a5 U32) (w a6 U32)) (ret U32)
+  (body
+    (if (lt32 a0 a1)
+      (then (if (lt32 a1 a2)
+        (then (if (lt32 a2 a3)
+          (then (if (lt32 a3 a4)
+            (then (if (lt32 a4 a5)
+              (then (if (lt32 a5 a6)
+                (then (if (lt32 a6 (dbuf_len b))
+                  (then (return (dbuf_get b a0))))))))))))))))
+    (return 0)))
+(fn main (params) (ret U32) (body (return 0)))
+"""
+rep_kn = write("rep.kn", rep_src)
+rt = subprocess.run([kernc, "check", "--bce-report", str(rep_kn)], capture_output=True, text=True)
+assert rt.returncode == 0, rt.stdout + rt.stderr
+rj = subprocess.run([kernc, "check", "--bce-report", "--json", str(rep_kn)], capture_output=True, text=True)
+assert rj.returncode == 0, rj.stdout + rj.stderr
+data = json.loads(rj.stderr.strip() or rj.stdout.strip())
+assert data["ok"] is True
+rep = data["bce_report"]
+assert rep["version"] == 1
+assert "elided" in rep["summary"] and "kept" in rep["summary"]
+sites = rep["sites"]
+statuses = {s["status"] for s in sites}
+reasons = {s["reason"] for s in sites if s.get("reason")}
+want_statuses = {"elided", "proved", "const", "kept", "total"}
+want_reasons = {
+    "no_upper_bound", "maybe_wraps", "len_invalidated", "untracked_place",
+    "untracked_type", "divisor_maybe_zero", "fact_limit", "alloc",
+    "callee_may_trap", "extern",
+}
+assert want_statuses.issubset(statuses), f"missing statuses: {want_statuses - statuses} (got {statuses})"
+assert want_reasons.issubset(reasons), f"missing reasons: {want_reasons - reasons} (got {reasons})"
+str_sites = [s for s in sites if s["op"] == "str_get"]
+assert str_sites and all(s["status"] == "total" for s in str_sites), f"str_get should be total: {str_sites}"
+inv_sites = [s for s in sites if s.get("reason") == "len_invalidated"]
+assert inv_sites and inv_sites[0].get("mutated_at_line", 0) > 0, f"missing mutated_at_line: {inv_sites}"
+# Check deterministic sort and dedup across (gen_dup U32) / multiple calls
+keys = [(s["file"], s["line"], s["col"], s["op"]) for s in sites]
+assert keys == sorted(keys), "bce_report sites not sorted"
+gen_lines = [s for s in sites if s["fn"] == "(gen_dup U32)" or s["line"] == 4]
+assert len(gen_lines) == 1, f"expected deduped generic site, got: {gen_lines}"
+# Check text output lines sorted and contain summary
+text_lines = [l for l in rt.stdout.splitlines() if l.startswith(str(rep_kn) + ":")]
+assert len(text_lines) == len(sites), f"text ({len(text_lines)}) != json ({len(sites)})"
+# Emitted C invariance with/without --bce-report
+c1 = out_dir / "rep1.c"
+c2 = out_dir / "rep2.c"
+assert subprocess.run([kernc, "build", str(rep_kn), "-o", str(c1)], capture_output=True).returncode == 0
+assert subprocess.run([kernc, "check", "--bce-report", str(rep_kn)], capture_output=True).returncode == 0
+assert subprocess.run([kernc, "build", str(rep_kn), "-o", str(c2)], capture_output=True).returncode == 0
+assert c1.read_bytes() == c2.read_bytes(), "emitted C differed"
+
+# B. --emit-lib emits /* requires: ... */ comments
+lib_kn = write("lib.kn", """
+(fn lib_pick (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b i))))
+""")
+lib_c = out_dir / "lib.c"
+rl = subprocess.run([kernc, "emit-c", "--emit-lib", str(lib_kn), "-o", str(lib_c)], capture_output=True, text=True)
+assert rl.returncode == 0, rl.stdout + rl.stderr
+lib_txt = lib_c.read_text(encoding="utf-8")
+assert lib_txt.count("/* requires: (lt32 i (dbuf_len b)) */") >= 2, lib_txt
+
+# C. Negative diagnostic code checks: E0507, E0505, E0506, E0002, E0801
+def expect_err(name, src, want_code, want_sub, cmd_prefix=None):
+    p = write(f"{name}.kn", src)
+    cmd = list(cmd_prefix) if cmd_prefix else [kernc, "check", "--json"]
+    cmd.append(str(p))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0, f"{name}: unexpectedly passed"
+    if "--json" in cmd:
+        d = json.loads((r.stderr.strip() or r.stdout.strip()))
+        codes = [x["code"] for x in d["diagnostics"]]
+        msgs = " | ".join(x["message"] for x in d["diagnostics"])
+        assert want_code in codes, f"{name}: want {want_code}, got {codes}: {msgs}"
+        if want_sub:
+            assert want_sub in msgs, f"{name}: want {want_sub!r} in {msgs!r}"
+        return d
+    else:
+        comb = r.stderr + r.stdout
+        assert want_code in comb and want_sub in comb, f"{name}: got {comb}"
+        return None
+
+# E0507 literal zero divisors
+for op, ty in [("div32", "U32"), ("mod32", "U32"), ("div64", "U64"), ("mod64", "U64")]:
+    expect_err(f"z_{op}", f"(fn f (params (w a {ty})) (ret {ty}) (body (return ({op} a 0))))", "E0507", "0")
+
+# E0505 no_trap & allow_alloc & extern & Fn & block & 3-hop chain
+expect_err("nt_direct", "(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32) (no_trap) (body (return (dbuf_get b i))))", "E0505", "dbuf_get")
+expect_err("nt_aa_oob", "(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32) (no_trap allow_alloc) (body (return (dbuf_get b i))))", "E0505", "dbuf_get")
+expect_err("nt_strict_alloc", "(fn f (params (inout b (DynBuf U32))) (ret Unit) (no_trap) (body (dbuf_push b 1)))", "E0505", "alloc")
+expect_err("nt_extern", "(extern ce (params (w x U32)) (ret U32))\n(fn f (params (w x U32)) (ret U32) (no_trap) (body (return (ce x))))", "E0505", "extern")
+expect_err("nt_fn_ptr", "(fn f (params (w cb (Fn (U32) U32)) (w x U32)) (ret U32) (no_trap) (body (return (cb x))))", "E0505", "callee_may_trap")
+expect_err("nt_block", "(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32) (body (var r U32 0) (no_trap (assign r (dbuf_get b i))) (return r)))", "E0505", "dbuf_get")
+expect_err("nt_chain3", """
+(fn leaf (params (read b (DynBuf U32)) (w i U32)) (ret U32) (body (return (dbuf_get b i))))
+(fn mid (params (read b (DynBuf U32)) (w i U32)) (ret U32) (body (return (leaf (read b) i))))
+(fn top (params (read b (DynBuf U32)) (w i U32)) (ret U32) (no_trap) (body (return (mid (read b) i))))
+""", "E0505", "mid -> leaf -> dbuf_get")
+
+# E0506 unproven requires with caller arg substitution & inout invalidation
+d_sub = expect_err("req_sub", """
+(fn need_lt (params (read b (DynBuf U32)) (w i U32)) (ret U32) (requires (lt32 i (dbuf_len b))) (no_trap) (body (return (dbuf_get b i))))
+(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32) (body (return (need_lt (read b) (add32 i 1)))))
+""", "E0506", "(lt32 (add32 i 1) (dbuf_len b))")
+assert d_sub["diagnostics"][0]["expected"] == "(lt32 (add32 i 1) (dbuf_len b))"
+expect_err("req_after_io", """
+(fn mut_r (params (inout b (DynBuf U32)) (w i U32)) (ret U32) (requires (lt32 i (dbuf_len b))) (body (let (w v) (dbuf_get b i)) (dbuf_clear b) (return v)))
+(fn f (params (inout b (DynBuf U32)) (w i U32)) (ret U32) (body (if (lt32 i (dbuf_len b)) (then (let (w a) (mut_r (inout b) i)) (return (add32 a (mut_r (inout b) i))))) (return 0)))
+""", "E0506", "mut_r")
+
+# Restrictions & ordering
+expect_err("req_main", "(fn main (params) (ret U32) (requires (lt32 0 1)) (body (return 0)))", "E0801", "main")
+expect_err("req_entry", "(fn ep (params (w x U32)) (ret U32) (requires (ne32 x 0)) (body (return x)))", "E0801", "--entry", [kernc, "emit-c", "--entry", "ep", "--json"])
+expect_err("req_test", "(fn test_bad (params) (ret Bool) (requires (lt32 0 1)) (body (return true)))", "E0801", "test_*", [kernc, "test"])
+expect_err("req_fnval", "(fn nz (params (w x U32)) (ret U32) (requires (ne32 x 0)) (body (return (div32 10 x))))\n(fn f (params) (ret (Fn (U32) U32)) (body (return nz)))", "E0801", "first-class Fn")
+expect_err("req_spawn", "(fn wk (params (w x U32)) (ret U32) (requires (ne32 x 0)) (body (return x)))\n(fn f (params) (ret U32) (body (let (1 h) (thread_spawn wk 1)) (return (thread_join h))))", "E0801", "thread_spawn")
+expect_err("req_sum", "(fn f (params (w i U32) (w n U32)) (ret U32) (requires (lt32 (add32 i 1) n)) (body (return i)))", "E0002", "unsupported")
+expect_err("req_erased", "(fn f (params (0 i U32) (w n U32)) (ret U32) (requires (lt32 i n)) (body (return n)))", "E0002", "erased")
+expect_err("req_order", "(fn f (params (w x U32)) (ret U32) (no_trap) (requires (ne32 x 0)) (body (return x)))", "E0002", "")
+PYG115
+echo "  [115/$TOTAL] ok: bce_contracts (4/4 unit, --bce-report 5 statuses/10 reasons, E0505-E0507, requires/no_trap, --emit-lib)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

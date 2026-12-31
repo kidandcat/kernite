@@ -7,7 +7,7 @@ Kernite is a verified language with no runtime: QTT multiplicities + mutable val
 ```sh
 ./bootstrap.sh                                   # once: builds build/stage2 (the compiler) from the C99 seed
 K=./build/kernc                                  # symlink to build/stage2, the compiler
-$K check --json my.kn                            # type/linearity check; JSON diagnostics on stderr, exit 1 on error
+$K check --json [--bce-report] my.kn             # type/linearity check (+ optional BCE/trap report); JSON diagnostics on stderr, exit 1 on error
 $K build my.kn -o my.c && cc -std=c99 my.c -o my
 $K sig std/str.kn                                # every declaration of a module (and its imports), bodies omitted
 $K sig std/map.kn strmap_                        # only names starting with a prefix
@@ -68,7 +68,7 @@ The unified CLI `./build/kern` wraps native compilation (`kern build [--emit-lib
 (enum (Opt T) (Some T) (None))                    ; generic: (Opt U32), (Opt Point)... one C type per instance
 (struct (Pair A B) (a A) (b B))                   ; generic struct; std/result.kn has (Opt T) and (Res T)
 (const MAX_CONNS U32 1024)                        ; module constant (U8..I64, F64, Bool, Str, Nat)
-(fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) (body ...))
+(fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) [(requires C...)] [(no_trap [allow_alloc])] (body ...))
 (fn (id T) (params (~ x T)) (ret T) (body (return x))) ; generic fn: inferred `(id x)`, explicit `((id U64) 5)`, Fn value `(@ id U32)`
 (def name (params (w n Nat)) (ret Nat) expr)      ; compile-time only (erased), total, structurally recursive
 (theorem name (params ...) (ret (Eq Nat a b)) proof)
@@ -160,7 +160,7 @@ Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](s
 
 ## Error codes
 
-Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules, E0901 secret timing violation (branch/index/div/mod/shift/implicit leak on `(Secret T)` or forbidden non-DIT instruction/leak in `asm_ct`), W0001 misleading indentation (warning by default; turn into error with `-Werror` or disable with `--no-warn-indent`).
+Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules, E0505 trap remains inside no_trap, E0506 unproven requires contract, E0507 division/modulo by literal zero, E0901 secret timing violation (branch/index/div/mod/shift/implicit leak on `(Secret T)` or forbidden non-DIT instruction/leak in `asm_ct`), W0001 misleading indentation (warning by default; turn into error with `-Werror` or disable with `--no-warn-indent`).
 
 ## A complete example
 

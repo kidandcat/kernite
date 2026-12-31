@@ -1456,6 +1456,28 @@ def gen_invalid(rng: random.Random) -> tuple[str, str]:
             "(defer (dbuf_free bs))",
             "(secure_zero bs)",
         ])),
+        ("runtime_div32_lit_zero", lambda: wrap_main([
+            "(let (w q) (div32 10 0))",
+            "(if (gt32 q 0) (then (return 1)))",
+        ])),
+        ("notrap_violated_oob", lambda: f"""{pre}
+(fn bad_nt (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (no_trap)
+  (body (return (dbuf_get b i))))
+(fn main (params) (ret U32) (body (return 0)))
+"""),
+        ("requires_unproven_call", lambda: f"""{pre}
+(fn req_nt (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b i))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free b))
+    (let (w v) (req_nt (read b) 0))
+    (return v)))
+"""),
 
     ]
     name, fn = rng.choice(attacks)
@@ -1614,7 +1636,7 @@ def gen_bce(rng: random.Random) -> tuple[str, str]:
     n_init = rng.randint(0, 12)
     extra_idx = rng.choice([0, 1, 2, 7, 8, 15, 16, 4294967295])
     delta = rng.choice([0, 1, 2, 3, 7, 8, 16])
-    op_kind = rng.choice(["if_lt_mut", "for_shadow", "while_dec", "split_mid", "mask_and_shift", "u64_u8x16", "resize_shrink", "branch_merge", "arith_wrap"])
+    op_kind = rng.choice(["if_lt_mut", "for_shadow", "while_dec", "split_mid", "mask_and_shift", "u64_u8x16", "resize_shrink", "branch_merge", "arith_wrap", "requires_notrap", "div_mod_bce"])
 
     header = """
 (fn bce_mut_buf (params (inout b (DynBuf U32))) (ret Unit)
@@ -1719,6 +1741,72 @@ def gen_bce(rng: random.Random) -> tuple[str, str]:
     (if (gt32 acc 99999) (then (return 1)))
     (return 0)"""
         lbl = "bce_resize_shrink"
+    elif op_kind == "requires_notrap":
+        header += """
+(fn bce_req_get (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b i))))
+
+(fn bce_req_mut (params (inout b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len b)))
+  (body
+    (let (w v) (dbuf_get b i))
+    (dbuf_clear b)
+    (return v)))
+
+(fn bce_req_div (params (w a U32) (w d U32) (w x U64) (w d64 U64)) (ret U64)
+  (requires (ne32 d 0) (ne64 d64 0))
+  (no_trap)
+  (body (return (add64 (cast U64 (div32 a d)) (mod64 x d64)))))
+"""
+        idx_v = rng.randint(0, max(1, n_init + 2))
+        d32 = rng.choice([0, 1, 2, 7])
+        d64 = rng.choice(["0", "1", "4294967296"])
+        post_oob = rng.choice([True, False])
+        post_stmt = f"(assign acc (add32 acc (dbuf_get b {idx_v})))" if post_oob else "(assign acc (add32 acc 0))"
+        body = f"""
+    (let (1 b) (dbuf_new U32 {max(1, n_init)}))
+    (defer (dbuf_free b))
+    (dbuf_resize (inout b) {n_init} 11)
+    (let (w i U32) {idx_v})
+    (let (w d U32) {d32})
+    (let (w d64 U64) {d64})
+    (var acc U32 0)
+    (if (andb (ne32 d 0) (ne64 d64 0))
+      (then (assign acc (add32 acc (cast U32 (bce_req_div 100 d 8589934593 d64))))))
+    (if (lt32 i (dbuf_len b))
+      (then
+        (assign acc (add32 acc (bce_req_get (read b) i)))
+        (assign acc (add32 acc (bce_req_mut (inout b) i)))
+        {post_stmt}))
+    (if (gt32 acc 99999999) (then (return 1)))
+    (return 0)"""
+        lbl = "bce_requires_notrap"
+    elif op_kind == "div_mod_bce":
+        d32 = rng.choice([0, 1, 3, 5, 11])
+        d64 = rng.choice(["0", "1", "4294967296", "8589934592"])
+        body = f"""
+    (let (1 b) (dbuf_new U32 {max(1, n_init)}))
+    (defer (dbuf_free b))
+    (dbuf_resize (inout b) {n_init} 13)
+    (let (w d U32) {d32})
+    (let (w d64 U64) {d64})
+    (let (w big U64) (shl64 1 32))
+    (var acc U64 0)
+    (if (ne32 d 0) (then (assign acc (add64 acc (cast U64 (add32 (div32 99 d) (mod32 99 d)))))))
+    (if (ne64 d64 0) (then (assign acc (add64 acc (add64 (div64 big d64) (mod64 big d64))))))
+    (if (lt32 0 (dbuf_len b))
+      (then
+        (let (w r) (mod32 {extra_idx} (dbuf_len b)))
+        (assign acc (add64 acc (cast U64 (dbuf_get b r))))))
+    (if (eq32 d 0)
+      (then
+        (let (w _q) (div32 10 d))
+        (assign acc (add64 acc (cast U64 _q)))))
+    (if (gt64 acc 999999999999) (then (return 1)))
+    (return 0)"""
+        lbl = "bce_div_mod"
     elif op_kind == "branch_merge":
         body = f"""
     (let (1 b) (dbuf_new U32 {max(1, n_init)}))

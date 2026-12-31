@@ -673,7 +673,8 @@
   (cur_fn_idx U32)
   (cur_fn_sp U32)
   (cur_stmt_line U32)
-  (cur_no_trap_mode U32))
+  (cur_no_trap_mode U32)
+  (emit_lib Bool))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -806,7 +807,7 @@
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
         0 4294967295 4294967295 false false 0
         0 bce_local_u64_id bce_u64_nz 0 false
-        false bce_place_inv_line 0 0 false bce_sites bce_call_edges bce_anf_names bce_anf_sexps false 4294967295 0 0 0))
+        false bce_place_inv_line 0 0 false bce_sites bce_call_edges bce_anf_names bce_anf_sexps false 4294967295 0 0 0 false))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -837,7 +838,7 @@
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
         _ _ _ _ _ _
         _ bce_local_u64_id bce_u64_nz _ _
-        _ bce_place_inv_line _ _ _ bce_sites bce_call_edges bce_anf_names bce_anf_sexps _ _ _ _ _))
+        _ bce_place_inv_line _ _ _ bce_sites bce_call_edges bce_anf_names bce_anf_sexps _ _ _ _ _ _))
     (dbuf_free bce_anf_sexps)
     (dbuf_free bce_anf_names)
     (dbuf_free bce_call_edges)

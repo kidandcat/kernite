@@ -1,0 +1,220 @@
+; Bloque 2 unit tests: BCE upgrades (div/mod elision, U64 nonzero soundness,
+; mod-var r<d, min-of-3 multi-hop BFS, branch resize merge), (no_trap) /
+; (no_trap allow_alloc), and (requires C...) v1 contracts.
+
+(struct BceHolder linear (buf (DynBuf U32)))
+
+(const BCE_C_LIMIT U32 4)
+
+; (requires ...) + (no_trap): zero KN_TRAP, zero _get(, zero _set(.
+(fn bc_req_get (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b i))))
+
+(fn bc_req_slice_sum (params (w s (Slice U32)) (w n U32)) (ret U32)
+  (requires (le32 n (slice_len s)))
+  (no_trap)
+  (body
+    (var acc U32 0)
+    (for (i 0..n)
+      (assign acc (add32 acc (slice_get s i))))
+    (return acc)))
+
+(fn bc_req_str_byte (params (w st Str) (w i U32)) (ret U8)
+  (requires (lt32 i (str_len st)))
+  (no_trap)
+  (body (return (str_get st i))))
+
+(fn bc_req_eq_pair (params (read a (DynBuf U32)) (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (eq32 (dbuf_len a) (dbuf_len b)) (lt32 i (dbuf_len a)))
+  (no_trap)
+  (body (return (add32 (dbuf_get a i) (dbuf_get b i)))))
+
+(fn bc_req_div (params (w a U32) (w d U32) (w x U64) (w d64 U64)) (ret U64)
+  (requires (ne32 d 0) (ne64 d64 0))
+  (no_trap)
+  (body
+    (let (w q32) (div32 a d))
+    (let (w r32) (mod32 a d))
+    (let (w q64) (div64 x d64))
+    (let (w r64) (mod64 x d64))
+    (return (add64 (cast U64 (add32 q32 r32)) (add64 q64 r64)))))
+
+(fn bc_req_field (params (read h BceHolder) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len (field h buf))))
+  (no_trap)
+  (body (return (dbuf_get (field h buf) i))))
+
+(fn bc_req_const (params (read b (DynBuf U32))) (ret U32)
+  (requires (le32 BCE_C_LIMIT (dbuf_len b)))
+  (no_trap)
+  (body
+    (var acc U32 0)
+    (for (i 0..BCE_C_LIMIT)
+      (assign acc (add32 acc (dbuf_get b i))))
+    (return acc)))
+
+(fn (bc_req_gen T) (params (read b (DynBuf T)) (w i U32)) (ret T)
+  (requires (lt32 i (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b i))))
+
+(fn bc_req_inout_take (params (inout b (DynBuf U32)) (w i U32)) (ret U32)
+  (requires (lt32 i (dbuf_len b)))
+  (body
+    (let (w v) (dbuf_get b i))
+    (dbuf_clear b)
+    (return v)))
+
+; Variable divisor mod32 r < d proof.
+(fn bc_mod_var_get (params (read b (DynBuf U32)) (w x U32)) (ret U32)
+  (requires (lt32 0 (dbuf_len b)))
+  (no_trap)
+  (body
+    (let (w n) (dbuf_len b))
+    (let (w r) (mod32 x n))
+    (return (dbuf_get b r))))
+
+; Multi-hop BFS: min of 3 buffer lengths elides all 3 checks.
+(fn bc_min3_sum (params (read a (DynBuf U32)) (read b (DynBuf U32)) (read c (DynBuf U32))) (ret U32)
+  (no_trap)
+  (body
+    (let (w la) (dbuf_len a))
+    (let (w lb) (dbuf_len b))
+    (let (w lc) (dbuf_len c))
+    (var m1 U32 la)
+    (if (lt32 lb m1) (then (assign m1 lb)))
+    (var m U32 m1)
+    (if (lt32 lc m) (then (assign m lc)))
+    (var acc U32 0)
+    (for (i 0..m)
+      (assign acc (add32 acc (add32 (dbuf_get a i) (add32 (dbuf_get b i) (dbuf_get c i))))))
+    (return acc)))
+
+; Branch merge preserves FactDiff after conditional dbuf_resize.
+(fn bc_resize_merge_sum (params (inout b (DynBuf U32)) (w n U32)) (ret U32)
+  (no_trap allow_alloc)
+  (body
+    (if (lt32 (dbuf_len b) n)
+      (then (dbuf_resize (inout b) n 3)))
+    (var acc U32 0)
+    (for (i 0..n)
+      (assign acc (add32 acc (dbuf_get b i))))
+    (return acc)))
+
+(fn bc_div_guards (params (w a U32) (w d U32) (w x U64) (w d64 U64)) (ret U64)
+  (no_trap)
+  (body
+    (var acc U64 0)
+    (if (ne32 d 0)
+      (then (assign acc (add64 acc (cast U64 (add32 (div32 a d) (mod32 a d)))))))
+    (if (ne64 d64 0)
+      (then (assign acc (add64 acc (add64 (div64 x d64) (mod64 x d64))))))
+    (return acc)))
+
+(fn bc_block_notrap (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body
+    (var out U32 0)
+    (if (lt32 i (dbuf_len b))
+      (then
+        (no_trap
+          (assign out (dbuf_get b i)))))
+    (return out)))
+
+(fn test_requires_and_notrap (params) (ret Bool)
+  (body
+    (let (1 a) (dbuf_new U32 4))
+    (let (1 b) (dbuf_new U32 4))
+    (defer (dbuf_free a))
+    (defer (dbuf_free b))
+    (dbuf_push a 10)
+    (dbuf_push a 20)
+    (dbuf_push a 30)
+    (dbuf_push a 40)
+    (dbuf_push b 1)
+    (dbuf_push b 2)
+    (dbuf_push b 3)
+    (dbuf_push b 4)
+    (var ok Bool true)
+    (if (lt32 2 (dbuf_len a))
+      (then
+        (assign ok (andb ok (eq32 (bc_req_get (read a) 2) 30)))
+        (assign ok (andb ok (eq32 (bc_req_gen (read a) 2) 30)))
+        (assign ok (andb ok (eq32 (bc_block_notrap (read a) 2) 30))))
+      (else (assign ok false)))
+    (let (w sl) (dbuf_as_slice (read a)))
+    (if (le32 3 (slice_len sl))
+      (then (assign ok (andb ok (eq32 (bc_req_slice_sum sl 3) 60))))
+      (else (assign ok false)))
+    (assign ok (andb ok (eq8 (bc_req_str_byte "kern" 2) 'r')))
+    (if (andb (eq32 (dbuf_len a) (dbuf_len b)) (lt32 1 (dbuf_len a)))
+      (then (assign ok (andb ok (eq32 (bc_req_eq_pair (read a) (read b) 1) 22))))
+      (else (assign ok false)))
+    (if (le32 BCE_C_LIMIT (dbuf_len a))
+      (then (assign ok (andb ok (eq32 (bc_req_const (read a)) 100))))
+      (else (assign ok false)))
+    (let (1 h) (BceHolder (dbuf_new U32 2)))
+    (dbuf_push (field h buf) 99)
+    (if (lt32 0 (dbuf_len (field h buf)))
+      (then (assign ok (andb ok (eq32 (bc_req_field (read h) 0) 99))))
+      (else (assign ok false)))
+    (var taken U32 0)
+    (if (lt32 0 (dbuf_len (field h buf)))
+      (then (assign taken (bc_req_inout_take (inout (field h buf)) 0))))
+    (unpack h (hb))
+    (dbuf_free hb)
+    (return (andb ok (eq32 taken 99)))))
+
+(fn test_div_u64_nonzero_soundness (params) (ret Bool)
+  (body
+    ; 0x1_0000_0000 has low 32 bits == 0: must be treated as nonzero in U64.
+    (let (w big U64) 4294967296)
+    (let (w two_big U64) 8589934593)
+    (var ok Bool true)
+    (if (ne64 big 0)
+      (then
+        (assign ok (andb ok (eq64 (bc_req_div 20 6 two_big big) 8)))
+        (assign ok (andb ok (eq64 (bc_div_guards 20 6 two_big big) 8))))
+      (else (assign ok false)))
+    (let (w z U64) 0)
+    (if (ne64 z 0)
+      (then (assign ok false))
+      (else (assign ok (andb ok (eq64 (bc_div_guards 20 0 two_big z) 0)))))
+    (return ok)))
+
+(fn test_bce_merges_and_mod (params) (ret Bool)
+  (body
+    (let (1 a) (dbuf_new U32 3))
+    (let (1 b) (dbuf_new U32 2))
+    (let (1 c) (dbuf_new U32 4))
+    (defer (dbuf_free a))
+    (defer (dbuf_free b))
+    (defer (dbuf_free c))
+    (dbuf_push a 1)
+    (dbuf_push a 2)
+    (dbuf_push a 3)
+    (dbuf_push b 10)
+    (dbuf_push b 20)
+    (dbuf_push c 100)
+    (dbuf_push c 200)
+    (dbuf_push c 300)
+    (dbuf_push c 400)
+    (var ok Bool (eq32 (bc_min3_sum (read a) (read b) (read c)) 333))
+    (if (lt32 0 (dbuf_len a))
+      (then (assign ok (andb ok (eq32 (bc_mod_var_get (read a) 100) 2))))
+      (else (assign ok false)))
+    (let (w rsum) (bc_resize_merge_sum (inout b) 5))
+    (assign ok (andb ok (eq32 rsum 39)))
+    (return ok)))
+
+(fn test_requires_inout_pre_check (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 2))
+    (defer (dbuf_free b))
+    (dbuf_push b 77)
+    (if (lt32 0 (dbuf_len b))
+      (then
+        (let (w v) (bc_req_inout_take (inout b) 0))
+        (return (andb (eq32 v 77) (eq32 (dbuf_len b) 0)))))
+    (return false)))

@@ -846,6 +846,7 @@
     (if (get c has_err) (then (return none)))
     (let (w fi) (sub32 (dbuf_len (field c fns)) 1))
     (let (1 pb) (dbuf_new U8 64))
+    (bce_emit_requires_comment (read c) (get (dbuf_get (field c fns) fi) req_sexp) (inout pb))
     (span_push_to (read c) (inout pb) proto)
     (buf_push_str (inout pb) ";\n")
     (buf_push_buf (inout (field c protos_c)) (read pb))
