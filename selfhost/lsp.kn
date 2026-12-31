@@ -1853,7 +1853,7 @@
         (return)))
     (let (w is_seq) (orb (orb (span_eq_str (read c) hsp "body") (span_eq_str (read c) hsp "then"))
         (orb (orb (span_eq_str (read c) hsp "else") (span_eq_str (read c) hsp "while"))
-          (orb (span_eq_str (read c) hsp "defer") (orb (span_eq_str (read c) hsp "thread_scope") (span_eq_str (read c) hsp "with_hardware_dit"))))))
+          (orb (span_eq_str (read c) hsp "defer") (orb (span_eq_str (read c) hsp "thread_scope") (orb (span_eq_str (read c) hsp "with_hardware_dit") (span_eq_str (read c) hsp "no_trap")))))))
     (if is_seq
       (then
         (var start U32 1)
@@ -2006,7 +2006,7 @@
 
 (fn lsp_is_special_form (params (read lbl (DynBuf U8))) (ret Bool)
   (body
-    (return (buf_in_words (read lbl) "let var assign if if_lt if_ne while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct"))))
+    (return (buf_in_words (read lbl) "let var assign if if_lt if_ne while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct no_trap"))))
 
 (fn lsp_emit_primitives (params (inout out (DynBuf U8)) (inout seen_pool (DynBuf U8)) (inout seen_spans (DynBuf Span)) (read prefix (DynBuf U8))) (ret Bool)
   (body
@@ -2763,7 +2763,7 @@
     (if (eq32 sp (none_id)) (then (return true)))
     (let (1 tmp) (dbuf_new U8 32))
     (span_push_to (read c) (inout tmp) sp)
-    (let (w is_kw) (buf_in_words (read tmp) "fn struct enum const import def theorem inductive extern params ret body linear align read inout then else true false w imp let var assign if if_lt if_ne while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct get field set! setf at the cast fits size_of offset_of .. range"))
+    (let (w is_kw) (buf_in_words (read tmp) "fn struct enum const import def theorem inductive extern params ret body linear align read inout then else true false w imp let var assign if if_lt if_ne while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct no_trap requires allow_alloc get field set! setf at the cast fits size_of offset_of .. range"))
     (dbuf_free tmp)
     (return is_kw)))
 
@@ -3272,7 +3272,7 @@
         (return)))
     (if (orb (orb (span_eq_str (read c) hsp "then") (span_eq_str (read c) hsp "else"))
         (orb (orb (span_eq_str (read c) hsp "while") (span_eq_str (read c) hsp "defer"))
-          (orb (span_eq_str (read c) hsp "body") (orb (span_eq_str (read c) hsp "thread_scope") (span_eq_str (read c) hsp "with_hardware_dit")))))
+          (orb (span_eq_str (read c) hsp "body") (orb (span_eq_str (read c) hsp "thread_scope") (orb (span_eq_str (read c) hsp "with_hardware_dit") (span_eq_str (read c) hsp "no_trap"))))))
       (then
         (var k U32 1)
         (while (lt32 k len)
@@ -3703,7 +3703,7 @@
         (return)))
     (if (orb (orb (span_eq_str (read c) hsp "then") (span_eq_str (read c) hsp "else"))
         (orb (orb (span_eq_str (read c) hsp "while") (span_eq_str (read c) hsp "defer"))
-          (orb (span_eq_str (read c) hsp "body") (orb (span_eq_str (read c) hsp "thread_scope") (span_eq_str (read c) hsp "with_hardware_dit")))))
+          (orb (span_eq_str (read c) hsp "body") (orb (span_eq_str (read c) hsp "thread_scope") (orb (span_eq_str (read c) hsp "with_hardware_dit") (span_eq_str (read c) hsp "no_trap"))))))
       (then
         (var k U32 1)
         (while (lt32 k len)

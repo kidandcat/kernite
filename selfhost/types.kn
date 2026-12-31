@@ -299,7 +299,22 @@
   (pstart U32)
   (plen U32)
   (ret_tm U32)
-  (is_extern Bool))
+  (is_extern Bool)
+  (no_trap_mode U32)
+  (req_sexp U32)
+  (body_sexp U32))
+
+(struct FnClauses
+  (ok Bool)
+  (req_sexp U32)
+  (no_trap_mode U32)
+  (body_sexp U32))
+
+(struct BceCallEdge
+  (caller_fi U32)
+  (callee_fi U32)
+  (call_sexp U32)
+  (no_trap_mode U32))
 
 (struct PendingFn
   (sexp U32)
@@ -651,6 +666,7 @@
   (bce_last_inv_line U32)
   (bce_last_is_const Bool)
   (bce_sites (DynBuf BceSite))
+  (bce_call_edges (DynBuf BceCallEdge))
   (bce_anf_names (DynBuf U32))
   (bce_anf_sexps (DynBuf U32))
   (want_bce_report Bool)
@@ -748,6 +764,7 @@
     (let (1 bce_u64_nz) (dbuf_new U32 32))
     (let (1 bce_place_inv_line) (dbuf_new U32 64))
     (let (1 bce_sites) (dbuf_new BceSite 128))
+    (let (1 bce_call_edges) (dbuf_new BceCallEdge 64))
     (let (1 bce_anf_names) (dbuf_new U32 64))
     (let (1 bce_anf_sexps) (dbuf_new U32 64))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
@@ -789,7 +806,7 @@
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
         0 4294967295 4294967295 false false 0
         0 bce_local_u64_id bce_u64_nz 0 false
-        false bce_place_inv_line 0 0 false bce_sites bce_anf_names bce_anf_sexps false 4294967295 0 0 0))
+        false bce_place_inv_line 0 0 false bce_sites bce_call_edges bce_anf_names bce_anf_sexps false 4294967295 0 0 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -820,9 +837,10 @@
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
         _ _ _ _ _ _
         _ bce_local_u64_id bce_u64_nz _ _
-        _ bce_place_inv_line _ _ _ bce_sites bce_anf_names bce_anf_sexps _ _ _ _ _))
+        _ bce_place_inv_line _ _ _ bce_sites bce_call_edges bce_anf_names bce_anf_sexps _ _ _ _ _))
     (dbuf_free bce_anf_sexps)
     (dbuf_free bce_anf_names)
+    (dbuf_free bce_call_edges)
     (dbuf_free bce_sites)
     (dbuf_free bce_place_inv_line)
     (dbuf_free bce_u64_nz)

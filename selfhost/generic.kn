@@ -603,14 +603,8 @@
 ; Declares (fn (Name T1 ...) (params ...) (ret R) (body ...)).
 (fn decl_gen_fn (params (inout c Comp) (w d U32)) (ret Bool)
   (body
-    (let (w len) (sexp_list_len (read c) d))
-    (var ok_f Bool false)
-    (if (eq32 len 5)
-      (then
-        (if (andb (sexp_head_is (read c) (sexp_list_get (read c) d 2) "params") (andb (sexp_head_is (read c) (sexp_list_get (read c) d 3) "ret") (sexp_head_is (read c) (sexp_list_get (read c) d 4) "body")))
-          (then (assign ok_f true)))))
-    (if (notb ok_f)
-      (then (err_at (inout c) d "expected (fn (Name T ...) (params ...) (ret R) (body ...))") (return false)))
+    (let (w fc) (fn_parse_clauses (inout c) d false))
+    (if (notb (get fc ok)) (then (return false)))
     (let (w s1) (sexp_list_get (read c) d 1))
     (let (w n1) (sexp_list_len (read c) s1))
     (if (lt32 n1 2)

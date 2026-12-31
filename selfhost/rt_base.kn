@@ -2448,7 +2448,10 @@
     (var fnc U32 fname)
     (if (get sig is_extern)
       (then (bce_record_site_raw (inout c) e fname 6 0 0 1 4 10 0 0 0))
-      (else (assign fnc (c_ident_span (inout c) fname))))
+      (else
+        (assign fnc (c_ident_span (inout c) fname))
+        (if (ne32 (get c cur_fn_idx) (none_id))
+          (then (dbuf_push (field c bce_call_edges) (BceCallEdge (get c cur_fn_idx) fi e (get c cur_no_trap_mode)))))))
     (let (1 tmp) (dbuf_new U8 64))
     (span_push_to (read c) (inout tmp) fnc)
     (dbuf_push tmp '(')
@@ -2477,27 +2480,8 @@
   (body
     (let (w none0) (none_id))
     (let (w is_gen) (ne32 name_override none0))
-    (let (w len) (sexp_list_len (read c) d))
-    (var exp_len U32 5)
-    (if is_extern (then (assign exp_len 4)) (else))
-    (var ok_f Bool false)
-    (let (w leq) (eq32 len exp_len))
-    (if leq
-      (then
-        (let (w r3) (sexp_list_get (read c) d 3))
-        (let (w is_ret) (sexp_head_is (read c) r3 "ret"))
-        (if is_ret
-          (then
-            (if is_extern
-              (then (assign ok_f true))
-              (else
-                (let (w b4) (sexp_list_get (read c) d 4))
-                (let (w is_b) (sexp_head_is (read c) b4 "body"))
-                (assign ok_f is_b))))
-          (else)))
-      (else))
-    (let (w nok) (notb ok_f))
-    (if nok (then (err_at (inout c) d "bad fn/extern declaration") (return 0)) (else))
+    (let (w fc) (fn_parse_clauses (inout c) d is_extern))
+    (if (notb (get fc ok)) (then (return 0)))
     (let (w s_name) (sexp_list_get (read c) d 1))
     (let (w s_params) (sexp_list_get (read c) d 2))
     (let (w s_ret) (sexp_list_get (read c) d 3))
@@ -2729,7 +2713,7 @@
     (dbuf_free ps)
     (var ret_tm_final U32 rt_tm)
     (if is_gen (then (assign ret_tm_final (core_quote (inout c) nps rv))))
-    (let (w sig) (FnSigNode name pstart nps ret_tm_final is_extern))
+    (let (w sig) (FnSigNode name pstart nps ret_tm_final is_extern (get fc no_trap_mode) (get fc req_sexp) (get fc body_sexp)))
     (dbuf_push (field c fns) sig)
     (var proto_sp U32 0)
     (if is_main

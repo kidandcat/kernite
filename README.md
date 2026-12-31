@@ -83,7 +83,7 @@ What Kernite checks statically today:
 
 What is **not** statically proved today (current TCB boundary):
 
-* Unproved `DynBuf` indexing/allocation and unproved `div*`/`mod*` **trap cleanly at runtime via `KN_TRAP()`** rather than causing C undefined behavior (`div32_checked`..`modi64_checked` in `std/result.kn` return `(Opt T)` with zero `KN_TRAP`).
+* Unproved `DynBuf` indexing/allocation and unproved `div*`/`mod*` **trap cleanly at runtime via `KN_TRAP()`** rather than causing C undefined behavior (`div32_checked`..`modi64_checked` in `std/result.kn` return `(Opt T)` with zero `KN_TRAP`). Functions and blocks annotated with `(no_trap)` (or `(no_trap allow_alloc)` to allow allocation traps only) reject any remaining disallowed `KN_TRAP` via call-graph fixed-point inference (`E0505`), but **`no_trap` does not guarantee termination or absence of stack overflow**.
 * `U8`, `U16`, `I32`, `I64`, `F32`, and `F64` arithmetic remain runtime-only (not yet reduced inside dependent type terms).
 * The type/proof checker, elaborator, and bounds-check elimination pass (**BCE**, `selfhost/bce.kn`) are currently part of the same self-hosted compiler (`selfhost/core.kn` + `selfhost/elab.kn` + `selfhost/bce.kn` + `selfhost/rt*.kn`) with 32 prelude bitvector typing rules (`prim_def`, rejected in user code). **BCE is in the TCB** because a soundness bug in `selfhost/bce.kn` would elide a required `KN_TRAP()` and emit an unchecked out-of-bounds memory access or division in C. Extracting a small standalone micro-kernel proof checker separated from elaboration is the next milestone.
 

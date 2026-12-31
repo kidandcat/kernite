@@ -1065,6 +1065,13 @@
         (if (span_eq_str (read c) hsp "body") (then (check_indent_seq (inout c) id "body" 1 false)))
         (if (span_eq_str (read c) hsp "defer") (then (check_indent_seq (inout c) id "defer" 1 false)))
         (if (span_eq_str (read c) hsp "with_hardware_dit") (then (check_indent_seq (inout c) id "with_hardware_dit" 1 false)))
+        (if (span_eq_str (read c) hsp "requires") (then (check_indent_seq (inout c) id "requires" 1 false)))
+        (if (span_eq_str (read c) hsp "no_trap")
+          (then
+            (var nt_i U32 1)
+            (if (andb (ge32 len 2) (sexp_atom_is (read c) (sexp_list_get (read c) id 1) "allow_alloc"))
+              (then (assign nt_i 2)))
+            (check_indent_seq (inout c) id "no_trap" nt_i false)))
         (if (span_eq_str (read c) hsp "fallback") (then (check_indent_seq (inout c) id "fallback" 1 false)))
         (if (span_eq_str (read c) hsp "dbuf_borrow_read") (then (check_indent_seq (inout c) id "dbuf_borrow_read" 4 false)))
         (if (span_eq_str (read c) hsp "dbuf_borrow_mut") (then (check_indent_seq (inout c) id "dbuf_borrow_mut" 4 false)))
