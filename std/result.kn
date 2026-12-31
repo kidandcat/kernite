@@ -59,8 +59,7 @@
   (body
     (let (w ia) (err_code_id a))
     (let (w ib) (err_code_id b))
-    (let (w r) (eq32 ia ib))
-    (return r)))
+    (return (eq32 ia ib))))
 
 (fn err_code_str (params (w e ErrCode)) (ret Str)
   (body
@@ -90,8 +89,7 @@
   (body
     (let (w ia) (ord_id a))
     (let (w ib) (ord_id b))
-    (let (w r) (eq32 ia ib))
-    (return r)))
+    (return (eq32 ia ib))))
 
 (fn ord_is_lt (params (w o Ord)) (ret Bool)
   (body
@@ -115,39 +113,30 @@
 
 (fn sint_zero (params) (ret SInt)
   (body
-    (let (w r) (SInt false 0))
-    (return r)))
+    (return (SInt false 0))))
 
 (fn sint_pos (params (w mag U32)) (ret SInt)
   (body
-    (let (w r) (SInt false mag))
-    (return r)))
+    (return (SInt false mag))))
 
 (fn sint_neg (params (w mag U32)) (ret SInt)
   (body
-    (let (w z) (eq32 mag 0))
-    (if z
+    (if (eq32 mag 0)
       (then (let (w r) (SInt false 0)) (return r))
       (else (let (w r) (SInt true mag)) (return r)))))
 
 (fn sint_is_zero (params (w x SInt)) (ret Bool)
   (body
-    (let (w m) (get x mag))
-    (let (w r) (eq32 m 0))
-    (return r)))
+    (return (eq32 (get x mag) 0))))
 
 (fn sint_is_neg (params (w x SInt)) (ret Bool)
   (body
-    (let (w m) (get x mag))
-    (let (w z) (eq32 m 0))
-    (if z (then (return false)) (else))
-    (let (w n) (get x neg))
-    (return n)))
+    (if (eq32 (get x mag) 0) (then (return false)))
+    (return (get x neg))))
 
 (fn sint_mag (params (w x SInt)) (ret U32)
   (body
-    (let (w m) (get x mag))
-    (return m)))
+    (return (get x mag))))
 
 ; Convert SInt <-> F64 (total, saturating on out-of-range/NaN).
 (fn sint_to_f64 (params (w x SInt)) (ret F64)
@@ -167,19 +156,14 @@
 (fn sint_eq (params (w a SInt) (w b SInt)) (ret Bool)
   (body
     (let (w ma) (get a mag))
-    (let (w mb) (get b mag))
-    (let (w meq) (eq32 ma mb))
-    (let (w mneq) (notb meq))
-    (if mneq (then (return false)) (else))
-    (let (w za) (eq32 ma 0))
-    (if za (then (return true)) (else))
+    (if (notb (eq32 ma (get b mag))) (then (return false)))
+    (if (eq32 ma 0) (then (return true)))
     (let (w na) (get a neg))
     (let (w nb) (get b neg))
     (if na
       (then (return nb))
       (else
-        (let (w nb_not) (notb nb))
-        (return nb_not)))))
+        (return (notb nb))))))
 
 (fn sint_lt (params (w a SInt) (w b SInt)) (ret Bool)
   (body
@@ -190,13 +174,9 @@
     (let (w na) (sint_is_neg a))
     (let (w nb) (sint_is_neg b))
     (let (w nna) (notb na))
-    (let (w nnb) (notb nb))
-    (let (w a_neg_b_nonneg) (andb na nnb))
-    (if a_neg_b_nonneg (then (return true)) (else))
-    (let (w a_nonneg_b_neg) (andb nna nb))
-    (if a_nonneg_b_neg (then (return false)) (else))
-    (let (w both_z) (andb za zb))
-    (if both_z (then (return false)) (else))
+    (if (andb na (notb nb)) (then (return true)))
+    (if (andb nna nb) (then (return false)))
+    (if (andb za zb) (then (return false)))
     (if na
       (then
         (let (w r) (gt32 ma mb))
@@ -207,10 +187,8 @@
 
 (fn sint_cmp (params (w a SInt) (w b SInt)) (ret Ord)
   (body
-    (let (w eq) (sint_eq a b))
-    (if eq (then (return OrdEq)) (else))
-    (let (w lt) (sint_lt a b))
-    (if lt (then (return OrdLt)) (else (return OrdGt)))))
+    (if (sint_eq a b) (then (return OrdEq)))
+    (if (sint_lt a b) (then (return OrdLt)) (else (return OrdGt)))))
 
 ; ---- Opt* ------------------------------------------------------------------
 
@@ -347,3 +325,101 @@
     (match r
       (OkUnit (return ErrNone))
       ((ErrUnit e) (return e)))))
+
+; ---- Checked division & modulo (zero-trap, returns (Opt T)) --------------
+
+(fn div32_checked (params (w a U32) (w b U32)) (ret (Opt U32))
+  (body
+    (if_ne (h b 0)
+      (then (return (Some (div32_proved a b h))))
+      (else (return None)))))
+
+(fn mod32_checked (params (w a U32) (w b U32)) (ret (Opt U32))
+  (body
+    (if_ne (h b 0)
+      (then (return (Some (mod32_proved a b h))))
+      (else (return None)))))
+
+(fn div64_checked (params (w a U64) (w b U64)) (ret (Opt U64))
+  (body
+    (if_ne (h b 0)
+      (then (return (Some (div64_proved a b h))))
+      (else (return None)))))
+
+(fn mod64_checked (params (w a U64) (w b U64)) (ret (Opt U64))
+  (body
+    (if_ne (h b 0)
+      (then (return (Some (mod64_proved a b h))))
+      (else (return None)))))
+
+(fn divi32_checked (params (w a I32) (w b I32)) (ret (Opt I32))
+  (body
+    (let (w min_i I32) -2147483648)
+    (let (w neg1 I32) -1)
+    (if (andb (eqi32 a min_i) (eqi32 b neg1))
+      (then (return None)))
+    (let (w neg_a) (lti32 a 0))
+    (let (w neg_b) (lti32 b 0))
+    (var ua U32 (cast U32 a))
+    (if neg_a (then (assign ua (sub32 0 ua))))
+    (var ub U32 (cast U32 b))
+    (if neg_b (then (assign ub (sub32 0 ub))))
+    (if_ne (h ub 0)
+      (then
+        (let (w q) (div32_proved ua ub h))
+        (if (orb (andb neg_a (notb neg_b)) (andb (notb neg_a) neg_b))
+          (then (return (Some (cast I32 (sub32 0 q)))))
+          (else (return (Some (cast I32 q))))))
+      (else (return None)))))
+
+(fn modi32_checked (params (w a I32) (w b I32)) (ret (Opt I32))
+  (body
+    (let (w neg_a) (lti32 a 0))
+    (let (w neg_b) (lti32 b 0))
+    (var ua U32 (cast U32 a))
+    (if neg_a (then (assign ua (sub32 0 ua))))
+    (var ub U32 (cast U32 b))
+    (if neg_b (then (assign ub (sub32 0 ub))))
+    (if_ne (h ub 0)
+      (then
+        (let (w r) (mod32_proved ua ub h))
+        (if neg_a
+          (then (return (Some (cast I32 (sub32 0 r)))))
+          (else (return (Some (cast I32 r))))))
+      (else (return None)))))
+
+(fn divi64_checked (params (w a I64) (w b I64)) (ret (Opt I64))
+  (body
+    (let (w min_i I64) -9223372036854775808)
+    (let (w neg1 I64) -1)
+    (if (andb (eqi64 a min_i) (eqi64 b neg1))
+      (then (return None)))
+    (let (w neg_a) (lti64 a 0))
+    (let (w neg_b) (lti64 b 0))
+    (var ua U64 (cast U64 a))
+    (if neg_a (then (assign ua (sub64 0 ua))))
+    (var ub U64 (cast U64 b))
+    (if neg_b (then (assign ub (sub64 0 ub))))
+    (if_ne (h ub 0)
+      (then
+        (let (w q) (div64_proved ua ub h))
+        (if (orb (andb neg_a (notb neg_b)) (andb (notb neg_a) neg_b))
+          (then (return (Some (cast I64 (sub64 0 q)))))
+          (else (return (Some (cast I64 q))))))
+      (else (return None)))))
+
+(fn modi64_checked (params (w a I64) (w b I64)) (ret (Opt I64))
+  (body
+    (let (w neg_a) (lti64 a 0))
+    (let (w neg_b) (lti64 b 0))
+    (var ua U64 (cast U64 a))
+    (if neg_a (then (assign ua (sub64 0 ua))))
+    (var ub U64 (cast U64 b))
+    (if neg_b (then (assign ub (sub64 0 ub))))
+    (if_ne (h ub 0)
+      (then
+        (let (w r) (mod64_proved ua ub h))
+        (if neg_a
+          (then (return (Some (cast I64 (sub64 0 r)))))
+          (else (return (Some (cast I64 r))))))
+      (else (return None)))))

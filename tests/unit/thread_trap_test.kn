@@ -91,6 +91,12 @@
     (defer (dbuf_free tmp))
     (return (checked_div32 a b))))
 
+(fn worker_raw_div_zero (params (w a U32) (w b U32)) (ret U32)
+  (body
+    (let (1 tmp) (buf_from_str "raw div trap"))
+    (defer (dbuf_free tmp))
+    (return (div32 a b))))
+
 (fn worker_nat_overflow (params) (ret U32)
   (body
     (let (1 tmp) (dbuf_new U8 32))
@@ -125,6 +131,10 @@
     (match (thread_join_try h4)
       (JoinUnitOk (assign ok false))
       ((JoinUnitTrapped code) (if (ne32 code 7) (then (assign ok false)))))
+    (let (1 h5) (thread_spawn worker_raw_div_zero 100 0))
+    (match (thread_join_try h5)
+      ((JoinOk _) (assign ok false))
+      ((JoinTrapped code) (if (ne32 code 1) (then (assign ok false)))))
     (return ok)))
 
 (fn deep_trapper (params (1 owned_b (DynBuf U8)) (read nested (DynBuf (DynBuf U8)))) (ret U32)

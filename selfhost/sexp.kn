@@ -1072,6 +1072,7 @@
         (if (span_eq_str (read c) hsp "try") (then (check_indent_seq (inout c) id "try" 3 false)))
         (if (span_eq_str (read c) hsp "if") (then (check_indent_seq (inout c) id "if" 2 true)))
         (if (span_eq_str (read c) hsp "if_lt") (then (check_indent_seq (inout c) id "if_lt" 2 true)))
+        (if (span_eq_str (read c) hsp "if_ne") (then (check_indent_seq (inout c) id "if_ne" 2 true)))
         (if (span_eq_str (read c) hsp "thread_scope")
           (then
             (var ts_start U32 1)

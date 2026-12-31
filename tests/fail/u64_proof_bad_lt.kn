@@ -1,0 +1,2 @@
+; expect: refl cannot prove
+(theorem bad (params) (ret (Lt64 0x1_0000_0000 0x1_0000_0000)) refl)

@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=113
+TOTAL=114
 
 check_no_runtime() {
     local cfile="$1"
@@ -754,6 +754,29 @@ cat << 'EOF' > "$OUT_DIR/std_result.kn"
     (let (w run2e) (res_unit_err run2))
     (let (w run2_ok) (err_code_eq run2e ErrInvalid))
     (if run2_ok (then) (else (return 118)))
+
+    (if (notb (eq32 (opt_u32_unwrap_or (div32_checked 21 3) 0) 7)) (then (return 119)))
+    (if (opt_u32_is_some (div32_checked 21 0)) (then (return 120)))
+    (if (notb (eq32 (opt_u32_unwrap_or (mod32_checked 23 5) 0) 3)) (then (return 121)))
+    (if (opt_u32_is_some (mod32_checked 23 0)) (then (return 122)))
+    (match (div64_checked 0x2_0000_0000 4) ((Some q64) (if (ne64 q64 0x8000_0000) (then (return 123)))) (None (return 124)))
+    (match (div64_checked 100 0) ((Some _) (return 125)) (None))
+    (match (mod64_checked 0x1_0000_0009 0x1_0000_0000) ((Some m64) (if (ne64 m64 9) (then (return 126)))) (None (return 127)))
+    (match (mod64_checked 9 0) ((Some _) (return 128)) (None))
+    (let (w imin I32) -2147483648)
+    (let (w ineg1 I32) -1)
+    (match (divi32_checked -7 2) ((Some qi) (if (nei32 qi -3) (then (return 129)))) (None (return 130)))
+    (match (divi32_checked imin ineg1) ((Some _) (return 131)) (None))
+    (match (divi32_checked 7 0) ((Some _) (return 132)) (None))
+    (match (modi32_checked -7 2) ((Some mi) (if (nei32 mi -1) (then (return 133)))) (None (return 134)))
+    (match (modi32_checked imin ineg1) ((Some mi2) (if (nei32 mi2 0) (then (return 135)))) (None (return 136)))
+    (match (modi32_checked 7 0) ((Some _) (return 137)) (None))
+    (let (w lmin I64) -9223372036854775808)
+    (let (w lneg1 I64) -1)
+    (match (divi64_checked -9 2) ((Some ql) (if (nei64 ql -4) (then (return 138)))) (None (return 139)))
+    (match (divi64_checked lmin lneg1) ((Some _) (return 140)) (None))
+    (match (modi64_checked lmin lneg1) ((Some ml) (if (nei64 ml 0) (then (return 141)))) (None (return 142)))
+    (match (modi64_checked 9 0) ((Some _) (return 143)) (None))
 
     (return 42)))
 EOF
@@ -4144,9 +4167,9 @@ cat > "$OUT_DIR/total_arith.kn" <<'EOF'
 
 (fn main (params) (ret U32)
   (body
-    ; x/0 = 0, x%0 = x, shifts >= 32 give 0, str_get out of range gives 0
-    (let (w a) (calc 100 0))
-    (let (w a_ok) (eq32 a 1125))
+    ; dynamic div/mod trap on 0; shifts >= 32 give 0, str_get out of range gives 0
+    (let (w a) (calc 100 7))
+    (let (w a_ok) (eq32 a 13641))
     (if a_ok (then) (else (return 1)))
     (let (w b) (calc 1 40))
     (let (w b_ok) (eq32 b 9))
@@ -4163,8 +4186,12 @@ if ! grep -Fq "(uint32_t)(x / 4u)" "$OUT_DIR/total_arith.c"; then
     echo "FAIL: total_arith.c should emit an unguarded division for a nonzero literal divisor" >&2
     exit 1
 fi
-if ! grep -Fq "(y) != 0u ? (x) / (y) : 0u" "$OUT_DIR/total_arith.c"; then
-    echo "FAIL: total_arith.c missing guarded division" >&2
+if ! grep -Fq "kn_div_u32(x, y)" "$OUT_DIR/total_arith.c"; then
+    echo "FAIL: total_arith.c missing trapping kn_div_u32 helper" >&2
+    exit 1
+fi
+if ! grep -Fq "kn_mod_u32(x, y)" "$OUT_DIR/total_arith.c"; then
+    echo "FAIL: total_arith.c missing trapping kn_mod_u32 helper" >&2
     exit 1
 fi
 # Unsanitized and UBSan builds must agree (no UB on the edge cases).
@@ -4222,12 +4249,42 @@ trap_case dbuf_pop_empty '    (let (w x) (dbuf_pop b))
     (let (w y) (dbuf_pop b))
     (let (w z) (dbuf_pop b))' 77
 trap_case dbuf_trunc_grow '    (dbuf_trunc b 3)' 77
+trap_case div32_zero '    (var z U32 0)
+    (let (w q) (div32 7 z))
+    (assign r q)' 77
+trap_case mod32_zero '    (var z U32 0)
+    (let (w q) (mod32 7 z))
+    (assign r q)' 77
+trap_case div64_zero '    (var z U64 0)
+    (let (w q) (div64 7 z))
+    (assign r (cast U32 q))' 77
+trap_case mod64_zero '    (var z U64 0)
+    (let (w q) (mod64 7 z))
+    (assign r (cast U32 q))' 77
+trap_case div16_zero '    (var z U16 0)
+    (let (w q) (div16 7 z))
+    (assign r (cast U32 q))' 77
+trap_case mod8_zero '    (var z U8 0)
+    (let (w q) (mod8 7 z))
+    (assign r (cast U32 q))' 77
+trap_case divi32_zero '    (var z I32 0)
+    (let (w q) (divi32 7 z))
+    (assign r (cast U32 q))' 77
+trap_case modi32_zero '    (var z I32 0)
+    (let (w q) (modi32 7 z))
+    (assign r (cast U32 q))' 77
+trap_case divi64_zero '    (var z I64 0)
+    (let (w q) (divi64 7 z))
+    (assign r (cast U32 q))' 77
+trap_case modi64_zero '    (var z I64 0)
+    (let (w q) (modi64 7 z))
+    (assign r (cast U32 q))' 77
 # Without an override KN_TRAP() defaults to abort().
 if ! grep -Fq "#define KN_TRAP() abort()" "$OUT_DIR/dbuf_get_oob.c"; then
     echo "FAIL: dbuf_get_oob.c missing default KN_TRAP()" >&2
     exit 1
 fi
-echo "  [41/$TOTAL] ok: runtime_safety_total_arith_and_dynbuf_traps (div/mod/shift/str_get total; get/set/pop/trunc trap)"
+echo "  [41/$TOTAL] ok: runtime_safety_total_arith_and_dynbuf_traps (shift/str_get total; div/mod by 0 and get/set/pop/trunc trap)"
 
 # ---- 42. Diagnostics: every broken fn body reported, stable codes, --json, explain ----
 DG="$OUT_DIR/diag"
@@ -8529,5 +8586,67 @@ if [ "$mail_fuzz_out" != "mail_fuzz_test_ok" ]; then
     exit 1
 fi
 echo "  [113/$TOTAL] ok: mail_fuzz (14,000 deterministic mutations across 7 parsers)"
+
+# 114. u32_u64_proofs (U32/U64 compile-time theorems, if_lt/if_ne, proved div/mod zero-trap C99, negative JSON codes)
+"$KERNC" test "$ROOT/tests/unit/u32_u64_proofs_test.kn" -o "$OUT_DIR/ut_u32_u64_proofs.c"
+if grep -Eq "kn_div_|kn_mod_" "$OUT_DIR/ut_u32_u64_proofs.c"; then
+    echo "FAIL: group 114 ut_u32_u64_proofs.c emitted unproved kn_div_/kn_mod_ helper" >&2
+    exit 1
+fi
+cat > "$OUT_DIR/u32_u64_freestanding.kn" <<'KNFS'
+(const MASK U32 15)
+(fn fs_ring_get (params (read arr (Array 16 U32)) (w idx U32)) (ret U32)
+  (body (return (arr_get arr (and32 idx MASK) (le32_lt_trans (and32_le_right idx MASK) refl)))))
+(fn fs_div32_ok (params (w x U32) (w d U32) (0 h (NonZero32 d))) (ret U32)
+  (body (return (div32_proved x d h))))
+(fn fs_mod64_ok (params (w x U64) (w d U64) (0 h (NonZero64 d))) (ret U64)
+  (body (return (mod64_proved x d h))))
+KNFS
+"$KERNC" build -Werror "$OUT_DIR/u32_u64_freestanding.kn" -o "$OUT_DIR/u32_u64_freestanding.c"
+if grep -Fq "KN_TRAP" "$OUT_DIR/u32_u64_freestanding.c"; then
+    echo "FAIL: group 114 u32_u64_freestanding.c unexpectedly emitted KN_TRAP" >&2
+    exit 1
+fi
+compile_c "$OUT_DIR/u32_u64_freestanding.c" "$OUT_DIR/u32_u64_freestanding.o" "-c -Wextra -Wconversion -Wsign-conversion"
+for leaked in th_u32_arith th_u64_arith th_sym_mod32_lt mod32_lt and32_le_right Lt32 NonZero32; do
+    if grep -Fq -- "$leaked" "$OUT_DIR/ut_u32_u64_proofs.c"; then
+        echo "FAIL: group 114 erased proof symbol '$leaked' leaked into C output" >&2
+        exit 1
+    fi
+done
+compile_c "$OUT_DIR/ut_u32_u64_proofs.c" "$OUT_DIR/ut_u32_u64_proofs" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+u32p_out="$(run_bin "$OUT_DIR/ut_u32_u64_proofs")"
+u32p_rc=$?
+set -e
+if [ "$u32p_rc" -ne 0 ] || ! echo "$u32p_out" | grep -Fxq "3 passed, 0 failed"; then
+    echo "FAIL: tests/unit/u32_u64_proofs_test.kn (rc=$u32p_rc):" >&2
+    echo "$u32p_out" >&2
+    exit 1
+fi
+python3 - "$KERNC" "$ROOT" <<'PYU32NEG'
+import json, subprocess, sys
+kernc, root = sys.argv[1], sys.argv[2]
+expected = [
+    ("tests/fail/u32_proof_bad_eq.kn", "E0501"),
+    ("tests/fail/u32_proof_wrap_ovf.kn", "E0501"),
+    ("tests/fail/u64_proof_bad_lt.kn", "E0501"),
+    ("tests/fail/u32_proof_div_zero_eq.kn", "E0501"),
+    ("tests/fail/u32_div_proved_unproven.kn", "E0501"),
+    ("tests/fail/u32_arr_index_no_proof.kn", "E0501"),
+    ("tests/fail/u32_arr_index_wrong_bound.kn", "E0401"),
+    ("tests/fail/u32_mut_stale_proof.kn", "E0401"),
+    ("tests/fail/user_prim_def_rejected.kn", "E0002"),
+]
+for rel, want_code in expected:
+    p = subprocess.run([kernc, "check", "--json", f"{root}/{rel}"], capture_output=True, text=True)
+    if p.returncode == 0:
+        raise AssertionError(f"{rel} unexpectedly passed check")
+    data = json.loads(p.stderr)
+    codes = [d["code"] for d in data.get("diagnostics", [])]
+    if want_code not in codes:
+        raise AssertionError(f"{rel}: expected {want_code}, got {codes}: {p.stderr}")
+PYU32NEG
+echo "  [114/$TOTAL] ok: u32_u64_proofs (3/3 unit + zero-KN_TRAP erased C99 + 9 negative proof tests)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

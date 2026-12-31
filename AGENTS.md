@@ -90,8 +90,9 @@ Statements inside `(body ...)`:
 | `(match x ((V a b) ...) (_ ...))` | exhaustive over the enum's variants; `_` is the wildcard clause |
 | `(if c (then ...) [(else ...)])` | `c` is a `Bool` variable or call; `else` is optional |
 | `(while c ...)`, `(for (i 0..n) ...)`, `(for (i a b) ...)`, `(for (i n) ...)`, `(break)`, `(continue)` | loops; `0..n` / `a..b` / `a .. b` / `a b` / integer `n` iterate `[start, end)` with `end` evaluated once; `(for (i n) ...)` with `Nat`/literal gives `i : Fin n` |
-| `(local a (Array N T) init)`, `(arr_get a i [h])`, `(arr_set a i v [h])` | stack arrays: the index is a `Fin N`, or a `Nat` with a proof `h : Lt i N` |
-| `(if_lt (h i n) (then ...) (else ...))` | runtime comparison that binds the proof `h : Lt i n` in `then` |
+| `(local a (Array N T) init)`, `(arr_get a i [h])`, `(arr_set a i v [h])` | stack arrays: the index is a `Fin N`, a `Nat` with `h : Lt i N`, or a `U32` with `h : Lt32 i N` |
+| `(if_lt (h i n) (then ...) (else ...))` | runtime comparison (`Nat`, `U32`, `U64`) binding `h : Lt i n` / `Lt32 i n` / `Lt64 i n` in `then` |
+| `(if_ne (h a b) (then ...) (else ...))` | runtime inequality (`U32`, `U64`) binding `h : Ne32 a b` / `Ne64 a b` (e.g. `NonZero32`) in `then` |
 | `(return x)` / `(return)` | |
 
 Constructors are called like fns positionally `(Point 1 2)` or by field name `(Point :y 2 :x 1)` (order-independent, all fields required, works with generics `(Pair :b "hi" :a 1)`); nullary variants are bare atoms: `None`.
@@ -112,7 +113,7 @@ There is no capturing `lam` at runtime. Fns with `0` or `Array` parameters, and 
 
 ## Primitives
 
-Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: `div x 0 = 0`, `mod x 0 = x`, `div MIN -1 = MIN`, `mod MIN -1 = 0`, shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic.
+Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: **division and modulo trap via `KN_TRAP()` on a zero divisor** (signed `div MIN -1 = MIN`, `mod MIN -1 = 0`), shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic. For unguarded C99 division/modulo, pass a `(NonZero32 d)`/`(NonZero64 d)` proof to `div32_proved`/`mod32_proved`/`div64_proved`/`mod64_proved` (or 3-arg `div32..mod64`); for non-trapping `(Opt T)`, use `div32_checked`..`modi64_checked` in `std/result.kn`.
 
 | Group | Primitives |
 |---|---|

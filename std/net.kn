@@ -23,8 +23,7 @@
     (let (w s2) (shl32 c8 8))
     (let (w hi) (or32 s0 s1))
     (let (w lo) (or32 s2 d8))
-    (let (w ip) (or32 hi lo))
-    (return ip)))
+    (return (or32 hi lo))))
 
 (fn net_ipv4_loopback (params) (ret U32)
   (body
@@ -38,13 +37,10 @@
 
 (fn tcp_listen_ipv4 (params (w ipv4_be U32) (w port U32)) (ret (Res Socket))
   (body
-    (let (w bad_port) (gt32 port 65535))
-    (if bad_port
-      (then (return (Err ErrInvalid)))
-      (else))
+    (if (gt32 port 65535)
+      (then (return (Err ErrInvalid))))
     (let (1 s) (net_tcp_listen ipv4_be port))
-    (let (w ok) (net_is_valid s))
-    (if ok
+    (if (net_is_valid s)
       (then (return (Ok s)))
       (else
         (net_close s)
@@ -79,13 +75,10 @@
     (let (w zport) (eq32 port 0))
     (let (w big_port) (gt32 port 65535))
     (let (w b1) (orb empty_h zport))
-    (let (w bad) (orb b1 big_port))
-    (if bad
-      (then (return (Err ErrInvalid)))
-      (else))
+    (if (orb b1 big_port)
+      (then (return (Err ErrInvalid))))
     (let (1 s) (net_tcp_connect host port))
-    (let (w ok) (net_is_valid s))
-    (if ok
+    (if (net_is_valid s)
       (then (return (Ok s)))
       (else
         (net_close s)
@@ -101,8 +94,7 @@
 (fn tcp_accept (params (inout listener Socket)) (ret (Res Socket))
   (body
     (let (1 s) (net_tcp_accept listener))
-    (let (w ok) (net_is_valid s))
-    (if ok
+    (if (net_is_valid s)
       (then (return (Ok s)))
       (else
         (net_close s)
@@ -110,8 +102,7 @@
 
 (fn tcp_local_port (params (read sock Socket)) (ret U32)
   (body
-    (let (w p) (net_local_port sock))
-    (return p)))
+    (return (net_local_port sock))))
 
 (fn tcp_close (params (1 sock Socket)) (ret Unit)
   (body
@@ -148,33 +139,26 @@
 (fn tcp_recv_exact (params (inout sock Socket) (inout out (DynBuf U8)) (w count U32)) (ret ResUnit)
   (body
     (var received U32 0)
-    (while true
-      (let (w done) (ge32 received count))
-      (if done (then (break)) (else))
+    (while (lt32 received count)
       (let (w rem) (sub32 count received))
       (let (w rc) (tcp_recv_chunk (inout sock) (inout out) rem))
       (match rc
         ((Err e) (let (w r) (ErrUnit e)) (return r))
         ((Ok n)
-          (let (w eof) (eq32 n 0))
-          (if eof
+          (if (eq32 n 0)
             (then (let (w r) (ErrUnit ErrEof)) (return r))
             (else
-              (let (w r2) (add32 received n))
-              (assign received r2))))))
+              (assign received (add32 received n)))))))
     (return OkUnit)))
 
 (fn tcp_recv_all (params (inout sock Socket) (inout out (DynBuf U8)) (w max_total U32)) (ret ResUnit)
   (body
     (var total U32 0)
     (var hit_eof Bool false)
-    (while true
-      (let (w full) (ge32 total max_total))
-      (if full (then (break)) (else))
+    (while (lt32 total max_total)
       (let (w rem) (sub32 max_total total))
       (var want U32 4096)
-      (let (w small) (lt32 rem 4096))
-      (if small (then (assign want rem)) (else))
+      (if (lt32 rem 4096) (then (assign want rem)))
       (let (w rc) (tcp_recv_chunk (inout sock) (inout out) want))
       (match rc
         ((Err e) (let (w r) (ErrUnit e)) (return r))
@@ -183,10 +167,9 @@
           (if eof
             (then (assign hit_eof true))
             (else
-              (let (w t2) (add32 total n))
-              (assign total t2)))))
-      (if hit_eof (then (break)) (else)))
-    (if hit_eof (then (return OkUnit)) (else))
+              (assign total (add32 total n))))))
+      (if hit_eof (then (break))))
+    (if hit_eof (then (return OkUnit)))
     (let (1 probe) (dbuf_new U8 1))
     (let (w pr) (tcp_recv_chunk (inout sock) (inout probe) 1))
     (dbuf_free probe)
@@ -202,13 +185,10 @@
 
 (fn udp_bind_ipv4 (params (w ipv4_be U32) (w port U32)) (ret (Res Socket))
   (body
-    (let (w bad_port) (gt32 port 65535))
-    (if bad_port
-      (then (return (Err ErrInvalid)))
-      (else))
+    (if (gt32 port 65535)
+      (then (return (Err ErrInvalid))))
     (let (1 s) (net_udp_bind ipv4_be port))
-    (let (w ok) (net_is_valid s))
-    (if ok
+    (if (net_is_valid s)
       (then (return (Ok s)))
       (else
         (net_close s)
@@ -222,15 +202,12 @@
 
 (fn udp_local_port (params (read sock Socket)) (ret U32)
   (body
-    (let (w p) (net_local_port sock))
-    (return p)))
+    (return (net_local_port sock))))
 
 (fn udp_send_to (params (inout sock Socket) (w ipv4_be U32) (w port U32) (read data (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w bad_port) (gt32 port 65535))
-    (if bad_port (then (let (w r) (ErrUnit ErrInvalid)) (return r)) (else))
-    (let (w ok) (net_udp_send_to sock ipv4_be port data))
-    (if ok
+    (if (gt32 port 65535) (then (let (w r) (ErrUnit ErrInvalid)) (return r)))
+    (if (net_udp_send_to sock ipv4_be port data)
       (then (return OkUnit))
       (else
         (let (w r) (ErrUnit ErrIo))
@@ -245,8 +222,7 @@
 
 (fn net_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
   (body
-    (let (w ok) (net_set_recv_timeout sock timeout_ms))
-    (if ok (then (return OkUnit)))
+    (if (net_set_recv_timeout sock timeout_ms) (then (return OkUnit)))
     (return (ErrUnit ErrIo))))
 
 ; Sets SO_RCVTIMEO on sock in milliseconds (0 disables the timeout).
@@ -257,8 +233,7 @@
 ; Sets SO_SNDTIMEO on sock in milliseconds (0 disables the timeout).
 (fn net_set_send_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)
   (body
-    (let (w ok) (net_set_send_timeout sock timeout_ms))
-    (if ok (then (return OkUnit)))
+    (if (net_set_send_timeout sock timeout_ms) (then (return OkUnit)))
     (return (ErrUnit ErrIo))))
 
 ; Sets both SO_RCVTIMEO and SO_SNDTIMEO on sock in milliseconds (0 disables each).
@@ -351,8 +326,7 @@
 
 (fn tcp_set_nonblocking (params (inout sock Socket) (w on Bool)) (ret ResUnit)
   (body
-    (let (w ok) (net_set_nonblocking sock on))
-    (if ok (then (return OkUnit)))
+    (if (net_set_nonblocking sock on) (then (return OkUnit)))
     (return (ErrUnit ErrIo))))
 
 (fn tcp_set_timeout_ms (params (inout sock Socket) (w timeout_ms U32)) (ret ResUnit)

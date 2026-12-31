@@ -15,8 +15,7 @@
 (fn fs_open_read_buf (params (read path (DynBuf U8))) (ret (Res File))
   (body
     (let (1 f) (io_open_read path))
-    (let (w ok) (io_is_valid f))
-    (if ok
+    (if (io_is_valid f)
       (then (return (Ok f)))
       (else (io_close f) (return (Err ErrIo))))))
 
@@ -30,8 +29,7 @@
 (fn fs_open_write_buf (params (read path (DynBuf U8))) (ret (Res File))
   (body
     (let (1 f) (io_open_write path))
-    (let (w ok) (io_is_valid f))
-    (if ok
+    (if (io_is_valid f)
       (then (return (Ok f)))
       (else (io_close f) (return (Err ErrIo))))))
 
@@ -45,8 +43,7 @@
 (fn fs_open_append_buf (params (read path (DynBuf U8))) (ret (Res File))
   (body
     (let (1 f) (io_open_append path))
-    (let (w ok) (io_is_valid f))
-    (if ok
+    (if (io_is_valid f)
       (then (return (Ok f)))
       (else (io_close f) (return (Err ErrIo))))))
 
@@ -90,12 +87,10 @@
 (fn fs_read_byte (params (inout f File)) (ret (Opt U8))
   (body
     (let (w ch) (io_read_byte f))
-    (let (w eof) (eq32 ch 256))
-    (if eof
+    (if (eq32 ch 256)
       (then (return None))
       (else
-        (let (w b8) (u32_to_u8 ch))
-        (return (Some b8))))))
+        (return (Some (u32_to_u8 ch)))))))
 
 (fn fs_read_all_file (params (inout f File) (inout out (DynBuf U8))) (ret Unit)
   (body
@@ -148,10 +143,9 @@
 
 (fn fs_write_file_buf (params (inout f File) (read data (DynBuf U8))) (ret ResUnit)
   (body
-    (let (w ok) (io_write_buf f data))
-    (if ok
+    (if (io_write_buf f data)
       (then (return OkUnit))
-      (else (let (w r) (ErrUnit ErrIo)) (return r)))))
+      (else (return (ErrUnit ErrIo))))))
 
 (fn fs_write_file_str (params (inout f File) (w s Str)) (ret ResUnit)
   (body
@@ -160,7 +154,7 @@
     (dbuf_free b)
     (if ok
       (then (return OkUnit))
-      (else (let (w r) (ErrUnit ErrIo)) (return r)))))
+      (else (return (ErrUnit ErrIo))))))
 
 ; ---- High-level file operations --------------------------------------------
 
@@ -241,8 +235,7 @@
 
 (fn fs_remove_buf (params (read path (DynBuf U8))) (ret Bool)
   (body
-    (let (w ok) (io_remove path))
-    (return ok)))
+    (return (io_remove path))))
 
 (fn fs_remove_str (params (w path Str)) (ret Bool)
   (body
@@ -273,8 +266,7 @@
         (dbuf_free data)
         (return wres))
       ((Err err)
-        (let (w eres) (ErrUnit err))
-        (return eres)))))
+        (return (ErrUnit err))))))
 
 ; ---- Pure path utilities ---------------------------------------------------
 
@@ -284,18 +276,12 @@
     (let (w n) (dbuf_len path))
     (var last_slash U32 n)
     (var i U32 0)
-    (while true
-      (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
+    (while (lt32 i n)
       (let (w ch) (dbuf_get path i))
-      (let (w is_sl) (eq8 ch '/'))
-      (if is_sl (then (assign last_slash i)) (else))
-      (let (w i2) (add32 i 1))
-      (assign i i2))
-    (let (w no_sl) (eq32 last_slash n))
-    (if no_sl (then (return)) (else))
-    (let (w at_root) (eq32 last_slash 0))
-    (if at_root (then (dbuf_push out '/') (return)) (else))
+      (if (eq8 ch '/') (then (assign last_slash i)))
+      (assign i (add32 i 1)))
+    (if (eq32 last_slash n) (then (return)))
+    (if (eq32 last_slash 0) (then (dbuf_push out '/') (return)))
     (let (w sp) (StrSpan 0 last_slash))
     (buf_push_span (inout out) (read path) sp)))
 
@@ -305,20 +291,13 @@
     (let (w n) (dbuf_len path))
     (var start U32 0)
     (var i U32 0)
-    (while true
-      (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
+    (while (lt32 i n)
       (let (w ch) (dbuf_get path i))
-      (let (w is_sl) (eq8 ch '/'))
-      (if is_sl
+      (if (eq8 ch '/')
         (then
-          (let (w nxt) (add32 i 1))
-          (assign start nxt))
-        (else))
-      (let (w i2) (add32 i 1))
-      (assign i i2))
-    (let (w blen) (sub32 n start))
-    (let (w sp) (StrSpan start blen))
+          (assign start (add32 i 1))))
+      (assign i (add32 i 1)))
+    (let (w sp) (StrSpan start (sub32 n start)))
     (buf_push_span (inout out) (read path) sp)))
 
 (fn fs_path_ext (params (read path (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
@@ -329,32 +308,25 @@
     (var i U32 0)
     (while true
       (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
+      (if done (then (break)))
       (let (w ch) (dbuf_get path i))
-      (let (w is_sl) (eq8 ch '/'))
-      (if is_sl
+      (if (eq8 ch '/')
         (then
-          (let (w nxt) (add32 i 1))
-          (assign base_start nxt))
-        (else))
+          (assign base_start (add32 i 1))))
       (let (w i2) (add32 i 1))
       (assign i i2))
     (var last_dot U32 n)
-    (let (w search_start) (add32 base_start 1))
-    (assign i search_start)
+    (assign i (add32 base_start 1))
     (while true
       (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
+      (if done (then (break)))
       (let (w ch) (dbuf_get path i))
-      (let (w is_dot) (eq8 ch '.'))
-      (if is_dot (then (assign last_dot i)) (else))
+      (if (eq8 ch '.') (then (assign last_dot i)))
       (let (w i2) (add32 i 1))
       (assign i i2))
-    (let (w no_dot) (ge32 last_dot n))
-    (if no_dot (then (return)) (else))
+    (if (ge32 last_dot n) (then (return)))
     (let (w ext_start) (add32 last_dot 1))
-    (let (w ext_len) (sub32 n ext_start))
-    (let (w sp) (StrSpan ext_start ext_len))
+    (let (w sp) (StrSpan ext_start (sub32 n ext_start)))
     (buf_push_span (inout out) (read path) sp)))
 
 (fn fs_path_join (params (read dir (DynBuf U8)) (read name (DynBuf U8)) (inout out (DynBuf U8))) (ret Unit)
@@ -362,22 +334,15 @@
     (dbuf_clear out)
     (let (w dlen) (dbuf_len dir))
     (let (w nlen) (dbuf_len name))
-    (let (w d_emp) (eq32 dlen 0))
-    (if d_emp (then (buf_push_buf (inout out) (read name)) (return)) (else))
+    (if (eq32 dlen 0) (then (buf_push_buf (inout out) (read name)) (return)))
     (let (w n_pos) (gt32 nlen 0))
     (if n_pos
       (then
         (let (w nb0) (dbuf_get name 0))
-        (let (w n_abs) (eq8 nb0 '/'))
-        (if n_abs (then (buf_push_buf (inout out) (read name)) (return)) (else)))
-      (else))
+        (if (eq8 nb0 '/') (then (buf_push_buf (inout out) (read name)) (return)))))
     (buf_push_buf (inout out) (read dir))
     (if n_pos
       (then
-        (let (w last_i) (sub32 dlen 1))
-        (let (w last_b) (dbuf_get dir last_i))
-        (let (w has_sl) (eq8 last_b '/'))
-        (let (w no_sl) (notb has_sl))
-        (if no_sl (then (dbuf_push out '/')) (else))
-        (buf_push_buf (inout out) (read name)))
-      (else))))
+        (let (w last_b) (dbuf_get dir (sub32 dlen 1)))
+        (if (notb (eq8 last_b '/')) (then (dbuf_push out '/')))
+        (buf_push_buf (inout out) (read name))))))

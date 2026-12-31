@@ -182,6 +182,66 @@
     (buf_push_u64 (inout dst) hi lo)
     (buf_push_str (inout dst) "))")))
 
+; ---- Integer operation parsing (shared by core evaluator and rt) -----------
+; Op codes are the 1-based positions in int_op_names.
+(struct IntOp (op U32) (kind U32))
+
+(fn int_op_names (params) (ret Str)
+  (body (return "add sub mul div mod and or xor shl shr lt le gt ge eq ne ovf_add ovf_sub ovf_mul")))
+
+(fn int_suffix_kind (params (read c Comp) (w off U32) (w len U32)) (ret U32)
+  (body
+    (if (gt32 len 3) (then (return 0)))
+    (let (1 t) (dbuf_new U8 4))
+    (var k U32 0)
+    (while (lt32 k len)
+      (dbuf_push t (dbuf_get (field c pool) (add32 off k)))
+      (assign k (add32 k 1)))
+    (var r U32 0)
+    (if (buf_eq_str (read t) "8") (then (assign r 8)))
+    (if (buf_eq_str (read t) "16") (then (assign r 16)))
+    (if (buf_eq_str (read t) "32") (then (assign r 32)))
+    (if (buf_eq_str (read t) "64") (then (assign r 64)))
+    (if (buf_eq_str (read t) "i32") (then (assign r 160)))
+    (if (buf_eq_str (read t) "i64") (then (assign r 192)))
+    (dbuf_free t)
+    (return r)))
+
+; Splits a name like add64 / lti32 / ovf_mul8 into (op, kind); op 0 if it is not one.
+(fn int_op_parse (params (read c Comp) (w sp U32)) (ret IntOp)
+  (body
+    (let (w no) (IntOp 0 0))
+    (let (w s) (dbuf_get (field c spans) sp))
+    (let (w off) (get s off))
+    (let (w len) (get s len))
+    (if (lt32 len 3) (then (return no)))
+    (let (w words) (int_op_names))
+    (let (w n) (str_len words))
+    (var i U32 0)
+    (var opi U32 1)
+    (while (lt32 i n)
+      (var j U32 i)
+      (while (andb (lt32 j n) (ne8 (str_get words j) ' '))
+        (assign j (add32 j 1)))
+      (let (w wl) (sub32 j i))
+      (if (lt32 wl len)
+        (then
+          (var k U32 0)
+          (var same Bool true)
+          (while (lt32 k wl)
+            (let (w wc) (str_get words (add32 i k)))
+            (let (w pc) (dbuf_get (field c pool) (add32 off k)))
+            (if (ne8 wc pc) (then (assign same false) (break)))
+            (assign k (add32 k 1)))
+          (if same
+            (then
+              (let (w kind) (int_suffix_kind (read c) (add32 off wl) (sub32 len wl)))
+              (if (eq32 kind 0) (then (return no)))
+              (return (IntOp opi kind))))))
+      (assign i (add32 j 1))
+      (assign opi (add32 opi 1)))
+    (return no)))
+
 ; ---- Recursion guard ----
 ; The normalizer recurses on the C stack. Past this depth (a proof that needs
 ; millions of unfolding steps, or a closed Nat sum beyond 2^64 - 2 that falls
@@ -355,7 +415,7 @@
         (let (w v) (mk_val (inout c) VlU8x16 0 0 0 0))
         (return v))
       (TmLit
-        (let (w v) (mk_val (inout c) VlLit a b cc 0))
+        (let (w v) (mk_val (inout c) VlLit a b cc d))
         (return v))
       (TmBoolLit
         (let (w v) (mk_val (inout c) VlBoolLit a 0 0 0))
@@ -527,6 +587,10 @@
                 (let (w ht) (get gd has_term))
                 (let (w ar) (get gd arity))
                 (let (w match_ar) (eq32 ar slen2))
+                (if (andb (notb ht) match_ar)
+                  (then
+                    (let (w bv) (core_eval_prim_app (inout c) fb sp2 slen2))
+                    (if (ne32 bv (none_id)) (then (return bv)))))
                 (let (w try_unfold) (andb ht match_ar))
                 (if try_unfold
                   (then
@@ -655,10 +719,28 @@
     (var v U32 v0)
     (while true
       (let (w nd) (dbuf_get (field c vals) v))
-      (var is_meta Bool false)
-      (match (get nd tag) (VlNeu (assign is_meta (eq32 (get nd a) 2))) (_))
-      (if (notb is_meta) (then (return v)))
-      (let (w mn) (dbuf_get (field c metas) (get nd b)))
+      (var is_neu Bool false)
+      (match (get nd tag) (VlNeu (assign is_neu true)) (_))
+      (if (notb is_neu) (then (return v)))
+      (let (w na) (get nd a))
+      (let (w nb) (get nd b))
+      (let (w nc) (get nd c))
+      (let (w ndd) (get nd d))
+      (if (andb (eq32 na 1) (orb (eq32 ndd 1) (eq32 ndd 2)))
+        (then
+          (let (w gi) (find_gdef (read c) nb))
+          (if (ne32 gi (none_id))
+            (then
+              (let (w gd) (dbuf_get (field c gdefs) gi))
+              (if (andb (notb (get gd has_term)) (eq32 (get gd arity) ndd))
+                (then
+                  (if (core_enter (inout c))
+                    (then
+                      (let (w bv) (core_eval_prim_app (inout c) nb nc ndd))
+                      (core_leave (inout c))
+                      (if (ne32 bv (none_id)) (then (return bv)))))))))))
+      (if (ne32 na 2) (then (return v)))
+      (let (w mn) (dbuf_get (field c metas) nb))
       (if (notb (get mn solved)) (then (return v)))
       (let (1 args) (dbuf_new U32 4))
       (let (w all_app) (core_spine_args (read c) (get nd c) (get nd d) (inout args)))
@@ -1039,7 +1121,7 @@
       (VlF32 (let (w t) (mk_term (inout c) TmF32 0 0 0 0)) (return t))
       (VlF64 (let (w t) (mk_term (inout c) TmF64 0 0 0 0)) (return t))
       (VlU8x16 (let (w t) (mk_term (inout c) TmU8x16 0 0 0 0)) (return t))
-      (VlLit (let (w t) (mk_term (inout c) TmLit a b cc 0)) (return t))
+      (VlLit (let (w t) (mk_term (inout c) TmLit a b cc dd)) (return t))
       (VlBoolLit (let (w t) (mk_term (inout c) TmBoolLit a 0 0 0)) (return t))
       (VlStrLit (let (w t) (mk_term (inout c) TmStrLit a 0 0 0)) (return t))
       (VlFloatLit (let (w t) (mk_term (inout c) TmFloatLit a 0 0 0)) (return t))
@@ -1282,7 +1364,7 @@
           (_ (return false))))
       (VlLit
         (match tb
-          (VlLit (return (andb (eq32 aa ab) (andb (eq32 ba bb) (eq32 ca cb)))))
+          (VlLit (return (andb (andb (eq32 aa ab) (eq32 ba bb)) (andb (eq32 ca cb) (orb (orb (eq32 da 0) (eq32 db 0)) (eq32 da db))))))
           (_ (return false))))
       (VlBoolLit
         (match tb
@@ -1530,6 +1612,190 @@
 ; of 2^64 - 1 or more stays an opaque application (add x y): sound, since it
 ; is only equal to itself, but such equations cannot be proved.
 ; none_id if `f_tm` is not (add x) / (ltb x).
+; ---- U32 / U64 / Bool primitive evaluation inside proofs -----------------
+(fn core_u32_lit (params (inout c Comp) (w x U32)) (ret U32)
+  (body (return (mk_val (inout c) VlLit x 0 0 32))))
+
+(fn core_u64_lit (params (inout c Comp) (w x U64)) (ret U32)
+  (body (return (mk_val (inout c) VlLit (cast U32 x) (cast U32 (shr64 x 32)) 0 64))))
+
+(fn core_bool_lit (params (inout c Comp) (w b Bool)) (ret U32)
+  (body
+    (if b (then (return (mk_val (inout c) VlBoolLit 1 0 0 0))))
+    (return (mk_val (inout c) VlBoolLit 0 0 0 0))))
+
+(fn core_is_u32_lit (params (read c Comp) (w v U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (match (get nd tag)
+      (VlLit (return (andb (andb (eq32 (get nd c) 0) (eq32 (get nd b) 0)) (orb (eq32 (get nd d) 0) (eq32 (get nd d) 32)))))
+      (_ (return false)))))
+
+(fn core_is_u64_lit (params (read c Comp) (w v U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (match (get nd tag)
+      (VlLit (return (andb (eq32 (get nd c) 0) (orb (eq32 (get nd d) 0) (eq32 (get nd d) 64)))))
+      (_ (return false)))))
+
+(fn core_is_u8_lit (params (read c Comp) (w v U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (match (get nd tag)
+      (VlLit (return (andb (andb (eq32 (get nd c) 0) (eq32 (get nd b) 0)) (orb (eq32 (get nd d) 0) (eq32 (get nd d) 8)))))
+      (_ (return false)))))
+
+(fn core_u64_of_lit (params (read c Comp) (w v U32)) (ret U64)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (return (or64 (shl64 (cast U64 (get nd b)) 32) (cast U64 (get nd a))))))
+
+(fn core_is_bool_lit (params (read c Comp) (w v U32)) (ret Bool)
+  (body
+    (let (w nd) (dbuf_get (field c vals) v))
+    (match (get nd tag)
+      (VlBoolLit (return true))
+      (_ (return false)))))
+
+; Reduces pure closed applications of prelude Bool, conversion, and U32/U64
+; primitives. div/mod by 0 stay stuck (none_id) so division by zero cannot
+; reduce silently to a value.
+(fn core_eval_prim_app (params (inout c Comp) (w gname U32) (w sp U32) (w slen U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (1 args) (dbuf_new U32 4))
+    (if (notb (core_spine_args (read c) sp slen (inout args)))
+      (then (dbuf_free args) (return none)))
+    (if (eq32 slen 1)
+      (then
+        (let (w v0) (core_force (inout c) (dbuf_get args 0)))
+        (dbuf_free args)
+        (if (span_eq_str (read c) gname "notb")
+          (then
+            (if (core_is_bool_lit (read c) v0)
+              (then (return (core_bool_lit (inout c) (eq32 (get (dbuf_get (field c vals) v0) a) 0)))))
+            (return none)))
+        (if (span_eq_str (read c) gname "u32_to_nat")
+          (then
+            (if (core_is_u32_lit (read c) v0)
+              (then (return (core_nat_lit (inout c) (cast U64 (get (dbuf_get (field c vals) v0) a))))))
+            (return none)))
+        (if (span_eq_str (read c) gname "u64_to_nat")
+          (then
+            (if (core_is_u64_lit (read c) v0)
+              (then
+                (let (w u) (core_u64_of_lit (read c) v0))
+                (if (lt64 u (nat_lit_none))
+                  (then (return (core_nat_lit (inout c) u)))
+                  (else (return (mk_val (inout c) VlSucc (core_nat_lit (inout c) 18446744073709551614) 0 0 0))))))
+            (return none)))
+        (if (span_eq_str (read c) gname "nat_to_u32")
+          (then
+            (let (w nv) (core_nat_value (read c) v0))
+            (if (ne32 nv none) (then (return (core_u32_lit (inout c) nv))))
+            (return none)))
+        (if (span_eq_str (read c) gname "u32_to_u64")
+          (then
+            (if (core_is_u32_lit (read c) v0)
+              (then (return (core_u64_lit (inout c) (cast U64 (get (dbuf_get (field c vals) v0) a))))))
+            (return none)))
+        (if (span_eq_str (read c) gname "u64_to_u32")
+          (then
+            (if (core_is_u64_lit (read c) v0)
+              (then (return (core_u32_lit (inout c) (get (dbuf_get (field c vals) v0) a)))))
+            (return none)))
+        (if (span_eq_str (read c) gname "u8_to_u32")
+          (then
+            (if (core_is_u8_lit (read c) v0)
+              (then (return (core_u32_lit (inout c) (and32 (get (dbuf_get (field c vals) v0) a) 255)))))
+            (return none)))
+        (if (span_eq_str (read c) gname "u32_to_u8")
+          (then
+            (if (core_is_u32_lit (read c) v0)
+              (then (return (mk_val (inout c) VlLit (and32 (get (dbuf_get (field c vals) v0) a) 255) 0 0 8))))
+            (return none)))
+        (return none)))
+    (if (eq32 slen 2)
+      (then
+        (let (w v0) (core_force (inout c) (dbuf_get args 0)))
+        (let (w v1) (core_force (inout c) (dbuf_get args 1)))
+        (dbuf_free args)
+        (if (span_eq_str (read c) gname "andb")
+          (then
+            (if (andb (core_is_bool_lit (read c) v0) (core_is_bool_lit (read c) v1))
+              (then
+                (let (w b0) (ne32 (get (dbuf_get (field c vals) v0) a) 0))
+                (let (w b1) (ne32 (get (dbuf_get (field c vals) v1) a) 0))
+                (return (core_bool_lit (inout c) (andb b0 b1)))))
+            (return none)))
+        (if (span_eq_str (read c) gname "orb")
+          (then
+            (if (andb (core_is_bool_lit (read c) v0) (core_is_bool_lit (read c) v1))
+              (then
+                (let (w b0) (ne32 (get (dbuf_get (field c vals) v0) a) 0))
+                (let (w b1) (ne32 (get (dbuf_get (field c vals) v1) a) 0))
+                (return (core_bool_lit (inout c) (orb b0 b1)))))
+            (return none)))
+        (let (w iop) (int_op_parse (read c) gname))
+        (let (w op) (get iop op))
+        (let (w kind) (get iop kind))
+        (if (eq32 op 0) (then (return none)))
+        (if (eq32 kind 32)
+          (then
+            (if (notb (andb (core_is_u32_lit (read c) v0) (core_is_u32_lit (read c) v1)))
+              (then (return none)))
+            (let (w x) (get (dbuf_get (field c vals) v0) a))
+            (let (w y) (get (dbuf_get (field c vals) v1) a))
+            (if (eq32 op 1) (then (return (core_u32_lit (inout c) (add32 x y)))))
+            (if (eq32 op 2) (then (return (core_u32_lit (inout c) (sub32 x y)))))
+            (if (eq32 op 3) (then (return (core_u32_lit (inout c) (mul32 x y)))))
+            (if (eq32 op 4) (then (if (eq32 y 0) (then (return none))) (return (core_u32_lit (inout c) (div32 x y)))))
+            (if (eq32 op 5) (then (if (eq32 y 0) (then (return none))) (return (core_u32_lit (inout c) (mod32 x y)))))
+            (if (eq32 op 6) (then (return (core_u32_lit (inout c) (and32 x y)))))
+            (if (eq32 op 7) (then (return (core_u32_lit (inout c) (or32 x y)))))
+            (if (eq32 op 8) (then (return (core_u32_lit (inout c) (xor32 x y)))))
+            (if (eq32 op 9) (then (return (core_u32_lit (inout c) (shl32 x y)))))
+            (if (eq32 op 10) (then (return (core_u32_lit (inout c) (shr32 x y)))))
+            (if (eq32 op 11) (then (return (core_bool_lit (inout c) (lt32 x y)))))
+            (if (eq32 op 12) (then (return (core_bool_lit (inout c) (le32 x y)))))
+            (if (eq32 op 13) (then (return (core_bool_lit (inout c) (gt32 x y)))))
+            (if (eq32 op 14) (then (return (core_bool_lit (inout c) (ge32 x y)))))
+            (if (eq32 op 15) (then (return (core_bool_lit (inout c) (eq32 x y)))))
+            (if (eq32 op 16) (then (return (core_bool_lit (inout c) (ne32 x y)))))
+            (if (eq32 op 17) (then (return (core_bool_lit (inout c) (ovf_add32 x y)))))
+            (if (eq32 op 18) (then (return (core_bool_lit (inout c) (ovf_sub32 x y)))))
+            (if (eq32 op 19) (then (return (core_bool_lit (inout c) (ovf_mul32 x y)))))
+            (return none)))
+        (if (eq32 kind 64)
+          (then
+            (if (notb (andb (core_is_u64_lit (read c) v0) (core_is_u64_lit (read c) v1)))
+              (then (return none)))
+            (let (w x) (core_u64_of_lit (read c) v0))
+            (let (w y) (core_u64_of_lit (read c) v1))
+            (if (eq32 op 1) (then (return (core_u64_lit (inout c) (add64 x y)))))
+            (if (eq32 op 2) (then (return (core_u64_lit (inout c) (sub64 x y)))))
+            (if (eq32 op 3) (then (return (core_u64_lit (inout c) (mul64 x y)))))
+            (if (eq32 op 4) (then (if (eq64 y 0) (then (return none))) (return (core_u64_lit (inout c) (div64 x y)))))
+            (if (eq32 op 5) (then (if (eq64 y 0) (then (return none))) (return (core_u64_lit (inout c) (mod64 x y)))))
+            (if (eq32 op 6) (then (return (core_u64_lit (inout c) (and64 x y)))))
+            (if (eq32 op 7) (then (return (core_u64_lit (inout c) (or64 x y)))))
+            (if (eq32 op 8) (then (return (core_u64_lit (inout c) (xor64 x y)))))
+            (if (eq32 op 9) (then (return (core_u64_lit (inout c) (shl64 x y)))))
+            (if (eq32 op 10) (then (return (core_u64_lit (inout c) (shr64 x y)))))
+            (if (eq32 op 11) (then (return (core_bool_lit (inout c) (lt64 x y)))))
+            (if (eq32 op 12) (then (return (core_bool_lit (inout c) (le64 x y)))))
+            (if (eq32 op 13) (then (return (core_bool_lit (inout c) (gt64 x y)))))
+            (if (eq32 op 14) (then (return (core_bool_lit (inout c) (ge64 x y)))))
+            (if (eq32 op 15) (then (return (core_bool_lit (inout c) (eq64 x y)))))
+            (if (eq32 op 16) (then (return (core_bool_lit (inout c) (ne64 x y)))))
+            (if (eq32 op 17) (then (return (core_bool_lit (inout c) (ovf_add64 x y)))))
+            (if (eq32 op 18) (then (return (core_bool_lit (inout c) (ovf_sub64 x y)))))
+            (if (eq32 op 19) (then (return (core_bool_lit (inout c) (ovf_mul64 x y)))))
+            (return none)))
+        (return none)))
+    (dbuf_free args)
+    (return none)))
+
 (fn core_eval_nat_prim (params (inout c Comp) (w env U32) (w f_tm U32) (w y_tm U32)) (ret U32)
   (body
     (let (w none) (none_id))

@@ -83,11 +83,13 @@
 (fn rp2040_ring_avg (params (read node Rp2040Node) (read samples (Array 16 U32))) (ret U32)
   (body
     (let (w cnt) (get node ring_count))
-    (if (eq32 cnt 0) (then (return 0)))
-    (var sum U32 0)
-    (for (i 16)
-      (assign sum (add32 sum (arr_get samples i))))
-    (return (div32 sum cnt))))
+    (if_ne (h_nz cnt 0)
+      (then
+        (var sum U32 0)
+        (for (i 16)
+          (assign sum (add32 sum (arr_get samples i))))
+        (return (div32_proved sum cnt h_nz)))
+      (else (return 0)))))
 
 ; Computes the LED state for the current mode and millisecond phase.
 (fn rp2040_eval_led (params (w mode U32) (w ms U32)) (ret Bool)

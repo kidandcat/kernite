@@ -1,0 +1,2 @@
+; expect: expected a top-level
+(prim_def fake (params) (ret Bool))

@@ -1,0 +1,9 @@
+; expect: type mismatch
+(fn f (params (read a (Array 4 U32))) (ret U32)
+  (body
+    (var i U32 1)
+    (if_lt (h i 4)
+      (then
+        (assign i 99)
+        (return (arr_get a i h)))
+      (else (return 0)))))

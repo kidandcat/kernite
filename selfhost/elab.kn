@@ -1696,6 +1696,7 @@
       (VlSucc
         (let (w vnat) (mk_val (inout c) VlNat 0 0 0 0))
         (if (elab_check_val (inout c) ctx a vnat) (then (assign res vnat))))
+      (VlLit (if (ne32 dd 0) (then (assign res (int_kind_val (inout c) dd)))))
       (VlBoolLit (assign res (mk_val (inout c) VlBool 0 0 0 0)))
       (VlStrLit (assign res (mk_val (inout c) VlStr 0 0 0 0)))
       (VlTT (assign res (mk_val (inout c) VlUnit 0 0 0 0)))
@@ -1799,7 +1800,7 @@
       (VlLit
         (assign handled true)
         (let (w ik) (int_kind_of (read c) exp_ty))
-        (if (ne32 ik 0) (then (assign ok (int_lit_fits ik (ne32 cc 0) b a)))))
+        (if (ne32 ik 0) (then (assign ok (andb (orb (eq32 dd 0) (eq32 dd ik)) (int_lit_fits ik (ne32 cc 0) b a))))))
       (VlFloatLit
         (assign handled true)
         (match (get (dbuf_get (field c vals) exp_ty) tag)
@@ -3005,7 +3006,7 @@
           (then
             (var negc U32 0)
             (if sneg (then (assign negc 1)))
-            (return (mk_term (inout c) TmLit sa sb negc 0))))
+            (return (mk_term (inout c) TmLit sa sb negc lit_k))))
         (err_lit_range (inout c) e lit_k false)
         (return 0)))
     (var is_sk_float Bool false)
@@ -4092,6 +4093,43 @@
       (let (w i2) (add32 i 1))
       (assign i i2))
     (return ctx)))
+
+; Registers an internal prelude primitive/axiom declaration (never exposed to user code).
+(fn elab_prim_def (params (inout c Comp) (w d U32)) (ret Bool)
+  (body
+    (let (w len) (sexp_list_len (read c) d))
+    (var ok_form Bool false)
+    (if (eq32 len 4)
+      (then
+        (let (w r3) (sexp_list_get (read c) d 3))
+        (if (andb (sexp_head_is (read c) r3 "ret") (eq32 (sexp_list_len (read c) r3) 2))
+          (then (assign ok_form true)))))
+    (if (notb ok_form)
+      (then (err_at (inout c) d "expected (prim_def name (params ...) (ret T))") (return false)))
+    (let (w s_name) (sexp_list_get (read c) d 1))
+    (let (w s_params) (sexp_list_get (read c) d 2))
+    (let (w s_ret) (sexp_list_get (read c) d 3))
+    (let (w name) (check_name (inout c) s_name))
+    (if (get c has_err) (then (return false)))
+    (if (notb (ensure_fresh (inout c) s_name name)) (then (return false)))
+    (let (1 ps) (dbuf_new ParsedParam 8))
+    (let (w ctx0) (ctx_empty))
+    (let (w ctx) (elab_params (inout c) ctx0 s_params false (inout ps)))
+    (if (get c has_err) (then (dbuf_free ps) (return false)))
+    (let (w ret_s) (sexp_list_get (read c) s_ret 1))
+    (let (w rt) (elab_check_type (inout c) ctx ret_s))
+    (if (get c has_err) (then (dbuf_free ps) (return false)))
+    (let (w nps) (dbuf_len ps))
+    (var ty_tm U32 rt)
+    (var j U32 nps)
+    (while (gt32 j 0)
+      (assign j (sub32 j 1))
+      (let (w pp) (dbuf_get ps j))
+      (assign ty_tm (mk_term (inout c) TmPi (pmode_mult (get pp mode)) (get pp name) (get pp ty_tm) ty_tm)))
+    (dbuf_free ps)
+    (let (w tyv) (core_eval (inout c) 0 ty_tm))
+    (dbuf_push (field c gdefs) (GDefNode name tyv 0 false nps))
+    (return true)))
 
 (fn elab_def (params (inout c Comp) (w d U32)) (ret Bool)
   (body

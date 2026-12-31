@@ -1,0 +1,3 @@
+; expect: supply a proof of (Lt32
+(fn f (params (read a (Array 8 U32)) (w i U32)) (ret U32)
+  (body (return (arr_get a i))))

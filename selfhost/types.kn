@@ -619,7 +619,8 @@
   (bce_last_vid U32)
   (bce_last_len_vid U32)
   (bce_preserve_len Bool)
-  (bce_in_place Bool))
+  (bce_in_place Bool)
+  (div_used U32))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -743,7 +744,7 @@
         slice_roots_tmp slice_extra_roots scope_mut_borrows
         loop_start_stmts loop_break_inv loop_cont_inv mut_spans mut_tys false global_cnames entry_sym
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
-        0 4294967295 4294967295 false false))
+        0 4294967295 4294967295 false false 0))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -772,7 +773,7 @@
         slice_roots_tmp slice_extra_roots scope_mut_borrows
         loop_start_stmts loop_break_inv loop_cont_inv mut_spans mut_tys _ global_cnames entry_sym
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
-        _ _ _ _ _))
+        _ _ _ _ _ _))
     (dbuf_free bce_facts)
     (dbuf_free bce_local_uid)
     (dbuf_free bce_local_vid)

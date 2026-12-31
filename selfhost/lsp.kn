@@ -1759,7 +1759,7 @@
             (else (return)))
           (assign k (add32 k 1)))
         (return)))
-    (if (andb (ge32 len 3) (span_eq_str (read c) hsp "if_lt"))
+    (if (andb (ge32 len 3) (orb (span_eq_str (read c) hsp "if_lt") (span_eq_str (read c) hsp "if_ne")))
       (then
         (let (w th) (sexp_list_get (read c) node 2))
         (if (lsp_cursor_in_list (read c) th cl cc)
@@ -2006,7 +2006,7 @@
 
 (fn lsp_is_special_form (params (read lbl (DynBuf U8))) (ret Bool)
   (body
-    (return (buf_in_words (read lbl) "let var assign if if_lt while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct"))))
+    (return (buf_in_words (read lbl) "let var assign if if_lt if_ne while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct"))))
 
 (fn lsp_emit_primitives (params (inout out (DynBuf U8)) (inout seen_pool (DynBuf U8)) (inout seen_spans (DynBuf Span)) (read prefix (DynBuf U8))) (ret Bool)
   (body
@@ -2763,7 +2763,7 @@
     (if (eq32 sp (none_id)) (then (return true)))
     (let (1 tmp) (dbuf_new U8 32))
     (span_push_to (read c) (inout tmp) sp)
-    (let (w is_kw) (buf_in_words (read tmp) "fn struct enum const import def theorem inductive extern params ret body linear align read inout then else true false w imp let var assign if if_lt while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct get field set! setf at the cast fits size_of offset_of .. range"))
+    (let (w is_kw) (buf_in_words (read tmp) "fn struct enum const import def theorem inductive extern params ret body linear align read inout then else true false w imp let var assign if if_lt if_ne while for match return break continue unpack local defer try consume thread_scope dbuf_borrow_read dbuf_borrow_mut slice_split_mut with_hardware_dit asm_ct get field set! setf at the cast fits size_of offset_of .. range"))
     (dbuf_free tmp)
     (return is_kw)))
 
@@ -2839,7 +2839,7 @@
             ; (for (i range) ...) / (if_lt (h i n) ...)
             (if (andb (eq32 gidx 1) (eq32 pidx 0))
               (then
-                (if (orb (span_eq_str (read c) ghsp "for") (span_eq_str (read c) ghsp "if_lt"))
+                (if (orb (span_eq_str (read c) ghsp "for") (orb (span_eq_str (read c) ghsp "if_lt") (span_eq_str (read c) ghsp "if_ne")))
                   (then (return true)))))
             ; (params (mode nm T) ...)
             (if (andb (eq32 pidx 1) (span_eq_str (read c) ghsp "params"))
@@ -3167,7 +3167,7 @@
         (dbuf_trunc sh_names mark)
         (dbuf_trunc sh_decls mark)
         (return)))
-    (if (andb (ge32 len 3) (span_eq_str (read c) hsp "if_lt"))
+    (if (andb (ge32 len 3) (orb (span_eq_str (read c) hsp "if_lt") (span_eq_str (read c) hsp "if_ne")))
       (then
         (let (w hdr) (sexp_list_get (read c) node 1))
         (if (sexp_is_list (read c) hdr)

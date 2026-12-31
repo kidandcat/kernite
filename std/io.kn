@@ -76,12 +76,10 @@
 (fn stdin_read_byte (params) (ret (Opt U8))
   (body
     (let (w ch) (io_read_stdin_byte))
-    (let (w eof) (eq32 ch 256))
-    (if eof
+    (if (eq32 ch 256)
       (then (return None))
       (else
-        (let (w b8) (u32_to_u8 ch))
-        (return (Some b8))))))
+        (return (Some (u32_to_u8 ch)))))))
 
 (fn stdin_read_line (params (inout out (DynBuf U8))) (ret (Res Bool))
   (body
@@ -89,29 +87,21 @@
     (var any Bool false)
     (while true
       (let (w ch) (io_read_stdin_byte))
-      (let (w eof) (eq32 ch 256))
-      (if eof
+      (if (eq32 ch 256)
         (then
           (if any
             (then (return (Ok true)))
-            (else (return (Ok false)))))
-        (else))
+            (else (return (Ok false))))))
       (assign any true)
       (let (w b8) (u32_to_u8 ch))
-      (let (w is_nl) (eq8 b8 '\n'))
-      (if is_nl
+      (if (eq8 b8 '\n')
         (then
           (let (w len) (dbuf_len out))
-          (let (w gt0) (gt32 len 0))
-          (if gt0
+          (if (gt32 len 0)
             (then
-              (let (w last_i) (sub32 len 1))
-              (let (w last_b) (dbuf_get out last_i))
-              (let (w is_cr) (eq8 last_b '\r'))
-              (if is_cr (then (let (w _) (dbuf_pop out))) (else)))
-            (else))
-          (return (Ok true)))
-        (else))
+              (let (w last_b) (dbuf_get out (sub32 len 1)))
+              (if (eq8 last_b '\r') (then (let (w _) (dbuf_pop out))))))
+          (return (Ok true))))
       (dbuf_push out b8))
     (return (Ok any))))
 
@@ -119,8 +109,7 @@
   (body
     (while true
       (let (w ch) (io_read_stdin_byte))
-      (let (w eof) (eq32 ch 256))
-      (if eof (then (break)) (else))
+      (if (eq32 ch 256) (then (break)))
       (let (w b8) (u32_to_u8 ch))
       (dbuf_push out b8))))
 
@@ -128,19 +117,16 @@
 
 (fn cli_argc (params) (ret U32)
   (body
-    (let (w n) (io_argc))
-    (return n)))
+    (return (io_argc))))
 
 (fn cli_arg_push (params (w idx U32) (inout out (DynBuf U8))) (ret Bool)
   (body
-    (let (w ok) (io_argv idx out))
-    (return ok)))
+    (return (io_argv idx out))))
 
 (fn cli_arg (params (w idx U32)) (ret (Res (DynBuf U8)))
   (body
     (let (1 b) (dbuf_new U8 32))
-    (let (w ok) (io_argv idx b))
-    (if ok
+    (if (io_argv idx b)
       (then (return (Ok b)))
       (else
         (dbuf_free b)
@@ -150,8 +136,7 @@
   (body
     (let (1 b) (dbuf_new U8 32))
     (let (w ok) (io_argv idx b))
-    (let (w nok) (notb ok))
-    (if nok (then (dbuf_free b) (return false)) (else))
+    (if (notb ok) (then (dbuf_free b) (return false)))
     (let (w eq) (buf_eq_str (read b) expected))
     (dbuf_free b)
     (return eq)))
@@ -160,33 +145,23 @@
   (body
     (let (w n) (io_argc))
     (var i U32 1)
-    (while true
-      (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
-      (let (w eq) (cli_arg_eq i flag))
-      (if eq (then (return true)) (else))
-      (let (w i2) (add32 i 1))
-      (assign i i2))
+    (while (lt32 i n)
+      (if (cli_arg_eq i flag) (then (return true)))
+      (assign i (add32 i 1)))
     (return false)))
 
 (fn cli_flag_value (params (w flag Str)) (ret (Res (DynBuf U8)))
   (body
     (let (w n) (io_argc))
     (var i U32 1)
-    (while true
-      (let (w done) (ge32 i n))
-      (if done (then (break)) (else))
-      (let (w eq) (cli_arg_eq i flag))
-      (if eq
+    (while (lt32 i n)
+      (if (cli_arg_eq i flag)
         (then
           (let (w nxt) (add32 i 1))
-          (let (w oob) (ge32 nxt n))
-          (if oob
+          (if (ge32 nxt n)
             (then (return (Err ErrNotFound)))
             (else
               (let (1 r) (cli_arg nxt))
-              (return r))))
-        (else))
-      (let (w i2) (add32 i 1))
-      (assign i i2))
+              (return r)))))
+      (assign i (add32 i 1)))
     (return (Err ErrNotFound))))

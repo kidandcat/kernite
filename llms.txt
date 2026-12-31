@@ -1,6 +1,6 @@
 # Kernite
 
-> A self-hosted, verified systems programming language with no runtime (Quantitative Type Theory multiplicities `0`/`1`/`w` plus Mutable Value Semantics with `read`/`inout` borrows), written in S-expressions with automatic A-Normal Form flattening. The self-hosted compiler `kernc` compiles `.kn` source files to strict ISO C99 with zero GC, zero reference counting, and zero external dependencies, bootstrapping reproducibly from a C99 seed.
+> A self-hosted systems programming language with no runtime and static QTT linearity, MVS borrow exclusivity, and erased dependent proofs over `Nat`, `U32`, and `U64` (QTT multiplicities `0`/`1`/`w` plus MVS `read`/`inout` borrows; standalone micro-kernel proof checker is the next milestone; crypto/PKI/TLS/mail modules in `std/` are experimental and unaudited), written in S-expressions with automatic A-Normal Form flattening. The self-hosted compiler `kernc` compiles `.kn` source files to strict ISO C99 with zero GC, zero reference counting, and zero external dependencies, bootstrapping reproducibly from a C99 seed.
 
 Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile errors (automatic ANF, linearity, borrow modes at call sites, multithreading), the primitive table, and the workflow. Use `kernc check --json` for machine-readable diagnostics, `kernc sig <file> [prefix]` for signatures with parameter modes, `kernc explain <CODE>` for error codes, `kernc fmt -w <file>` for canonical formatting, and `kernc test <file>` to generate a test runner for `test_*` functions. [tools/kernc_mcp.py](tools/kernc_mcp.py) exposes these commands as MCP tools over stdio, and `kernc lsp` is a built-in Language Server (diagnostics, hover, definition, formatting) for editors.
 
@@ -37,7 +37,7 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 
 ## Optional
 
-- [selfhost/](selfhost/): the self-hosted compiler and unified `kern` CLI (14 modules, 37,593 lines of Kernite), the largest body of idiomatic code
+- [selfhost/](selfhost/): the self-hosted compiler and unified `kern` CLI (14 modules, 38,387 lines of Kernite), the largest body of idiomatic code
 - [tests/unit/std_str_test.kn](tests/unit/std_str_test.kn): native unit tests run with `kernc test`
 - [tests/unit/defer_test.kn](tests/unit/defer_test.kn), [tests/unit/gen_fn_test.kn](tests/unit/gen_fn_test.kn), [tests/unit/dbuf_borrow_test.kn](tests/unit/dbuf_borrow_test.kn), [tests/unit/for_range_test.kn](tests/unit/for_range_test.kn), and [tests/unit/const_named_test.kn](tests/unit/const_named_test.kn): v0.9.0 ergonomics (`defer`, generic `fn`s, `(at buf i)`/`dbuf_borrow_*`, range `for`, `const`, named structs/unpack)
 - [tests/unit/db_overflow_vacuum_test.kn](tests/unit/db_overflow_vacuum_test.kn) and [tests/unit/net_http_client_test.kn](tests/unit/net_http_client_test.kn): v0.10.0 storage (>4 KB overflow rows/KV, freelist reuse, `db_vacuum`, crash durability, metrics) and networking (`SO_RCVTIMEO`/`SO_SNDTIMEO`, `ConnTracker`, full HTTP/HTTPS client)
@@ -48,4 +48,4 @@ Start with [AGENTS.md](AGENTS.md): it covers the rules that cause most compile e
 - [tests/unit/float_eisel_lemire_test.kn](tests/unit/float_eisel_lemire_test.kn): exact `F64` parsing (`std/float.kn`: Eisel-Lemire, `F64Table`, subnormals, ties-to-even, zero `strtod`, `std/json.kn` integration)
 - [tests/unit/u64_mmap_test.kn](tests/unit/u64_mmap_test.kn), [tests/unit/simd_u8x16_test.kn](tests/unit/simd_u8x16_test.kn), and [tests/unit/bce_test.kn](tests/unit/bce_test.kn): unaligned `U64` load/store, read-only `Mmap`, portable `U8x16` SIMD, and static BCE tests
 - [tests/unit/net_mux_ipv6_keepalive_test.kn](tests/unit/net_mux_ipv6_keepalive_test.kn): `EventLoop`/`EventMux` (`kqueue`/`epoll`), IPv6 & dual-stack TCP/UDP, and HTTP/1.1 keep-alive reuse/pipelining/stale-reconnect tests
-- [tests/run_tests.sh](tests/run_tests.sh): full 107-group test suite
+- [tests/run_tests.sh](tests/run_tests.sh): full 114-group test suite

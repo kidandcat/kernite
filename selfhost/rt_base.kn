@@ -2023,7 +2023,7 @@
         (return (AtomRes 0 0 0))))
     (var negc U32 0)
     (if neg (then (assign negc 1)))
-    (let (w tm) (mk_term (inout c) TmLit lo hi negc 0))
+    (let (w tm) (mk_term (inout c) TmLit lo hi negc k))
     (let (1 tmp) (dbuf_new U8 32))
     (int_lit_c (inout tmp) k neg hi lo)
     (let (w csp) (pool_intern_buf (inout c) (read tmp)))
@@ -2235,8 +2235,64 @@
                 (err_append_str (inout c) " n) as last argument, or use a (Fin n) index"))
               (else))
             (return 0))))
+      (VlU32
+        (if has_proof
+          (then
+            (let (w d) (dbuf_len (field c rt_env)))
+            (let (w nv32) (core_nat_value (read c) n_val))
+            (var pty U32 0)
+            (if (ne32 nv32 (none_id))
+              (then
+                (let (w lt32_sp) (pool_intern_str (inout c) "Lt32"))
+                (let (w lt32_g) (mk_term (inout c) TmGlobal lt32_sp 0 0 0))
+                (let (w n_lit) (mk_term (inout c) TmLit nv32 0 0 32))
+                (let (w ap1) (mk_term (inout c) TmApp lt32_g (get ar term) 0 0))
+                (assign pty (rt_eval (inout c) (mk_term (inout c) TmApp ap1 n_lit 0 0))))
+              (else
+                (let (w nf) (core_force (inout c) n_val))
+                (let (w nnd) (dbuf_get (field c vals) nf))
+                (var unat_arg U32 (none_id))
+                (match (get nnd tag)
+                  (VlNeu
+                    (if (andb (eq32 (get nnd a) 1) (andb (span_eq_str (read c) (get nnd b) "u32_to_nat") (eq32 (get nnd d) 1)))
+                      (then
+                        (let (w el) (dbuf_get (field c elims) (get nnd c)))
+                        (match (get el kind)
+                          (EkApp (assign unat_arg (get el a)))
+                          (_)))))
+                  (_))
+                (if (ne32 unat_arg (none_id))
+                  (then
+                    (let (w lt32_sp) (pool_intern_str (inout c) "Lt32"))
+                    (let (w lt32_g) (mk_term (inout c) TmGlobal lt32_sp 0 0 0))
+                    (let (w bt) (core_quote (inout c) d unat_arg))
+                    (let (w ap1) (mk_term (inout c) TmApp lt32_g (get ar term) 0 0))
+                    (assign pty (rt_eval (inout c) (mk_term (inout c) TmApp ap1 bt 0 0))))
+                  (else
+                    (let (w lt_sp) (pool_intern_str (inout c) "Lt"))
+                    (let (w lt_g) (mk_term (inout c) TmGlobal lt_sp 0 0 0))
+                    (let (w u2n_sp) (pool_intern_str (inout c) "u32_to_nat"))
+                    (let (w u2n_t) (mk_term (inout c) TmApp (mk_term (inout c) TmGlobal u2n_sp 0 0 0) (get ar term) 0 0))
+                    (let (w nt) (core_quote (inout c) d n_val))
+                    (let (w ap1) (mk_term (inout c) TmApp lt_g u2n_t 0 0))
+                    (assign pty (rt_eval (inout c) (mk_term (inout c) TmApp ap1 nt 0 0)))))))
+            (let (w ctx) (rt_ctx_snapshot (inout c)))
+            (let (w _) (elab_check (inout c) ctx proof_s pty))
+            (if (get c has_err) (then (return 0)))
+            (return (get ar c_span)))
+          (else
+            (let (w nd) (dbuf_get (field c sexps) e))
+            (let (w es) (err_start (inout c) (get nd line) (get nd col)))
+            (if es
+              (then
+                (err_append_str (inout c) "index '")
+                (err_append_sexp (inout c) i_s)
+                (err_append_str (inout c) "' is a U32: supply a proof of (Lt32 ")
+                (err_append_sexp (inout c) i_s)
+                (err_append_str (inout c) " n) as last argument, or use a (Fin n) index")))
+            (return 0))))
       (VlSecret (err_at (inout c) i_s "secret timing violation: cannot use Secret value as Array index (cache-timing leak)") (return 0))
-      (_ (err_at (inout c) i_s "array index must be (Fin n) or Nat") (return 0)))))
+      (_ (err_at (inout c) i_s "array index must be (Fin n), Nat, or U32") (return 0)))))
 
 ; "wrong number of arguments to 'f': expected N, found M" (+ expected/found for --json).
 (fn err_arity (params (inout c Comp) (w e U32) (w name_sp U32) (w nargs U32) (w expected U32)) (ret Unit)
@@ -2446,7 +2502,7 @@
         (assign name (check_name (inout c) s_name))
         (let (w he1) (get c has_err))
         (if he1 (then (return 0)) (else))
-        (if (orb (ne32 (get (int_op_parse (read c) name) op) 0) (orb (span_eq_str (read c) name "cast") (span_eq_str (read c) name "fits")))
+        (if (orb (orb (ne32 (get (int_op_parse (read c) name) op) 0) (span_in_word_list (read c) name "div32_proved mod32_proved div64_proved mod64_proved")) (orb (span_eq_str (read c) name "cast") (span_eq_str (read c) name "fits")))
           (then
             (if (err_at_start (inout c) s_name)
               (then

@@ -457,7 +457,7 @@
     (if (bce_is_const (read c) vb)
       (then
         (let (w dv) (bce_const_val (read c) vb))
-        (if (eq32 dv 0) (then (return va)))
+        (if (eq32 dv 0) (then (return none)))
         (if (bce_is_const (read c) va)
           (then (return (bce_mk_const (inout c) (mod32 (bce_const_val (read c) va) dv)))))
         (return (bce_push_val (inout c) 9 va dv 0))))

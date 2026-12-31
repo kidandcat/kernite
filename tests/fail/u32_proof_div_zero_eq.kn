@@ -1,0 +1,2 @@
+; expect: refl cannot prove
+(theorem bad (params) (ret (Eq U32 (div32 7 0) 0)) refl)

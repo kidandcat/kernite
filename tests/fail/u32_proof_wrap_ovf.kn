@@ -1,0 +1,2 @@
+; expect: refl cannot prove
+(theorem bad (params) (ret (NoOvfAdd32 0xFFFF_FFFF 1)) refl)

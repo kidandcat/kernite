@@ -1,0 +1,3 @@
+; expect: refl cannot prove
+(fn f (params (w x U32) (w y U32)) (ret U32)
+  (body (return (div32_proved x y refl))))

@@ -1,0 +1,2 @@
+; expect: refl cannot prove
+(theorem bad (params) (ret (Eq U32 (add32 2 2) 5)) refl)
