@@ -1,0 +1,5 @@
+; expect: fn cannot have both (no_trap) and (allow_traps)
+(fn f (params) (ret U32)
+  (no_trap)
+  (allow_traps "conflict")
+  (body (return 0)))

@@ -1,0 +1,312 @@
+; Fase 1 + Fase 2 unit tests:
+; - Signed div/mod and U8 div/mod BCE (literal/const positive & negative, INT_MIN / -1, guards)
+; - dbuf_pop, dbuf_take, dbuf_trunc, dbuf_slice, dbuf_slice_mut, slice_sub, slice_split_mut BCE
+; - dbuf_pop_opt from std/result.kn (value & linear types)
+; - (cast U32 x) after x >= 0 (lti32/gei32/gti32/fits) and memoized (cast U32 u64/i64)
+; - (allow_traps "reason") fn/block and (trusted_no_trap) on extern
+
+(import "../../std/result.kn")
+
+(const NEG_TWO_I32 I32 -2)
+(const POS_THREE_I32 I32 3)
+(const NEG_FOUR_I64 I64 -4)
+(const DIV_FIVE_U8 U8 5)
+
+(struct LinTok linear (v U32))
+
+(fn bp_i32_const_div (params (w a I32)) (ret I32)
+  (no_trap)
+  (body
+    (let (w q1) (divi32 a 2))
+    (let (w q2) (divi32 a -2))
+    (let (w q3) (divi32 a NEG_TWO_I32))
+    (let (w q4) (modi32 a POS_THREE_I32))
+    (return (addi32 (addi32 q1 q2) (addi32 q3 q4)))))
+
+(fn bp_i32_guard_div (params (w a I32) (w d I32)) (ret I32)
+  (no_trap)
+  (body
+    (if (nei32 d 0)
+      (then (return (divi32 a d))))
+    (return 0)))
+
+(fn bp_i32_sign_div (params (w a I32) (w d I32)) (ret I32)
+  (no_trap)
+  (body
+    (if (gti32 d 0)
+      (then (return (modi32 a d))))
+    (if (lti32 d 0)
+      (then (return (divi32 a d))))
+    (return 0)))
+
+(fn bp_i32_ge_le_div (params (w a I32) (w d I32)) (ret I32)
+  (no_trap)
+  (body
+    (if (gei32 d 1)
+      (then (return (divi32 a d))))
+    (if (lei32 d -1)
+      (then (return (modi32 a d))))
+    (return 0)))
+
+(fn bp_i32_min_neg1 (params) (ret I32)
+  (no_trap)
+  (body
+    (let (w mn I32) -2147483648)
+    (let (w q) (divi32 mn -1))
+    (return q)))
+
+(fn bp_i32_min_mod_neg1 (params) (ret I32)
+  (no_trap)
+  (body
+    (let (w mn I32) -2147483648)
+    (return (modi32 mn -1))))
+
+(fn bp_i64_const_div (params (w a I64)) (ret I64)
+  (no_trap)
+  (body
+    (let (w q1) (divi64 a 2))
+    (let (w q2) (divi64 a -2))
+    (let (w q3) (divi64 a NEG_FOUR_I64))
+    (let (w r1) (modi64 a -3))
+    (return (addi64 (addi64 q1 q2) (addi64 q3 r1)))))
+
+(fn bp_i64_guard_div (params (w a I64) (w d I64)) (ret I64)
+  (no_trap)
+  (body
+    (if (nei64 d 0)
+      (then (return (divi64 a d))))
+    (return 0)))
+
+(fn bp_i64_sign_div (params (w a I64) (w d I64)) (ret I64)
+  (no_trap)
+  (body
+    (if (gti64 d 0)
+      (then (return (modi64 a d))))
+    (if (lti64 d 0)
+      (then (return (divi64 a d))))
+    (return 0)))
+
+(fn bp_i64_min_neg1 (params) (ret I64)
+  (no_trap)
+  (body
+    (let (w mn I64) -9223372036854775808)
+    (return (divi64 mn -1))))
+
+(fn bp_i64_min_mod_neg1 (params) (ret I64)
+  (no_trap)
+  (body
+    (let (w mn I64) -9223372036854775808)
+    (return (modi64 mn -1))))
+
+(fn bp_u8_div (params (w a U8) (w d U8)) (ret U8)
+  (no_trap)
+  (body
+    (let (w c1) (div8 a DIV_FIVE_U8))
+    (let (w c2) (mod8 a 3))
+    (if (ne8 d 0)
+      (then (return (add8 (div8 a d) (add8 c1 c2)))))
+    (if (gt8 d 0)
+      (then (return (mod8 a d))))
+    (return (add8 c1 c2))))
+
+(fn bp_range_ops (params (inout b (DynBuf U32))) (ret U32)
+  (no_trap)
+  (body
+    (var acc U32 0)
+    (if (ge32 (dbuf_len b) 4)
+      (then
+        (let (w sl) (dbuf_slice b 0 4))
+        (assign acc (add32 acc (slice_get sl 0)))
+        (let (w t) (slice_sub sl 0 0))
+        (assign acc (add32 acc (slice_len t)))
+        (let (w p1) (dbuf_pop b))
+        (let (w p2) (dbuf_pop b))
+        (assign acc (add32 acc (add32 p1 p2)))
+        (if (gt32 (dbuf_len b) 0)
+          (then
+            (let (w tk) (dbuf_take b 0))
+            (assign acc (add32 acc tk))))))
+    (dbuf_trunc b 0)
+    (return acc)))
+
+(fn bp_range_trunc_le (params (inout b (DynBuf U32)) (w n U32)) (ret Unit)
+  (no_trap)
+  (body
+    (if (le32 n (dbuf_len b))
+      (then (dbuf_trunc b n)))))
+
+(fn bp_range_slice_sub (params (w s (Slice U32)) (w off U32) (w n U32)) (ret U32)
+  (no_trap)
+  (body
+    (if (andb (le32 off (slice_len s)) (le32 n (sub32 (slice_len s) off)))
+      (then
+        (let (w sub) (slice_sub s off n))
+        (return (slice_len sub))))
+    (return 0)))
+
+(fn bp_range_slice_split (params (w sm (SliceMut U32)) (w off U32)) (ret U32)
+  (no_trap)
+  (body
+    (var acc U32 0)
+    (if (le32 off (slice_len sm))
+      (then
+        (slice_split_mut sm off left right
+          (assign acc (add32 acc (slice_len left)))
+          (assign acc (add32 acc (slice_len right))))))
+    (return acc)))
+
+(fn bp_dbuf_slice_mut_ok (params (inout b (DynBuf U32)) (w off U32) (w n U32)) (ret U32)
+  (no_trap)
+  (body
+    (if (andb (le32 off (dbuf_len b)) (le32 n (sub32 (dbuf_len b) off)))
+      (then
+        (let (w sm) (dbuf_slice_mut b off n))
+        (return (slice_len sm))))
+    (return 0)))
+
+(fn bp_cast_i32_idx (params (read b (DynBuf U32)) (w x I32)) (ret U32)
+  (no_trap)
+  (body
+    (if (lti32 x 0)
+      (then (return 999))
+      (else
+        (let (w ux) (cast U32 x))
+        (if (lt32 ux (dbuf_len b))
+          (then (return (dbuf_get b ux))))))
+    (return 888)))
+
+(fn bp_cast_i32_and (params (read b (DynBuf U32)) (w x I32)) (ret U32)
+  (no_trap)
+  (body
+    (if (andb (gei32 x 0) (lti32 x (cast I32 (dbuf_len b))))
+      (then (return (dbuf_get b (cast U32 x)))))
+    (return 777)))
+
+(fn bp_cast_i32_gt_neg1 (params (read b (DynBuf U32)) (w x I32)) (ret U32)
+  (no_trap)
+  (body
+    (if (andb (gti32 x -1) (lt32 (cast U32 x) (dbuf_len b)))
+      (then (return (dbuf_get b (cast U32 x)))))
+    (return 666)))
+
+(fn bp_cast_i32_fits (params (read b (DynBuf U32)) (w x I32)) (ret U32)
+  (no_trap)
+  (body
+    (if (andb (fits U32 x) (lt32 (cast U32 x) (dbuf_len b)))
+      (then (return (dbuf_get b (cast U32 x)))))
+    (return 555)))
+
+(fn bp_cast_u64_idx (params (read b (DynBuf U32)) (w i U64)) (ret U32)
+  (no_trap)
+  (body
+    (if (lt32 (cast U32 i) (dbuf_len b))
+      (then (return (dbuf_get b (cast U32 i)))))
+    (return 444)))
+
+(fn bp_cast_i64_idx (params (read b (DynBuf U32)) (w i I64)) (ret U32)
+  (no_trap)
+  (body
+    (if (lt32 (cast U32 i) (dbuf_len b))
+      (then (return (dbuf_get b (cast U32 i)))))
+    (return 333)))
+
+(fn bp_pop_opt_u32 (params (inout b (DynBuf U32))) (ret (Opt U32))
+  (no_trap)
+  (body (return (dbuf_pop_opt (inout b)))))
+
+(fn bp_pop_opt_lin (params (inout b (DynBuf LinTok))) (ret (Opt LinTok))
+  (no_trap)
+  (body (return (dbuf_pop_opt (inout b)))))
+
+(fn test_signed_and_u8_div (params) (ret Bool)
+  (body
+    (if (nei32 (bp_i32_const_div 12) (addi32 (addi32 6 -6) (addi32 -6 0))) (then (return false)))
+    (if (nei32 (bp_i32_guard_div -15 4) -3) (then (return false)))
+    (if (nei32 (bp_i32_guard_div 15 0) 0) (then (return false)))
+    (if (nei32 (bp_i32_sign_div -17 5) -2) (then (return false)))
+    (if (nei32 (bp_i32_sign_div -17 -5) 3) (then (return false)))
+    (if (nei32 (bp_i32_ge_le_div 19 6) 3) (then (return false)))
+    (if (nei32 (bp_i32_ge_le_div -19 -6) -1) (then (return false)))
+    (if (nei32 (bp_i32_min_neg1) -2147483648) (then (return false)))
+    (if (nei32 (bp_i32_min_mod_neg1) 0) (then (return false)))
+    (if (nei64 (bp_i64_const_div 16) (addi64 (addi64 8 -8) (addi64 -4 1))) (then (return false)))
+    (if (nei64 (bp_i64_guard_div -25 6) -4) (then (return false)))
+    (if (nei64 (bp_i64_guard_div 25 0) 0) (then (return false)))
+    (if (nei64 (bp_i64_sign_div -19 5) -4) (then (return false)))
+    (if (nei64 (bp_i64_sign_div -19 -5) 3) (then (return false)))
+    (if (nei64 (bp_i64_min_neg1) -9223372036854775808) (then (return false)))
+    (if (nei64 (bp_i64_min_mod_neg1) 0) (then (return false)))
+    (if (ne8 (bp_u8_div 23 4) 11) (then (return false)))
+    (if (ne8 (bp_u8_div 23 0) 6) (then (return false)))
+    (return true)))
+
+(fn test_range_and_pop_opt (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 10)
+    (dbuf_push b 20)
+    (dbuf_push b 30)
+    (dbuf_push b 40)
+    (let (w r) (bp_range_ops (inout b)))
+    (if (ne32 r 90) (then (dbuf_free b) (return false)))
+    (if (ne32 (dbuf_len b) 0) (then (dbuf_free b) (return false)))
+    (dbuf_push b 7)
+    (dbuf_push b 8)
+    (dbuf_push b 9)
+    (bp_range_trunc_le (inout b) 2)
+    (if (ne32 (dbuf_len b) 2) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_dbuf_slice_mut_ok (inout b) 1 1) 1) (then (dbuf_free b) (return false)))
+    (let (w s) (dbuf_as_slice b))
+    (let (w sr1) (bp_range_slice_sub s 1 1))
+    (let (w sm) (dbuf_as_slice_mut b))
+    (let (w sr2) (bp_range_slice_split sm 1))
+    (let (w sr) (add32 sr1 sr2))
+    (if (ne32 sr 3) (then (dbuf_free b) (return false)))
+    (match (bp_pop_opt_u32 (inout b))
+      ((Some v) (if (ne32 v 8) (then (dbuf_free b) (return false))))
+      (None (dbuf_free b) (return false)))
+    (match (bp_pop_opt_u32 (inout b))
+      ((Some v) (if (ne32 v 7) (then (dbuf_free b) (return false))))
+      (None (dbuf_free b) (return false)))
+    (match (bp_pop_opt_u32 (inout b))
+      ((Some _) (dbuf_free b) (return false))
+      (None))
+    (dbuf_free b)
+    (let (1 lb) (dbuf_new LinTok 2))
+    (dbuf_push lb (LinTok 42))
+    (match (bp_pop_opt_lin (inout lb))
+      ((Some tk)
+        (unpack tk (tv))
+        (if (ne32 tv 42) (then (dbuf_free lb) (return false))))
+      (None (dbuf_free lb) (return false)))
+    (match (bp_pop_opt_lin (inout lb))
+      ((Some tk)
+        (unpack tk (tv))
+        (if (eq32 tv 0) (then (dbuf_free lb) (return false)))
+        (dbuf_free lb)
+        (return false))
+      (None))
+    (dbuf_free lb)
+    (return true)))
+
+(fn test_cast_propagation (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 11)
+    (dbuf_push b 22)
+    (dbuf_push b 33)
+    (if (ne32 (bp_cast_i32_idx (read b) -1) 999) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_idx (read b) 1) 22) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_idx (read b) 5) 888) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_and (read b) -2) 777) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_and (read b) 2) 33) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_gt_neg1 (read b) 0) 11) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_gt_neg1 (read b) -1) 666) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_fits (read b) 2) 33) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i32_fits (read b) -5) 555) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_u64_idx (read b) 1) 22) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_u64_idx (read b) 9) 444) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i64_idx (read b) 0) 11) (then (dbuf_free b) (return false)))
+    (if (ne32 (bp_cast_i64_idx (read b) -1) 333) (then (dbuf_free b) (return false)))
+    (dbuf_free b)
+    (return true)))

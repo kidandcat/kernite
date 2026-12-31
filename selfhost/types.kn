@@ -302,13 +302,31 @@
   (is_extern Bool)
   (no_trap_mode U32)
   (req_sexp U32)
-  (body_sexp U32))
+  (body_sexp U32)
+  (trusted_no_trap Bool)
+  (allow_traps Bool)
+  (allow_reason_sp U32)
+  (allow_sexp U32))
 
 (struct FnClauses
   (ok Bool)
   (req_sexp U32)
   (no_trap_mode U32)
-  (body_sexp U32))
+  (body_sexp U32)
+  (trusted_no_trap Bool)
+  (allow_traps Bool)
+  (allow_reason_sp U32)
+  (allow_sexp U32))
+
+(struct BceAllowScope
+  (fn_idx U32)
+  (file_idx U32)
+  (line U32)
+  (col U32)
+  (fn_sp U32)
+  (is_block Bool)
+  (reason_sp U32)
+  (sexp_id U32))
 
 (struct BceCallEdge
   (caller_fi U32)
@@ -422,7 +440,9 @@
   (reason U32)
   (inv_line U32)
   (need_sp U32)
-  (fix_sp U32))
+  (fix_sp U32)
+  (allow_traps Bool)
+  (allow_reason_sp U32))
 
 ; ---- Main linear compiler state -------------------------------------------
 (struct Comp linear
@@ -674,7 +694,16 @@
   (cur_fn_sp U32)
   (cur_stmt_line U32)
   (cur_no_trap_mode U32)
-  (emit_lib Bool))
+  (emit_lib Bool)
+  (bce_u64_cast_uids (DynBuf U32))
+  (bce_u64_cast_vids (DynBuf U32))
+  (cur_allow_traps Bool)
+  (cur_allow_reason_sp U32)
+  (bce_allow_scopes (DynBuf BceAllowScope))
+  (is_test_mode Bool)
+  (pkg_traps_mode U32)
+  (pkg_mod_root (DynBuf U8))
+  (pkg_file_in_root (DynBuf U32)))
 
 (fn none_id (params) (ret U32)
   (body (return 4294967295)))
@@ -768,6 +797,11 @@
     (let (1 bce_call_edges) (dbuf_new BceCallEdge 64))
     (let (1 bce_anf_names) (dbuf_new U32 64))
     (let (1 bce_anf_sexps) (dbuf_new U32 64))
+    (let (1 bce_u64_cast_uids) (dbuf_new U32 16))
+    (let (1 bce_u64_cast_vids) (dbuf_new U32 16))
+    (let (1 bce_allow_scopes) (dbuf_new BceAllowScope 16))
+    (let (1 pkg_mod_root) (dbuf_new U8 64))
+    (let (1 pkg_file_in_root) (dbuf_new U32 16))
     ; Push sentinel 0 entries so 0 represents empty list / empty span
     (let (w sp0) (Span 0 0))
     (dbuf_push spans sp0)
@@ -807,7 +841,8 @@
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
         0 4294967295 4294967295 false false 0
         0 bce_local_u64_id bce_u64_nz 0 false
-        false bce_place_inv_line 0 0 false bce_sites bce_call_edges bce_anf_names bce_anf_sexps false 4294967295 0 0 0 false))
+        false bce_place_inv_line 0 0 false bce_sites bce_call_edges bce_anf_names bce_anf_sexps false 4294967295 0 0 0 false
+        bce_u64_cast_uids bce_u64_cast_vids false 4294967295 bce_allow_scopes false 0 pkg_mod_root pkg_file_in_root))
     (return c)))
 
 (fn comp_free (params (1 c Comp)) (ret Unit)
@@ -838,7 +873,13 @@
         bce_vals bce_places bce_fields bce_place_len bce_local_vid bce_local_uid bce_facts
         _ _ _ _ _ _
         _ bce_local_u64_id bce_u64_nz _ _
-        _ bce_place_inv_line _ _ _ bce_sites bce_call_edges bce_anf_names bce_anf_sexps _ _ _ _ _ _))
+        _ bce_place_inv_line _ _ _ bce_sites bce_call_edges bce_anf_names bce_anf_sexps _ _ _ _ _ _
+        bce_u64_cast_uids bce_u64_cast_vids _ _ bce_allow_scopes _ _ pkg_mod_root pkg_file_in_root))
+    (dbuf_free pkg_file_in_root)
+    (dbuf_free pkg_mod_root)
+    (dbuf_free bce_allow_scopes)
+    (dbuf_free bce_u64_cast_vids)
+    (dbuf_free bce_u64_cast_uids)
     (dbuf_free bce_anf_sexps)
     (dbuf_free bce_anf_names)
     (dbuf_free bce_call_edges)

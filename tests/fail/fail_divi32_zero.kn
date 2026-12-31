@@ -1,0 +1,3 @@
+; expect: division or modulo by literal 0
+(fn f (params (w x I32)) (ret I32)
+  (body (return (divi32 x 0))))

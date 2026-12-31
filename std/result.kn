@@ -423,3 +423,11 @@
           (then (return (Some (cast I64 (sub64 0 r)))))
           (else (return (Some (cast I64 r))))))
       (else (return None)))))
+
+; Pops the last element of a DynBuf without trapping: returns None when empty.
+(fn (dbuf_pop_opt T) (params (inout b (DynBuf T))) (ret (Opt T))
+  (no_trap)
+  (body
+    (if (gt32 (dbuf_len b) 0)
+      (then (return (Some (dbuf_pop b))))
+      (else (return None)))))

@@ -68,7 +68,8 @@ The unified CLI `./build/kern` wraps native compilation (`kern build [--emit-lib
 (enum (Opt T) (Some T) (None))                    ; generic: (Opt U32), (Opt Point)... one C type per instance
 (struct (Pair A B) (a A) (b B))                   ; generic struct; std/result.kn has (Opt T) and (Res T)
 (const MAX_CONNS U32 1024)                        ; module constant (U8..I64, F64, Bool, Str, Nat)
-(fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) [(requires C...)] [(no_trap [allow_alloc])] (body ...))
+(fn name (params (w a U32) (read b (DynBuf U8)) (inout c Stack)) (ret U32) [(requires C...)] [(no_trap [allow_alloc]) | (allow_traps ["reason"])] (body ...))
+(extern c_name (params (w a U32)) (ret U32) [(trusted_no_trap)]) ; trusted_no_trap marks audited C FFI/HAL calls as non-trapping
 (fn (id T) (params (~ x T)) (ret T) (body (return x))) ; generic fn: inferred `(id x)`, explicit `((id U64) 5)`, Fn value `(@ id U32)`
 (def name (params (w n Nat)) (ret Nat) expr)      ; compile-time only (erased), total, structurally recursive
 (theorem name (params ...) (ret (Eq Nat a b)) proof)
@@ -113,7 +114,7 @@ There is no capturing `lam` at runtime. Fns with `0` or `Array` parameters, and 
 
 ## Primitives
 
-Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: **division and modulo trap via `KN_TRAP()` on a zero divisor** (signed `div MIN -1 = MIN`, `mod MIN -1 = 0`), shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic. For unguarded C99 division/modulo, pass a `(NonZero32 d)`/`(NonZero64 d)` proof to `div32_proved`/`mod32_proved`/`div64_proved`/`mod64_proved` (or 3-arg `div32..mod64`); for non-trapping `(Opt T)`, use `div32_checked`..`modi64_checked` in `std/result.kn`.
+Every integer type has the same operations, named *op* + *suffix*. Suffixes: `8` = `U8`, `16` = `U16`, `32` = `U32`, `64` = `U64`, `i32` = `I32`, `i64` = `I64` (so `add64`, `lti32`, `ovf_mul16`). Arithmetic wraps (two's complement for `I32`/`I64`) and never has undefined behaviour: **division and modulo trap via `KN_TRAP()` on a zero divisor** (signed `div MIN -1 = MIN`, `mod MIN -1 = 0`), shifts by the width or more (or by a negative amount) give `0` (`shr` of a negative signed value gives `-1`). Signed `div`/`mod` truncate toward zero, signed `shr` is arithmetic. For unguarded C99 division/modulo, pass a `(NonZero32 d)`/`(NonZero64 d)` proof to `div32_proved`/`mod32_proved`/`div64_proved`/`mod64_proved` (or 3-arg `div32..mod64`); for non-trapping `(Opt T)`, use `div32_checked`..`modi64_checked` and `(dbuf_pop_opt (inout b))` in `std/result.kn`. Under `kern.mod` `traps = allow | warn | deny` (local `allow_alloc` check, `test_*` exempt in `kern test`), guard untrusted/external inputs with `if lt32` + `Opt`/`Res`, and use `(allow_traps "reason")` (clause or lexical block) for internal arena/SoA `U32` handles instead of hiding bugs with fake `else (return 0)`; explicit `(no_trap)` / `(no_trap allow_alloc)` remain 100% transitive and reject any callee using `(allow_traps)`.
 
 | Group | Primitives |
 |---|---|
@@ -160,7 +161,7 @@ Run `kernc sig std/<module>.kn <prefix>` for exact signatures; [std/README.md](s
 
 ## Error codes
 
-Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules, E0505 trap remains inside no_trap, E0506 unproven requires contract, E0507 division/modulo by literal zero, E0901 secret timing violation (branch/index/div/mod/shift/implicit leak on `(Secret T)` or forbidden non-DIT instruction/leak in `asm_ct`), W0001 misleading indentation (warning by default; turn into error with `-Werror` or disable with `--no-warn-indent`).
+Run `kernc explain all` for the current list. In short: E0001 syntax, E0002 malformed form, E0101 import, E0201 unknown name, E0202 duplicate, E0301 argument count, E0401 type mismatch, E0402 cannot infer (annotate with `(the T e)`), E0501 proof, E0502 termination, E0503 match coverage, E0504 logic rule (universe level, positivity, Prop elimination), E0601 linearity, E0602 borrow conflict, E0603 erased at runtime, E0701 ANF, E0702 control flow, E0801 other declaration rules, E0505 trap remains inside no_trap, E0506 unproven requires contract, E0507 division/modulo by literal zero, E0901 secret timing violation (branch/index/div/mod/shift/implicit leak on `(Secret T)` or forbidden non-DIT instruction/leak in `asm_ct`), W0001 misleading indentation (warning by default; turn into error with `-Werror` or disable with `--no-warn-indent`), W0002 potential runtime trap under `kern.mod` `traps = warn` (warning by default; turn into error with `-Werror`).
 
 ## A complete example
 

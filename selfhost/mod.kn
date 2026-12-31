@@ -22,7 +22,9 @@
   (reps (DynBuf ModRep))
   (c_srcs (DynBuf ModCSrc))
   (c_fws (DynBuf ModCFw))
-  (c_libs (DynBuf ModCLib)))
+  (c_libs (DynBuf ModCLib))
+  (has_traps Bool)
+  (traps_mode U32))
 
 (struct SumFile linear
   (pool (DynBuf U8))
@@ -789,11 +791,11 @@
     (let (1 cs) (dbuf_new ModCSrc 4))
     (let (1 cf) (dbuf_new ModCFw 4))
     (let (1 cl) (dbuf_new ModCLib 4))
-    (return (ModFile p (Span 0 0) (Span 0 0) rq rp cs cf cl))))
+    (return (ModFile p (Span 0 0) (Span 0 0) rq rp cs cf cl false 0))))
 
 (fn mod_file_free (params (1 mf ModFile)) (ret Unit)
   (body
-    (unpack mf (p _ _ rq rp cs cf cl))
+    (unpack mf (p _ _ rq rp cs cf cl _ _))
     (dbuf_free p)
     (dbuf_free rq)
     (dbuf_free rp)
@@ -1042,6 +1044,25 @@
       (assign i (add32 i 1)))
     (return false)))
 
+(fn mod_parse_traps_val (params (read val (DynBuf U8)) (w line U32) (inout mf ModFile) (inout err (DynBuf U8))) (ret Bool)
+  (body
+    (if (get mf has_traps)
+      (then
+        (buf_push_str (inout err) "kern.mod:")
+        (buf_push_u32 (inout err) line)
+        (buf_push_str (inout err) ": duplicate 'traps' directive")
+        (return false)))
+    (if (buf_eq_str (read val) "allow")
+      (then (set! mf has_traps true) (set! mf traps_mode 0) (return true)))
+    (if (buf_eq_str (read val) "warn")
+      (then (set! mf has_traps true) (set! mf traps_mode 1) (return true)))
+    (if (buf_eq_str (read val) "deny")
+      (then (set! mf has_traps true) (set! mf traps_mode 2) (return true)))
+    (buf_push_str (inout err) "kern.mod:")
+    (buf_push_u32 (inout err) line)
+    (buf_push_str (inout err) ": expected 'traps = allow', 'traps = warn', or 'traps = deny'")
+    (return false)))
+
 (fn mod_parse (params (read src (DynBuf U8)) (inout mf ModFile) (inout err (DynBuf U8))) (ret Bool)
   (body
     (let (1 tp) (dbuf_new U8 256))
@@ -1220,10 +1241,70 @@
                                             (assign ti (add32 ti 1)))))
                                       (dbuf_free os_b))))
                                 (else
-                                  (buf_push_str (inout err) "kern.mod:")
-                                  (buf_push_u32 (inout err) line)
-                                  (buf_push_str (inout err) ": unknown directive")
-                                  (assign ok false)))))))))))))))
+                                  (let (1 t0) (dbuf_new U8 32))
+                                  (mod_buf_push_span (inout t0) (read tp) (dbuf_get ts 0))
+                                  (let (w is_tr_kw) (buf_eq_str (read t0) "traps"))
+                                  (var is_tr_eq Bool false)
+                                  (if (ge32 (dbuf_len t0) 6)
+                                    (then
+                                      (assign is_tr_eq (andb (eq8 (dbuf_get t0 0) 't')
+                                          (andb (eq8 (dbuf_get t0 1) 'r')
+                                            (andb (eq8 (dbuf_get t0 2) 'a')
+                                              (andb (eq8 (dbuf_get t0 3) 'p')
+                                                (andb (eq8 (dbuf_get t0 4) 's')
+                                                  (eq8 (dbuf_get t0 5) '=')))))))))
+                                  (if (orb is_tr_kw is_tr_eq)
+                                    (then
+                                      (let (1 tvb) (dbuf_new U8 16))
+                                      (var got_v Bool false)
+                                      (if is_tr_eq
+                                        (then
+                                          (if (gt32 (dbuf_len t0) 6)
+                                            (then
+                                              (if (eq32 nt 1)
+                                                (then
+                                                  (var ti U32 6)
+                                                  (while (lt32 ti (dbuf_len t0))
+                                                    (dbuf_push tvb (dbuf_get t0 ti))
+                                                    (assign ti (add32 ti 1)))
+                                                  (assign got_v true))))
+                                            (else
+                                              (if (eq32 nt 2)
+                                                (then
+                                                  (mod_buf_push_span (inout tvb) (read tp) (dbuf_get ts 1))
+                                                  (assign got_v true))))))
+                                        (else
+                                          (if (andb (eq32 nt 3) (mod_tok_eq (read tp) (read ts) 1 "="))
+                                            (then
+                                              (mod_buf_push_span (inout tvb) (read tp) (dbuf_get ts 2))
+                                              (assign got_v true))
+                                            (else
+                                              (if (eq32 nt 2)
+                                                (then
+                                                  (let (1 t1) (dbuf_new U8 16))
+                                                  (mod_buf_push_span (inout t1) (read tp) (dbuf_get ts 1))
+                                                  (var si U32 0)
+                                                  (if (gt32 (dbuf_len t1) 0)
+                                                    (then (if (eq8 (dbuf_get t1 0) '=') (then (assign si 1)))))
+                                                  (while (lt32 si (dbuf_len t1))
+                                                    (dbuf_push tvb (dbuf_get t1 si))
+                                                    (assign si (add32 si 1)))
+                                                  (dbuf_free t1)
+                                                  (assign got_v true)))))))
+                                      (if got_v
+                                        (then (assign ok (mod_parse_traps_val (read tvb) line (inout mf) (inout err))))
+                                        (else
+                                          (buf_push_str (inout err) "kern.mod:")
+                                          (buf_push_u32 (inout err) line)
+                                          (buf_push_str (inout err) ": expected 'traps = allow', 'traps = warn', or 'traps = deny'")
+                                          (assign ok false)))
+                                      (dbuf_free tvb))
+                                    (else
+                                      (buf_push_str (inout err) "kern.mod:")
+                                      (buf_push_u32 (inout err) line)
+                                      (buf_push_str (inout err) ": unknown directive")
+                                      (assign ok false)))
+                                  (dbuf_free t0)))))))))))))))
       (assign pos (add32 nl 1))
       (assign line (add32 line 1)))
     (dbuf_free ts)
@@ -1276,6 +1357,11 @@
       (then (mod_buf_push_span (inout out) (read (field mf pool)) (get mf kern_ver_sp)))
       (else (buf_push_str (inout out) "0.13")))
     (dbuf_push out '\n')
+    (if (get mf has_traps)
+      (then
+        (if (eq32 (get mf traps_mode) 0) (then (buf_push_str (inout out) "\ntraps = allow\n")))
+        (if (eq32 (get mf traps_mode) 1) (then (buf_push_str (inout out) "\ntraps = warn\n")))
+        (if (eq32 (get mf traps_mode) 2) (then (buf_push_str (inout out) "\ntraps = deny\n")))))
     (let (w nr) (dbuf_len (field mf reqs)))
     (if (gt32 nr 0)
       (then
@@ -1987,6 +2073,102 @@
     (return cok)))
 
 ; ---- Compiler integration: load kern.mod/kern.sum & resolve external imports
+
+(fn comp_load_root_pkg_traps (params (inout c Comp) (read base_dir (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 root) (dbuf_new U8 256))
+    (var found Bool false)
+    (if (gt32 (dbuf_len base_dir) 0)
+      (then (assign found (mod_find_root (read base_dir) (inout root))))
+      (else
+        (let (1 cwd) (dbuf_new U8 256))
+        (if (os_getcwd cwd)
+          (then (assign found (mod_find_root (read cwd) (inout root)))))
+        (dbuf_free cwd)))
+    (if (notb found)
+      (then (dbuf_free root) (return true)))
+    (let (1 mp) (dbuf_new U8 256))
+    (mod_path_join_str (read root) "kern.mod" (inout mp))
+    (let (1 msrc) (dbuf_new U8 512))
+    (if (notb (read_file_to_buf (read mp) (inout msrc)))
+      (then (dbuf_free msrc) (dbuf_free mp) (dbuf_free root) (return true)))
+    (let (1 mf) (mod_file_new))
+    (let (1 merr) (dbuf_new U8 128))
+    (let (w pok) (mod_parse (read msrc) (inout mf) (inout merr)))
+    (dbuf_free msrc)
+    (if (notb pok)
+      (then
+        (let (w es) (err_start (inout c) 1048577 1))
+        (buf_push_buf (inout (field c err_buf)) (read merr))
+        (set! c err_code 2)
+        (dbuf_free merr)
+        (mod_file_free mf)
+        (dbuf_free mp)
+        (dbuf_free root)
+        (return false)))
+    (dbuf_free merr)
+    (dbuf_free mp)
+    (set! c pkg_traps_mode (get mf traps_mode))
+    (dbuf_clear (field c pkg_mod_root))
+    (buf_push_buf (inout (field c pkg_mod_root)) (read root))
+    (mod_file_free mf)
+    (dbuf_free root)
+    (return true)))
+
+(fn comp_path_under_dir (params (read path (DynBuf U8)) (read dir (DynBuf U8))) (ret Bool)
+  (body
+    (let (w dl) (dbuf_len dir))
+    (let (w pl) (dbuf_len path))
+    (if (orb (eq32 dl 0) (lt32 pl dl)) (then (return false)))
+    (var i U32 0)
+    (while (lt32 i dl)
+      (if (ne8 (dbuf_get path i) (dbuf_get dir i)) (then (return false)))
+      (assign i (add32 i 1)))
+    (if (eq32 pl dl) (then (return true)))
+    (if (eq8 (dbuf_get dir (sub32 dl 1)) '/') (then (return true)))
+    (return (eq8 (dbuf_get path dl) '/'))))
+
+(fn comp_compute_pkg_file_flags (params (inout c Comp)) (ret Unit)
+  (body
+    (dbuf_clear (field c pkg_file_in_root))
+    (if (orb (eq32 (get c pkg_traps_mode) 0) (eq32 (dbuf_len (field c pkg_mod_root)) 0))
+      (then (return)))
+    (let (w nf) (dbuf_len (field c src_files)))
+    (var fi U32 0)
+    (while (lt32 fi nf)
+      (if (eq32 fi 0)
+        (then (dbuf_push (field c pkg_file_in_root) 0))
+        (else
+          (let (1 fp) (dbuf_new U8 256))
+          (diag_file_path_to (read c) fi (inout fp))
+          (let (1 ap) (dbuf_new U8 256))
+          (var in_pkg U32 0)
+          (if (mod_abs_path (read fp) (inout ap))
+            (then
+              (if (comp_path_under_dir (read ap) (read (field c pkg_mod_root)))
+                (then
+                  (assign in_pkg 1)
+                  (let (1 cur) (dbuf_new U8 256))
+                  (let (w _hp) (mod_parent_dir (read ap) (inout cur)))
+                  (while (andb (gt32 (dbuf_len cur) (dbuf_len (field c pkg_mod_root)))
+                      (comp_path_under_dir (read cur) (read (field c pkg_mod_root))))
+                    (let (1 cand) (dbuf_new U8 256))
+                    (mod_path_join_str (read cur) "kern.mod" (inout cand))
+                    (let (w sk) (os_stat_kind cand))
+                    (dbuf_free cand)
+                    (if (eq32 sk 1) (then (assign in_pkg 0) (break)))
+                    (let (1 par) (dbuf_new U8 256))
+                    (let (w has_p) (mod_parent_dir (read cur) (inout par)))
+                    (if (orb (notb has_p) (mod_buf_eq (read cur) (read par)))
+                      (then (dbuf_free par) (break)))
+                    (dbuf_clear cur)
+                    (buf_push_buf (inout cur) (read par))
+                    (dbuf_free par))
+                  (dbuf_free cur)))))
+          (dbuf_free ap)
+          (dbuf_free fp)
+          (dbuf_push (field c pkg_file_in_root) in_pkg)))
+      (assign fi (add32 fi 1)))))
 
 (fn comp_mod_ensure_loaded (params (inout c Comp) (read base_dir (DynBuf U8))) (ret Unit)
   (body

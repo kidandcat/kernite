@@ -1,0 +1,11 @@
+; expect: uses (allow_traps
+(fn internal_get (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (allow_traps "arena handle")
+  (body (return (dbuf_get b i))))
+
+(fn mid (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body (return (internal_get (read b) i))))
+
+(fn critical (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (no_trap)
+  (body (return (mid (read b) i))))

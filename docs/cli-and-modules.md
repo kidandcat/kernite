@@ -28,7 +28,7 @@ Kernite ships as a single self-hosted binary (`build/stage2`) exposed through tw
 |---|---|
 | `kern sig <file.kn> [name-prefix]` | Prints declarations with parameter modes (bodies omitted). |
 | `kern doc <file.kn> [name-prefix]` | Prints doc comments and signatures. |
-| `kern explain <CODE\|all>` | Explains a diagnostic error/warning code (`E0001`..`E0901`, `W0001`). |
+| `kern explain <CODE\|all>` | Explains a diagnostic error/warning code (`E0001`..`E0901`, `W0001`, `W0002`). |
 | `kern lsp` | Starts the Language Server Protocol server over `stdin`/`stdout`. |
 
 ### Modules & Dependencies (Go-style)
@@ -61,6 +61,8 @@ module example.com/myapp
 
 kern 0.13
 
+traps = allow
+
 require (
 	example.com/corelib v0.1.0
 	github.com/user/mathlib v1.2.0
@@ -71,6 +73,7 @@ replace github.com/user/mathlib => ../local-mathlib
 
 - `module <path>`: canonical module import path.
 - `kern <major.minor>`: Kernite toolchain version.
+- `traps = allow | warn | deny` (optional, default `allow`; preserved by `kern mod tidy`): local package trap policy with `allow_alloc` semantics (non-transitive to avoid function coloring; applies only to files belonging to the root `kern.mod`, excluding `std/` and external dependencies; `test_*` functions are auto-exempt in `kern test`). `warn` emits `W0002` (promoted under `-Werror`); `deny` emits `E0505`. Escape audited internal invariants with `(allow_traps "reason")` (clause or lexical block, visible in `--bce-report`), validate external inputs with `if lt32` + `Opt`/`Res` / `dbuf_pop_opt`, and mark audited C FFI calls with `(trusted_no_trap)`. Explicit `(no_trap)` and `(no_trap allow_alloc)` remain 100% transitive and reject any callee using `(allow_traps)`.
 - `require` (single-line or `require ( ... )` block): direct and transitive module requirements with SemVer tags (`vX.Y.Z`) or commit pseudo-versions (`v0.0.0-YYYYMMDDHHMMSS-<12hex>`).
 - `replace` (single-line or `replace ( ... )` block): optional local filesystem override (`=> ../path`) for local development without modifying `kern.sum`.
 - `c_source <os> <rel-path...>`, `c_framework <os> <name...>`, `c_lib <os> <name...>`: declarative native build directives. Valid `<os>` selectors are `darwin`, `linux`, `windows`, `android`, `ios`, and `all`.

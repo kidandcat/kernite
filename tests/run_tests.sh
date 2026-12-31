@@ -22,7 +22,7 @@ OUT_DIR="${TEST_OUT_DIR:-$ROOT/build/tests}"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-TOTAL=115
+TOTAL=116
 
 check_no_runtime() {
     local cfile="$1"
@@ -4791,7 +4791,7 @@ if [ "$qi_rc" -ne 0 ] || ! echo "$qi_out" | grep -Fxq "12 passed, 0 failed"; the
     echo "$qi_out" >&2
     exit 1
 fi
-for want in "UINT64_C(18446744073709551615)" "(-INT64_C(9223372036854775807) - 1)" "kn_div_i32(" "kn_ovf_mul_i64(" "(uint16_t)((uint32_t)("; do
+for want in "UINT64_C(18446744073709551615)" "(-INT64_C(9223372036854775807) - 1)" "kn_div_i32_nz(" "kn_ovf_mul_i64(" "(uint16_t)((uint32_t)("; do
     if ! grep -Fq -- "$want" "$OUT_DIR/qt_ints.c"; then
         echo "FAIL: qt_ints.c should contain '$want'" >&2
         exit 1
@@ -8928,5 +8928,276 @@ expect_err("p1_spawn_extern", "(extern ext_wk (params (w x U32)) (ret U32))\n(fn
 expect_err("p1_scope_spawn_trap", "(fn bad (params (w d U32)) (ret U32) (body (return (div32 1 d))))\n(fn go (params) (ret U32) (body (var out U32 0) (thread_scope (no_trap allow_alloc (let (1 h) (scope_spawn bad 0)) (assign out (thread_join h)))) (return out)))", "E0505", "bad -> div32")
 PYG115
 echo "  [115/$TOTAL] ok: bce_contracts (5/5 unit, --bce-report 5 statuses/10 reasons, E0505-E0507, requires/no_trap, --emit-lib)"
+
+# ---- 116. bce_phase1_and_trap_policy: Fase 1 (4 BCE gaps) + Fase 2 (kern.mod traps, allow_traps, trusted_no_trap, W0002) ----
+BP12_DIR="$OUT_DIR/bce_phase12"
+rm -rf "$BP12_DIR"
+mkdir -p "$BP12_DIR"
+"$KERNC" test "$ROOT/tests/unit/bce_phase12_test.kn" -o "$BP12_DIR/bce_phase12_test.c"
+compile_c "$BP12_DIR/bce_phase12_test.c" "$BP12_DIR/bce_phase12_test" "-Wextra -Wconversion -Wsign-conversion"
+set +e
+bp12_out="$(run_bin "$BP12_DIR/bce_phase12_test")"
+bp12_rc=$?
+set -e
+if [ "$bp12_rc" -ne 0 ] || ! echo "$bp12_out" | grep -Fxq "3 passed, 0 failed"; then
+    echo "FAIL: tests/unit/bce_phase12_test.kn (rc=$bp12_rc):" >&2
+    echo "$bp12_out" >&2
+    exit 1
+fi
+for forbidden in "kn_div_i32(" "kn_mod_i32(" "kn_div_i64(" "kn_mod_i64(" "kn_div_u8(" "kn_mod_u8(" "DynBuf_uint32_t_pop(" "DynBuf_uint32_t_take(" "DynBuf_uint32_t_trunc(" "KnSlice_uint32_t_sub("; do
+    if grep -Fq -- "$forbidden" "$BP12_DIR/bce_phase12_test.c"; then
+        echo "FAIL: bce_phase12_test.c should not contain trapping helper '$forbidden'" >&2
+        exit 1
+    fi
+done
+for want in "kn_div_i32_nz(" "kn_mod_i32_nz(" "kn_div_i64_nz(" "kn_mod_i64_nz(" "DynBuf_uint32_t_pop_uchk(" "DynBuf_uint32_t_take_uchk(" "DynBuf_uint32_t_slice_uchk(" "DynBuf_uint32_t_slice_mut_uchk(" "KnSlice_uint32_t_sub_uchk("; do
+    if ! grep -Fq -- "$want" "$BP12_DIR/bce_phase12_test.c"; then
+        echo "FAIL: bce_phase12_test.c should contain trap-free helper '$want'" >&2
+        exit 1
+    fi
+done
+python3 - "$KERNC" "$KERN_CLI" "$ROOT" "$BP12_DIR" << 'PYG116'
+import json, os, shutil, subprocess, sys
+from pathlib import Path
+
+kernc, kern_cli, root, bpdir = sys.argv[1], sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])
+
+def check_json(path, extra=None):
+    cmd = [kernc, "check", "--json", "--bce-report"] + (extra or []) + [str(path)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    raw = r.stderr if r.stderr.strip().startswith("{") else r.stdout
+    try:
+        data = json.loads(raw)
+    except Exception as e:
+        raise AssertionError(f"bad json for {path} (rc={r.returncode}): {e}\nstdout={r.stdout}\nstderr={r.stderr}")
+    return r.returncode, data, r.stdout, r.stderr
+
+def check_text(path, extra=None):
+    cmd = [kernc, "check", "--bce-report"] + (extra or []) + [str(path)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+# 1. Fase 1.3 negative preservation: unguarded I32 cast stays untracked_type;
+#    guarded >= 0 without upper bound becomes no_upper_bound.
+cast_neg = bpdir / "cast_neg.kn"
+cast_neg.write_text("""(fn f_un (params (read b (DynBuf U32)) (w si I32)) (ret U32)
+  (body (return (dbuf_get b (cast U32 si)))))
+(fn f_ge (params (read b (DynBuf U32)) (w si I32)) (ret U32)
+  (body
+    (if (lti32 si 0) (then (return 0)))
+    (return (dbuf_get b (cast U32 si)))))
+""")
+rc, d, _, _ = check_json(cast_neg)
+assert rc == 0, d
+sites = {s["fn"]: s for s in d["bce_report"]["sites"] if s["op"] == "dbuf_get"}
+assert sites["f_un"]["reason"] == "untracked_type", sites["f_un"]
+assert sites["f_ge"]["reason"] == "no_upper_bound", sites["f_ge"]
+
+# 2. Fase 1.4: let-aware fix for compound index & compound divisor, and round-trip to kept=0.
+letfix = bpdir / "letfix.kn"
+letfix.write_text("""(struct Pair (idx U32) (d I32))
+(fn f_idx (params (read b (DynBuf U32)) (w p Pair)) (ret U32)
+  (body (return (dbuf_get b (get p idx)))))
+(fn f_div (params (w x I32) (w p Pair)) (ret I32)
+  (body (return (divi32 x (get p d)))))
+""")
+rc, d, _, _ = check_json(letfix)
+assert rc == 0, d
+by_fn = {s["fn"]: s for s in d["bce_report"]["sites"]}
+assert by_fn["f_idx"]["fix"].startswith("(let (w idx) (get p idx)) (if (lt32 idx (dbuf_len b))"), by_fn["f_idx"]
+assert by_fn["f_div"]["fix"].startswith("(let (w d) (get p d)) (if (nei32 d 0)"), by_fn["f_div"]
+letfix_ok = bpdir / "letfix_ok.kn"
+letfix_ok.write_text("""(struct Pair (idx U32) (d I32))
+(fn f_idx (params (read b (DynBuf U32)) (w p Pair)) (ret U32)
+  (no_trap)
+  (body
+    (let (w idx) (get p idx))
+    (if (lt32 idx (dbuf_len b)) (then (return (dbuf_get b idx))))
+    (return 0)))
+(fn f_div (params (w x I32) (w p Pair)) (ret I32)
+  (no_trap)
+  (body
+    (let (w d) (get p d))
+    (if (nei32 d 0) (then (return (divi32 x d))))
+    (return 0)))
+""")
+rc, d, _, _ = check_json(letfix_ok)
+assert rc == 0 and d["bce_report"]["summary"]["kept"] == 0, (rc, d)
+
+# 3. explain W0002 and explain all
+exp_w = subprocess.run([kernc, "explain", "W0002"], capture_output=True, text=True)
+assert exp_w.returncode == 0 and "W0002: potential runtime trap" in exp_w.stdout and "  fix: " in exp_w.stdout, exp_w.stdout + exp_w.stderr
+exp_all = subprocess.run([kernc, "explain", "all"], capture_output=True, text=True)
+assert exp_all.returncode == 0 and "W0002: potential runtime trap" in exp_all.stdout, exp_all.stdout
+
+# 4. Fase 2.1: kern.mod traps = allow | warn | deny (+ omitted default)
+# 4a. omitted default & explicit allow
+for name, mod_txt in [
+    ("pkg_default", "module example.com/pdef\n\nkern 0.13\n"),
+    ("pkg_allow", "module example.com/pallow\n\nkern 0.13\n\ntraps = allow\n"),
+]:
+    pd = bpdir / name
+    pd.mkdir()
+    (pd / "kern.mod").write_text(mod_txt)
+    (pd / "main.kn").write_text("(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32) (body (return (dbuf_get b i))))\n")
+    rc, d, _, _ = check_json(pd / "main.kn")
+    assert rc == 0 and d.get("warning_count", 0) == 0, (name, rc, d)
+
+# 4b. invalid traps value fails cleanly
+pbad = bpdir / "pkg_bad"
+pbad.mkdir()
+(pbad / "kern.mod").write_text("module example.com/pbad\n\nkern 0.13\n\ntraps = bogus\n")
+(pbad / "main.kn").write_text("(fn main (params) (ret U32) (body (return 0)))\n")
+rb = subprocess.run([kernc, "check", str(pbad / "main.kn")], capture_output=True, text=True)
+assert rb.returncode != 0 and "expected 'traps = allow'" in rb.stderr, rb.stdout + rb.stderr
+
+# 4c. traps = warn -> W0002 warning, -Werror promotes to error, tidy preserves traps
+pwarn = bpdir / "pkg_warn"
+pwarn.mkdir()
+(pwarn / "kern.mod").write_text("module example.com/pwarn\n\nkern 0.13\n\ntraps = warn\n")
+(pwarn / "main.kn").write_text("""(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body (return (dbuf_get b i))))
+(fn main (params) (ret U32) (body (return 0)))
+""")
+rc, d, _, _ = check_json(pwarn / "main.kn")
+assert rc == 0 and d.get("ok") is True and d.get("warning_count") == 1, (rc, d)
+assert d["diagnostics"][0]["code"] == "W0002" and d["diagnostics"][0]["severity"] == "warning", d["diagnostics"]
+rc, _, err = check_text(pwarn / "main.kn")
+assert rc == 0 and "warning[W0002]:" in err, (rc, err)
+rc_we, d_we, _, _ = check_json(pwarn / "main.kn", ["-Werror"])
+assert rc_we != 0 and d_we["diagnostics"][0]["code"] == "W0002" and d_we["diagnostics"][0]["severity"] == "error", (rc_we, d_we)
+rtidy = subprocess.run([kern_cli, "mod", "tidy"], cwd=str(pwarn), capture_output=True, text=True)
+assert rtidy.returncode == 0 and "traps = warn" in (pwarn / "kern.mod").read_text(), (rtidy.stdout, rtidy.stderr, (pwarn / "kern.mod").read_text())
+
+# 4d. traps = deny: rejects unallowed non-alloc trap, allows alloc, allows calling trapping helper (local),
+#     allows import "std/str.kn", allows (allow_traps "reason") fn/block, preserves traps in tidy.
+pdeny = bpdir / "pkg_deny"
+pdeny.mkdir()
+(pdeny / "kern.mod").write_text("module example.com/pdeny\n\nkern 0.13\n\ntraps = deny\n")
+(pdeny / "bad.kn").write_text("""(fn bad_get (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body (return (dbuf_get b i))))
+(fn main (params) (ret U32) (body (return 0)))
+""")
+rc, d, _, _ = check_json(pdeny / "bad.kn")
+assert rc != 0 and any(x["code"] == "E0505" for x in d["diagnostics"]), (rc, d)
+
+# Also reject unannotated extern in traps = deny unless allow_traps or trusted_no_trap
+(pdeny / "ext_bad.kn").write_text("""(extern raw_c (params (w x U32)) (ret U32))
+(fn f (params (w x U32)) (ret U32) (body (return (raw_c x))))
+(fn main (params) (ret U32) (body (return 0)))
+""")
+rc, d, _, _ = check_json(pdeny / "ext_bad.kn")
+assert rc != 0 and any(x["code"] == "E0505" and "extern" in x["message"] for x in d["diagnostics"]), (rc, d)
+
+# Valid traps = deny program using std/str.kn, alloc, trusted_no_trap, allow_traps fn & block, and clean caller.
+str_rel = os.path.relpath(str(root / "std" / "str.kn"), str(pdeny))
+(pdeny / "ok.kn").write_text(f"""(import "{str_rel}")
+(extern audited_c (params (w x U32)) (ret U32) (trusted_no_trap))
+
+(fn internal_get (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (allow_traps "arena handle")
+  (body (return (dbuf_get b i))))
+
+(fn blk_get (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body
+    (var r U32 0)
+    (allow_traps "soa index"
+      (assign r (dbuf_get b i)))
+    (return r)))
+
+(fn clean_caller (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body
+    (let (1 tmp) (dbuf_new U8 8))
+    (dbuf_push tmp 65)
+    (let (w sl) (dbuf_len tmp))
+    (dbuf_free tmp)
+    (return (add32 sl (add32 (audited_c i) (internal_get (read b) i))))))
+
+(fn main (params) (ret U32) (body (return 0)))
+""")
+rc, d, _, _ = check_json(pdeny / "ok.kn")
+assert rc == 0 and d.get("ok") is True and d["bce_report"]["summary"]["allowed"] == 2, (rc, d)
+at_scopes = d["bce_report"]["allow_traps"]
+assert len(at_scopes) == 2 and {s["reason"] for s in at_scopes} == {"arena handle", "soa index"}, at_scopes
+assert {s["scope"] for s in at_scopes} == {"fn", "block"}, at_scopes
+ext_sites = [s for s in d["bce_report"]["sites"] if s["op"] == "audited_c"]
+assert len(ext_sites) == 1 and ext_sites[0]["status"] == "proved", ext_sites
+rc_t, out_t, err_t = check_text(pdeny / "ok.kn")
+assert rc_t == 0 and 'allow_traps=true allow_reason="arena handle"' in out_t and "bce_allow_traps:" in out_t, (rc_t, out_t, err_t)
+rtidy = subprocess.run([kern_cli, "mod", "tidy"], cwd=str(pdeny), capture_output=True, text=True)
+assert rtidy.returncode == 0 and "traps = deny" in (pdeny / "kern.mod").read_text(), (rtidy.stdout, rtidy.stderr)
+
+# 4e. Local non-transitive check: clean_caller calling unannotated trapping helper still passes local traps=deny?
+# Wait: bad_helper triggers E0505 on bad_helper itself, NOT on clean_caller (only 1 E0505 diagnostic, in bad_helper!).
+(pdeny / "local_only.kn").write_text("""(fn bad_helper (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body (return (dbuf_get b i))))
+(fn clean_caller (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body (return (bad_helper (read b) i))))
+(fn main (params) (ret U32) (body (return 0)))
+""")
+rc, d, _, _ = check_json(pdeny / "local_only.kn")
+assert rc != 0 and d["error_count"] == 1 and "bad_helper" in d["diagnostics"][0]["message"], (rc, d)
+
+# 4f. kern test auto-exempts test_* in traps = deny, while still checking non-test helpers!
+ptest = bpdir / "pkg_test"
+ptest.mkdir()
+(ptest / "kern.mod").write_text("module example.com/ptest\n\nkern 0.13\n\ntraps = deny\n")
+(ptest / "ok_test.kn").write_text("""(fn test_exempt (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 7)
+    (let (w v) (dbuf_get b 0))
+    (dbuf_free b)
+    (return (eq32 v 7))))
+""")
+rt_ok = subprocess.run([kern_cli, "test", str(ptest / "ok_test.kn")], capture_output=True, text=True)
+assert rt_ok.returncode == 0 and "1 passed, 0 failed" in rt_ok.stdout, (rt_ok.returncode, rt_ok.stdout, rt_ok.stderr)
+(ptest / "bad_test.kn").write_text("""(fn helper_bad (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (body (return (dbuf_get b i))))
+(fn test_calls_helper (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U32 4))
+    (dbuf_push b 7)
+    (let (w v) (helper_bad (read b) 0))
+    (dbuf_free b)
+    (return (eq32 v 7))))
+""")
+rt_bad = subprocess.run([kern_cli, "test", str(ptest / "bad_test.kn")], capture_output=True, text=True)
+assert rt_bad.returncode != 0 and "E0505" in rt_bad.stderr and "helper_bad" in rt_bad.stderr, (rt_bad.returncode, rt_bad.stdout, rt_bad.stderr)
+
+# 5. Fase 2.3 & 2.4: (trusted_no_trap) accepted in (no_trap); (no_trap) & (no_trap allow_alloc)
+#    transitively reject (allow_traps) even when all traps inside callee are elided or via thread_spawn.
+nt_ok = bpdir / "nt_trusted.kn"
+nt_ok.write_text("""(extern trusted_fn (params (w x U32)) (ret U32) (trusted_no_trap))
+(fn f (params (w x U32)) (ret U32) (no_trap) (body (return (trusted_fn x))))
+""")
+rc, d, _, _ = check_json(nt_ok)
+assert rc == 0, (rc, d)
+
+nt_at_empty = bpdir / "nt_at_empty.kn"
+nt_at_empty.write_text("""(fn empty_at (params (w x U32)) (ret U32)
+  (allow_traps "future internal invariant")
+  (body (return x)))
+(fn mid (params (w x U32)) (ret U32)
+  (body (return (empty_at x))))
+(fn crit_aa (params (w x U32)) (ret U32)
+  (no_trap allow_alloc)
+  (body (return (mid x))))
+""")
+rc, d, _, _ = check_json(nt_at_empty)
+assert rc != 0 and any(x["code"] == "E0505" and "uses (allow_traps" in x["message"] for x in d["diagnostics"]), (rc, d)
+
+nt_at_spawn = bpdir / "nt_at_spawn.kn"
+nt_at_spawn.write_text("""(fn worker (params (w x U32)) (ret U32)
+  (allow_traps "worker handle")
+  (body (return x)))
+(fn crit_sp (params (w x U32)) (ret (Handle U32))
+  (no_trap allow_alloc)
+  (body (return (thread_spawn worker x))))
+""")
+rc, d, _, _ = check_json(nt_at_spawn)
+assert rc != 0 and any(x["code"] == "E0505" and "uses (allow_traps" in x["message"] for x in d["diagnostics"]), (rc, d)
+PYG116
+echo "  [116/$TOTAL] ok: bce_phase1_and_trap_policy (3/3 unit + 0 KN_TRAP helpers, let-fix round-trip, W0002/-Werror/explain, kern.mod traps=allow/warn/deny/tidy, test_* exempt, allow_traps, trusted_no_trap, transitive no_trap)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"

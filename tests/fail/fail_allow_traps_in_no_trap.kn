@@ -1,0 +1,8 @@
+; expect: cannot use (allow_traps) inside (no_trap)
+(fn f (params (read b (DynBuf U32)) (w i U32)) (ret U32)
+  (no_trap)
+  (body
+    (var r U32 0)
+    (allow_traps "escape attempt"
+      (assign r (dbuf_get b i)))
+    (return r)))

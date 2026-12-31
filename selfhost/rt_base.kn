@@ -2497,7 +2497,10 @@
     (dbuf_free arg_sl_roots)
     (var fnc U32 fname)
     (if (get sig is_extern)
-      (then (bce_record_site_raw (inout c) e fname 6 0 0 1 4 10 0 0 0))
+      (then
+        (if (get sig trusted_no_trap)
+          (then (bce_record_site_raw (inout c) e fname 6 0 0 1 2 0 0 0 0))
+          (else (bce_record_site_raw (inout c) e fname 6 0 0 1 4 10 0 0 0))))
       (else
         (assign fnc (c_ident_span (inout c) fname))
         (if (ne32 (get c cur_fn_idx) (none_id))
@@ -2779,7 +2782,7 @@
       (then
         (if (notb (bce_validate_requires (inout c) (get fc req_sexp) pstart nps ctx n_tparams))
           (then (dbuf_free cparams) (return 0)))))
-    (let (w sig) (FnSigNode name pstart nps ret_tm_final is_extern (get fc no_trap_mode) (get fc req_sexp) (get fc body_sexp)))
+    (let (w sig) (FnSigNode name pstart nps ret_tm_final is_extern (get fc no_trap_mode) (get fc req_sexp) (get fc body_sexp) (get fc trusted_no_trap) (get fc allow_traps) (get fc allow_reason_sp) (get fc allow_sexp)))
     (dbuf_push (field c fns) sig)
     (var proto_sp U32 0)
     (if is_main

@@ -858,6 +858,7 @@
     (set! comp warn_as_error warn_as_error)
     (set! comp want_bce_report bce_report)
     (set! comp emit_lib emit_lib)
+    (set! comp is_test_mode is_test)
     (if (gt32 (dbuf_len entry_sym) 0)
       (then (buf_push_buf (inout (field comp entry_sym)) (read entry_sym))))
     (if is_test
@@ -1647,6 +1648,8 @@
         (mod_buf_push_span (inout kv) (read (field mf pool)) (get mf kern_ver_sp))
         (set! kept_mf kern_ver_sp (mod_pool_push_buf (inout (field kept_mf pool)) (read kv)))
         (dbuf_free kv)))
+    (set! kept_mf has_traps (get mf has_traps))
+    (set! kept_mf traps_mode (get mf traps_mode))
     ; Preserve all replace directives.
     (var ri U32 0)
     (while (lt32 ri (dbuf_len (field mf reps)))

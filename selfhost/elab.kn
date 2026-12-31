@@ -505,9 +505,33 @@
         (dbuf_free tmp)))
     (return db_sp)))
 
+(fn record_dbuf_slice_uchk_fn (params (inout c Comp) (w elem_ct_sp U32) (w is_mut Bool)) (ret U32)
+  (body
+    (let (w db_sp) (record_dbuf (inout c) elem_ct_sp))
+    (let (w sl_sp) (record_slice (inout c) elem_ct_sp is_mut))
+    (var suf Str "_slice_uchk")
+    (if is_mut (then (assign suf "_slice_mut_uchk")))
+    (if (dbuf_helper_claim (inout c) db_sp suf)
+      (then
+        (let (1 tmp) (dbuf_new U8 384))
+        (buf_push_str (inout tmp) "static inline ")
+        (span_push_to (read c) (inout tmp) sl_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) db_sp)
+        (buf_push_str (inout tmp) suf)
+        (buf_push_str (inout tmp) "(")
+        (if (notb is_mut) (then (buf_push_str (inout tmp) "const ")))
+        (span_push_to (read c) (inout tmp) db_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t off, uint32_t len) {\n    ")
+        (span_push_to (read c) (inout tmp) sl_sp)
+        (buf_push_str (inout tmp) " s;\n    s.data = len == 0u ? NULL : (b->data + off);\n    s.len = len;\n    return s;\n}\n\n")
+        (buf_push_buf (inout (field c helpers_c)) (read tmp))
+        (dbuf_free tmp)))
+    (return db_sp)))
+
 (fn record_slice_op (params (inout c Comp) (w elem_ct_sp U32) (w is_mut Bool) (w kind U32)) (ret U32)
   (body
-    ; kind: 0=get, 1=set, 2=sub, 3=as_bytes, 4=to_read, 5=load_u64_le, 6=store_u64_le, 7=load_u8x16, 8=store_u8x16
+    ; kind: 0=get, 1=set, 2=sub, 3=as_bytes, 4=to_read, 5=load_u64_le, 6=store_u64_le, 7=load_u8x16, 8=store_u8x16, 9=sub_uchk
     (let (w sl_sp) (record_slice (inout c) elem_ct_sp is_mut))
     (var suf Str "_get")
     (if (eq32 kind 1) (then (assign suf "_set")))
@@ -518,6 +542,7 @@
     (if (eq32 kind 6) (then (assign suf "_store_u64_le")))
     (if (eq32 kind 7) (then (assign suf "_load_u8x16")))
     (if (eq32 kind 8) (then (assign suf "_store_u8x16")))
+    (if (eq32 kind 9) (then (assign suf "_sub_uchk")))
     (if (dbuf_helper_claim (inout c) sl_sp suf)
       (then
         (let (1 tmp) (dbuf_new U8 384))
@@ -615,6 +640,17 @@
             (buf_push_str (inout tmp) "_store_u8x16(")
             (span_push_to (read c) (inout tmp) sl_sp)
             (buf_push_str (inout tmp) " s, uint32_t off, KnU8x16 v) {\n    if (s.len < 16u || off > s.len - 16u) KN_TRAP();\n    kn_u8x16_store_ptr(s.data + off, v);\n}\n\n")))
+        (if (eq32 kind 9)
+          (then
+            (buf_push_str (inout tmp) "static inline ")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (dbuf_push tmp ' ')
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) "_sub_uchk(")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) " s, uint32_t off, uint32_t len) {\n    ")
+            (span_push_to (read c) (inout tmp) sl_sp)
+            (buf_push_str (inout tmp) " r;\n    r.data = len == 0u ? NULL : (s.data + off);\n    r.len = len;\n    return r;\n}\n\n")))
         (buf_push_buf (inout (field c helpers_c)) (read tmp))
         (dbuf_free tmp)))
     (return sl_sp)))
@@ -662,6 +698,8 @@
     (if (eq32 kind 8) (then (return "_store_u64_le")))
     (if (eq32 kind 9) (then (return "_load_u8x16")))
     (if (eq32 kind 10) (then (return "_store_u8x16")))
+    (if (eq32 kind 11) (then (return "_pop_uchk")))
+    (if (eq32 kind 12) (then (return "_take_uchk")))
     (return "_trunc")))
 
 ; Bounds-checked accessors. kind: 0 = get, 1 = set, 2 = pop, 3 = trunc,
@@ -686,6 +724,8 @@
     (let (w k_su64) (eq32 kind 8))
     (let (w k_l16) (eq32 kind 9))
     (let (w k_s16) (eq32 kind 10))
+    (let (w k_pop_u) (eq32 kind 11))
+    (let (w k_take_u) (eq32 kind 12))
     (let (1 tmp) (dbuf_new U8 256))
     (buf_push_str (inout tmp) "static inline ")
     (if k_get
@@ -735,6 +775,24 @@
         (span_push_to (read c) (inout tmp) elem_ct_sp)
         (buf_push_str (inout tmp) " v;\n    if (i >= b->len) KN_TRAP();\n    v = b->data[i];\n    b->len--;\n    b->data[i] = b->data[b->len];\n    return v;\n}\n\n"))
       (else))
+    (if k_pop_u
+      (then
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_pop_uchk(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b) {\n    b->len--;\n    return b->data[b->len];\n}\n\n")))
+    (if k_take_u
+      (then
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (dbuf_push tmp ' ')
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "_take_uchk(")
+        (span_push_to (read c) (inout tmp) name_sp)
+        (buf_push_str (inout tmp) "* b, uint32_t i) {\n    ")
+        (span_push_to (read c) (inout tmp) elem_ct_sp)
+        (buf_push_str (inout tmp) " v = b->data[i];\n    b->len--;\n    b->data[i] = b->data[b->len];\n    return v;\n}\n\n")))
     (if k_at_mut
       (then
         (span_push_to (read c) (inout tmp) elem_ct_sp)

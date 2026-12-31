@@ -1072,6 +1072,15 @@
             (if (andb (ge32 len 2) (sexp_atom_is (read c) (sexp_list_get (read c) id 1) "allow_alloc"))
               (then (assign nt_i 2)))
             (check_indent_seq (inout c) id "no_trap" nt_i false)))
+        (if (span_eq_str (read c) hsp "allow_traps")
+          (then
+            (var at_i U32 1)
+            (if (ge32 len 2)
+              (then
+                (match (get (dbuf_get (field c sexps) (sexp_list_get (read c) id 1)) kind)
+                  (SkStr (assign at_i 2))
+                  (_))))
+            (check_indent_seq (inout c) id "allow_traps" at_i false)))
         (if (span_eq_str (read c) hsp "fallback") (then (check_indent_seq (inout c) id "fallback" 1 false)))
         (if (span_eq_str (read c) hsp "dbuf_borrow_read") (then (check_indent_seq (inout c) id "dbuf_borrow_read" 4 false)))
         (if (span_eq_str (read c) hsp "dbuf_borrow_mut") (then (check_indent_seq (inout c) id "dbuf_borrow_mut" 4 false)))
