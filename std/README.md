@@ -385,7 +385,7 @@ Architecture: **1 Pure Kernite Core + Thin Swappable Backends** (see [`docs/ui.m
 
 ## Future Directions
 
-Potential additions under consideration: TLS 1.2 interoperability, X.509 CRL/OCSP revocation, P-521 and Ed448 curves, RSA/ECDSA TLS server keys and client certificates, TLS `KeyUpdate`, and session resumption.
+Potential additions under consideration: X.509 CRL/OCSP revocation, P-521 and Ed448 curves, TLS client certificates, TLS `KeyUpdate`, and session resumption.
 
 ### Transactional Mail & Extended PKI/TLS Additions
 

@@ -418,6 +418,7 @@
     (let (w already) (get c has_err))
     (if already (then (return false)) (else))
     (set! c has_err true)
+    (set! c err_code 0)
     (dbuf_clear (field c err_buf))
     (dbuf_clear (field c err_exp))
     (dbuf_clear (field c err_fnd))
@@ -460,6 +461,23 @@
     (if ok
       (then (buf_push_str (inout (field c err_buf)) msg))
       (else))))
+
+(fn err_set_code (params (inout c Comp) (w code U32)) (ret Unit)
+  (body
+    (set! c err_code code)))
+
+(fn err_at_code_start (params (inout c Comp) (w sid U32) (w code U32)) (ret Bool)
+  (body
+    (let (w ok) (err_at_start (inout c) sid))
+    (if ok
+      (then (set! c err_code code)))
+    (return ok)))
+
+(fn err_at_code (params (inout c Comp) (w sid U32) (w code U32) (w msg Str)) (ret Unit)
+  (body
+    (let (w ok) (err_at_code_start (inout c) sid code))
+    (if ok
+      (then (buf_push_str (inout (field c err_buf)) msg)))))
 
 (fn err_append_str (params (inout c Comp) (w s Str)) (ret Unit)
   (body
@@ -540,6 +558,8 @@
 ; 13 E0602 borrow conflict  14 E0603 erased at runtime 15 E0701 non-call compound argument
 ; 16 E0702 control flow     17 E0801 declaration rule  18 E0504 logic rule
 ; 19 E0901 secret timing violation  20 W0001 misleading indentation
+; 21 E0505 trap in no_trap            22 E0506 unproven requires
+; 23 E0507 division/modulo by literal zero
 (fn diag_classify (params (read m (DynBuf U8))) (ret U32)
   (body
     (if (buf_starts_with (read m) "secret timing violation") (then (return 19)))
@@ -665,6 +685,9 @@
     (if (eq32 k 18) (then (return "E0504")))
     (if (eq32 k 19) (then (return "E0901")))
     (if (eq32 k 20) (then (return "W0001")))
+    (if (eq32 k 21) (then (return "E0505")))
+    (if (eq32 k 22) (then (return "E0506")))
+    (if (eq32 k 23) (then (return "E0507")))
     (return "E0801")))
 
 (fn diag_code_title (params (w k U32)) (ret Str)
@@ -688,6 +711,9 @@
     (if (eq32 k 18) (then (return "logic rule (universe level, positivity, Prop elimination)")))
     (if (eq32 k 19) (then (return "secret timing violation")))
     (if (eq32 k 20) (then (return "misleading indentation")))
+    (if (eq32 k 21) (then (return "trap remains inside no_trap")))
+    (if (eq32 k 22) (then (return "unproven requires contract")))
+    (if (eq32 k 23) (then (return "division or modulo by literal zero")))
     (return "declaration or typing rule")))
 
 (fn diag_code_hint (params (w k U32)) (ret Str)
@@ -711,6 +737,9 @@
     (if (eq32 k 18) (then (return "Prop : Type, Type = (Type 0) : (Type 1); an inductive may mention itself only as (Name params) in the result of a field; a proof in Prop can only be matched to build another proof, unless its type has at most one constructor whose fields are all proofs")))
     (if (eq32 k 19) (then (return "Secret values cannot control branches, array/DynBuf indices, division/modulo, or shift counts, and cannot mix implicitly with public values (and asm_ct forbids branches, divisions, memory accesses, and non-DIT instructions); use ct_eq/ct_ne/ct_lt/ct_select/ct_cmov/ct_barrier, asm_ct, with_hardware_dit, or explicit secret_wrap/secret_declassify")))
     (if (eq32 k 20) (then (return "check closing ')' of the enclosing block, or indent the inner expression past the opening column; run 'kern fmt' to canonicalize indentation (disable with --no-warn-indent)")))
+    (if (eq32 k 21) (then (return "prove bounds/non-zero so BCE elides the trap, use (no_trap allow_alloc) if only allocation traps remain, or remove (no_trap)")))
+    (if (eq32 k 22) (then (return "guard the call with (if <cond> ...) or add the precondition to the caller's (requires ...)")))
+    (if (eq32 k 23) (then (return "divisor cannot be literal 0")))
     (return "")))
 
 (fn buf_push_json_byte (params (inout dst (DynBuf U8)) (w b U8)) (ret Unit)
@@ -795,7 +824,9 @@
     (let (w has) (get c has_err))
     (let (w no) (notb has))
     (if no (then (return)) (else))
-    (let (w k) (diag_classify (read (field c err_buf))))
+    (var k U32 (get c err_code))
+    (if (eq32 k 0)
+      (then (assign k (diag_classify (read (field c err_buf))))))
     (let (w code) (diag_code_str k))
     (let (w hint) (diag_code_hint k))
     (let (w hlen) (str_len hint))
@@ -865,6 +896,7 @@
     (let (w cnt2) (add32 cnt 1))
     (set! c diag_count cnt2)
     (set! c eval_deep false)
+    (set! c err_code 0)
     (set! c has_err false)))
 
 ; Emits a misleading-indentation diagnostic (W0001) as a warning or, under

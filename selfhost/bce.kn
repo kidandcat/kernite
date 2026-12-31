@@ -53,10 +53,14 @@
     (dbuf_clear (field c bce_place_len))
     (dbuf_clear (field c bce_local_vid))
     (dbuf_clear (field c bce_local_uid))
+    (dbuf_clear (field c bce_local_u64_id))
+    (dbuf_clear (field c bce_u64_nz))
     (dbuf_clear (field c bce_facts))
     (set! c bce_uid_ctr 0)
+    (set! c bce_u64_ctr 0)
     (set! c bce_last_vid (none_id))
     (set! c bce_last_len_vid (none_id))
+    (set! c bce_last_u64_nz false)
     (set! c bce_preserve_len false)
     (set! c bce_in_place false)))
 
@@ -94,6 +98,7 @@
 ;   14 BoolOr(a, b)
 ;   15 BoolNot(a)
 ;   16 OvfAdd(a, b)
+;   17 CmpEq64Zero(u64_id)  (boolean predicate over separate U64 nonzero IDs)
 
 (fn bce_push_val (params (inout c Comp) (w kind U32) (w a U32) (w b U32) (w cc U32)) (ret U32)
   (body
@@ -461,7 +466,11 @@
         (if (bce_is_const (read c) va)
           (then (return (bce_mk_const (inout c) (mod32 (bce_const_val (read c) va) dv)))))
         (return (bce_push_val (inout c) 9 va dv 0))))
-    (return none)))
+    ; Sound because mod32 traps via KN_TRAP when vb == 0 before producing r.
+    (let (w r) (bce_mk_bounded (inout c) 0 (bce_val_umax (read c) va)))
+    (bce_add_fact (inout c) 1 r vb 1)
+    (bce_add_fact (inout c) 1 r va 0)
+    (return r)))
 
 (fn bce_mk_binop (params (inout c Comp) (w kind U32) (w va U32) (w vb U32)) (ret U32)
   (body
@@ -778,6 +787,11 @@
         (if is_true
           (then (bce_assume_rel (inout c) (get v a) (get v b) false))
           (else (bce_assume_rel (inout c) (get v b) (get v a) true)))
+        (return)))
+    (if (eq32 k 17)
+      (then
+        (if (notb is_true)
+          (then (bce_mark_u64_nz (inout c) (get v a))))
         (return)))))
 
 ; Derives sound relational facts immediately when a computed value is bound.
@@ -846,18 +860,157 @@
 
 ; ---- Local / place / length resolution -------------------------------------
 
+; ---- Separate U64 nonzero tracking (never assigns U32 vids to U64) -------
+
+(fn bce_local_int_kind (params (read c Comp) (w idx U32)) (ret U32)
+  (body
+    (if (ge32 idx (dbuf_len (field c locals))) (then (return 0)))
+    (let (w l) (dbuf_get (field c locals) idx))
+    (if (eq32 (get l mode) 0) (then (return 0)))
+    (let (w lty) (dbuf_get (field c rt_types) (get l level)))
+    (let (w ltnd) (dbuf_get (field c vals) lty))
+    (match (get ltnd tag)
+      (VlInt (return (get ltnd a)))
+      (_ (return 0)))))
+
+(fn bce_local_is_u64 (params (read c Comp) (w idx U32)) (ret Bool)
+  (body (return (eq32 (bce_local_int_kind (read c) idx) 64))))
+
+(fn bce_u64_nz_has_in (params (read nz (DynBuf U32)) (w uid U32)) (ret Bool)
+  (body
+    (if (eq32 uid (none_id)) (then (return false)))
+    (let (w n) (dbuf_len nz))
+    (var i U32 0)
+    (while (lt32 i n)
+      (if (eq32 (dbuf_get nz i) uid) (then (return true)))
+      (assign i (add32 i 1)))
+    (return false)))
+
+(fn bce_mark_u64_nz_in (params (inout nz (DynBuf U32)) (w uid U32)) (ret Unit)
+  (body
+    (if (eq32 uid (none_id)) (then (return)))
+    (if (bce_u64_nz_has_in (read nz) uid) (then (return)))
+    (dbuf_push nz uid)))
+
+(fn bce_mark_u64_nz (params (inout c Comp) (w uid U32)) (ret Unit)
+  (body
+    (bce_mark_u64_nz_in (inout (field c bce_u64_nz)) uid)))
+
+(fn bce_get_local_u64_id (params (inout c Comp) (w idx U32)) (ret U32)
+  (body
+    (if (ge32 idx (dbuf_len (field c bce_local_u64_id))) (then (return (none_id))))
+    (var u U32 (dbuf_get (field c bce_local_u64_id) idx))
+    (if (eq32 u (none_id))
+      (then
+        (assign u (add32 (get c bce_u64_ctr) 1))
+        (set! c bce_u64_ctr u)
+        (dbuf_set (field c bce_local_u64_id) idx u)))
+    (return u)))
+
+(fn bce_bump_local_u64_id (params (inout c Comp) (w idx U32)) (ret Unit)
+  (body
+    (if (ge32 idx (dbuf_len (field c bce_local_u64_id))) (then (return)))
+    (let (w u) (add32 (get c bce_u64_ctr) 1))
+    (set! c bce_u64_ctr u)
+    (dbuf_set (field c bce_local_u64_id) idx u)))
+
+(fn bce_unwrap_borrow (params (read c Comp) (w s U32)) (ret U32)
+  (body
+    (var cur U32 s)
+    (while (andb (orb (sexp_head_is (read c) cur "read") (sexp_head_is (read c) cur "inout")) (eq32 (sexp_list_len (read c) cur) 2))
+      (assign cur (sexp_list_get (read c) cur 1)))
+    (return cur)))
+
+(fn bce_is_u64_zero (params (read c Comp) (w s_raw U32)) (ret Bool)
+  (body
+    (let (w s) (bce_unwrap_borrow (read c) s_raw))
+    (if (ge32 s (dbuf_len (field c sexps))) (then (return false)))
+    (let (w nd) (dbuf_get (field c sexps) s))
+    (match (get nd kind)
+      (SkNum (return (andb (eq32 (get nd a) 0) (eq32 (get nd b) 0))))
+      (SkAtom
+        (let (w sp) (get nd a))
+        (if (ne32 (rt_find_local (read c) sp) (none_id)) (then (return false)))
+        (let (w coi) (find_const (read c) sp))
+        (if (ne32 coi (none_id))
+          (then
+            (let (w cd) (dbuf_get (field c consts) coi))
+            (let (w cty) (dbuf_get (field c vals) (get cd ty)))
+            (match (get cty tag)
+              (VlInt
+                (if (eq32 (get cty a) 64)
+                  (then
+                    (let (w ctm) (dbuf_get (field c terms) (get cd tm)))
+                    (match (get ctm tag)
+                      (TmLit (return (andb (eq32 (get ctm c) 0) (andb (eq32 (get ctm a) 0) (eq32 (get ctm b) 0)))))
+                      (_)))))
+              (_))))
+        (return false))
+      (_ (return false)))))
+
+(fn bce_is_u64_nonzero (params (read c Comp) (w s_raw U32)) (ret Bool)
+  (body
+    (let (w s) (bce_unwrap_borrow (read c) s_raw))
+    (if (ge32 s (dbuf_len (field c sexps))) (then (return false)))
+    (let (w nd) (dbuf_get (field c sexps) s))
+    (match (get nd kind)
+      (SkNum (return (orb (ne32 (get nd a) 0) (ne32 (get nd b) 0))))
+      (SkAtom
+        (let (w sp) (get nd a))
+        (let (w li) (rt_find_local (read c) sp))
+        (if (ne32 li (none_id))
+          (then
+            (if (notb (bce_local_is_u64 (read c) li)) (then (return false)))
+            (if (ge32 li (dbuf_len (field c bce_local_u64_id))) (then (return false)))
+            (return (bce_u64_nz_has_in (read (field c bce_u64_nz)) (dbuf_get (field c bce_local_u64_id) li)))))
+        (let (w coi) (find_const (read c) sp))
+        (if (ne32 coi (none_id))
+          (then
+            (let (w cd) (dbuf_get (field c consts) coi))
+            (let (w cty) (dbuf_get (field c vals) (get cd ty)))
+            (match (get cty tag)
+              (VlInt
+                (if (eq32 (get cty a) 64)
+                  (then
+                    (let (w ctm) (dbuf_get (field c terms) (get cd tm)))
+                    (match (get ctm tag)
+                      (TmLit (return (andb (eq32 (get ctm c) 0) (orb (ne32 (get ctm a) 0) (ne32 (get ctm b) 0)))))
+                      (_)))))
+              (_))))
+        (return false))
+      (_ (return false)))))
+
+(fn bce_u64_local_id_of_sexp (params (inout c Comp) (w s_raw U32)) (ret U32)
+  (body
+    (let (w s) (bce_unwrap_borrow (read c) s_raw))
+    (let (w sp) (sexp_atom_span (read c) s))
+    (if (eq32 sp (none_id)) (then (return (none_id))))
+    (let (w li) (rt_find_local (read c) sp))
+    (if (eq32 li (none_id)) (then (return (none_id))))
+    (if (notb (bce_local_is_u64 (read c) li)) (then (return (none_id))))
+    (return (bce_get_local_u64_id (inout c) li))))
+
+(fn bce_local_init_vid (params (inout c Comp) (w idx U32)) (ret U32)
+  (body
+    (let (w ik) (bce_local_int_kind (read c) idx))
+    (if (eq32 ik 8) (then (return (bce_mk_bounded (inout c) 0 255))))
+    (if (eq32 ik 16) (then (return (bce_mk_bounded (inout c) 0 65535))))
+    (return (bce_mk_unknown (inout c)))))
+
 (fn bce_get_local_vid (params (inout c Comp) (w idx U32)) (ret U32)
   (body
     (if (ge32 idx (dbuf_len (field c bce_local_vid))) (then (return (none_id))))
+    (if (bce_local_is_u64 (read c) idx) (then (return (none_id))))
     (var v U32 (dbuf_get (field c bce_local_vid) idx))
     (if (eq32 v (none_id))
       (then
-        (assign v (bce_mk_unknown (inout c)))
+        (assign v (bce_local_init_vid (inout c) idx))
         (dbuf_set (field c bce_local_vid) idx v)))
     (return v)))
 
 (fn bce_set_local_vid (params (inout c Comp) (w idx U32) (w vid U32)) (ret Unit)
   (body
+    (if (bce_local_is_u64 (read c) idx) (then (return)))
     (if (lt32 idx (dbuf_len (field c bce_local_vid)))
       (then (dbuf_set (field c bce_local_vid) idx vid)))))
 
@@ -887,6 +1040,9 @@
               (VlBool (assign is_ok true))
               (VlNat (assign is_ok true))
               (VlFin (assign is_ok true))
+              (VlInt
+                (if (orb (eq32 (get ltnd a) 8) (eq32 (get ltnd a) 16))
+                  (then (assign is_ok true))))
               (_))
             (if is_ok (then (return (bce_get_local_vid (inout c) li))))
             (return none)))
@@ -896,7 +1052,12 @@
             (let (w cd) (dbuf_get (field c consts) coi))
             (let (w cty) (dbuf_get (field c vals) (get cd ty)))
             (var is_u32 Bool false)
-            (match (get cty tag) (VlU32 (assign is_u32 true)) (_))
+            (match (get cty tag)
+              (VlU32 (assign is_u32 true))
+              (VlInt
+                (if (orb (eq32 (get cty a) 8) (eq32 (get cty a) 16))
+                  (then (assign is_u32 true))))
+              (_))
             (if is_u32
               (then
                 (let (w ctm) (dbuf_get (field c terms) (get cd tm)))
@@ -1058,11 +1219,14 @@
 (fn bce_invalidate_local (params (inout c Comp) (w idx U32)) (ret Unit)
   (body
     (if (ge32 idx (dbuf_len (field c bce_local_uid))) (then (return)))
-    (if (andb (lt32 idx (dbuf_len (field c bce_local_vid)))
-        (ne32 (dbuf_get (field c bce_local_vid) idx) (none_id)))
-      (then
-        (let (w nv) (bce_mk_unknown (inout c)))
-        (dbuf_set (field c bce_local_vid) idx nv)))
+    (if (bce_local_is_u64 (read c) idx)
+      (then (bce_bump_local_u64_id (inout c) idx))
+      (else
+        (if (andb (lt32 idx (dbuf_len (field c bce_local_vid)))
+            (ne32 (dbuf_get (field c bce_local_vid) idx) (none_id)))
+          (then
+            (let (w nv) (bce_local_init_vid (inout c) idx))
+            (dbuf_set (field c bce_local_vid) idx nv)))))
     (let (w ruid) (dbuf_get (field c bce_local_uid) idx))
     (let (w np) (dbuf_len (field c bce_places)))
     (var i U32 0)
@@ -1138,7 +1302,37 @@
       (dbuf_push (field c bce_facts) (dbuf_get saved i))
       (assign i (add32 i 1)))))
 
-(fn bce_save_state (params (read c Comp) (inout lvid (DynBuf U32)) (inout plen (DynBuf U32)) (inout facts (DynBuf BceFact))) (ret Unit)
+(fn bce_save_u64 (params (read c Comp) (inout u64_id (DynBuf U32)) (inout u64_nz (DynBuf U32))) (ret Unit)
+  (body
+    (dbuf_clear u64_id)
+    (var i U32 0)
+    (let (w nl) (dbuf_len (field c bce_local_u64_id)))
+    (while (lt32 i nl)
+      (dbuf_push u64_id (dbuf_get (field c bce_local_u64_id) i))
+      (assign i (add32 i 1)))
+    (dbuf_clear u64_nz)
+    (assign i 0)
+    (let (w nz) (dbuf_len (field c bce_u64_nz)))
+    (while (lt32 i nz)
+      (dbuf_push u64_nz (dbuf_get (field c bce_u64_nz) i))
+      (assign i (add32 i 1)))))
+
+(fn bce_restore_u64 (params (inout c Comp) (read u64_id (DynBuf U32)) (read u64_nz (DynBuf U32))) (ret Unit)
+  (body
+    (let (w nl) (dbuf_len u64_id))
+    (var i U32 0)
+    (while (lt32 i nl)
+      (if (lt32 i (dbuf_len (field c bce_local_u64_id)))
+        (then (dbuf_set (field c bce_local_u64_id) i (dbuf_get u64_id i))))
+      (assign i (add32 i 1)))
+    (dbuf_clear (field c bce_u64_nz))
+    (assign i 0)
+    (let (w nz) (dbuf_len u64_nz))
+    (while (lt32 i nz)
+      (dbuf_push (field c bce_u64_nz) (dbuf_get u64_nz i))
+      (assign i (add32 i 1)))))
+
+(fn bce_save_state (params (read c Comp) (inout lvid (DynBuf U32)) (inout plen (DynBuf U32)) (inout facts (DynBuf BceFact)) (inout u64_id (DynBuf U32)) (inout u64_nz (DynBuf U32))) (ret Unit)
   (body
     (dbuf_clear lvid)
     (var i U32 0)
@@ -1152,9 +1346,10 @@
     (while (lt32 i np)
       (dbuf_push plen (dbuf_get (field c bce_place_len) i))
       (assign i (add32 i 1)))
-    (bce_save_facts (read c) (inout facts))))
+    (bce_save_facts (read c) (inout facts))
+    (bce_save_u64 (read c) (inout u64_id) (inout u64_nz))))
 
-(fn bce_restore_state (params (inout c Comp) (read lvid (DynBuf U32)) (read plen (DynBuf U32)) (read facts (DynBuf BceFact))) (ret Unit)
+(fn bce_restore_state (params (inout c Comp) (read lvid (DynBuf U32)) (read plen (DynBuf U32)) (read facts (DynBuf BceFact)) (read u64_id (DynBuf U32)) (read u64_nz (DynBuf U32))) (ret Unit)
   (body
     (let (w nl) (dbuf_len lvid))
     (var i U32 0)
@@ -1172,26 +1367,95 @@
     (while (lt32 i cur_np)
       (dbuf_set (field c bce_place_len) i (none_id))
       (assign i (add32 i 1)))
-    (bce_restore_facts (inout c) (read facts))))
+    (bce_restore_facts (inout c) (read facts))
+    (bce_restore_u64 (inout c) (read u64_id) (read u64_nz))))
 
+; Multi-hop difference search over FactDiff and bidirectional FactEq (up to 5 hops).
+; Returns the maximum proven d such that v + d <= target in Z, or none_id.
 (fn bce_best_diff_in (params (read facts (DynBuf BceFact)) (w v U32) (w target U32)) (ret U32)
   (body
     (let (w none) (none_id))
     (if (orb (eq32 v none) (eq32 target none)) (then (return none)))
     (if (eq32 v target) (then (return 0)))
-    (var best U32 none)
     (let (w nf) (dbuf_len facts))
-    (var i U32 0)
-    (while (lt32 i nf)
-      (let (w f) (dbuf_get facts i))
-      (if (andb (eq32 (get f kind) 1) (andb (eq32 (get f a) v) (eq32 (get f b) target)))
-        (then
-          (if (orb (eq32 best none) (gt32 (get f c) best))
-            (then (assign best (get f c))))))
-      (assign i (add32 i 1)))
+    (if (eq32 nf 0) (then (return none)))
+    (var has_out Bool false)
+    (var k0 U32 0)
+    (while (lt32 k0 nf)
+      (let (w f0) (dbuf_get facts k0))
+      (let (w fk0) (get f0 kind))
+      (if (orb (andb (eq32 fk0 1) (eq32 (get f0 a) v))
+          (andb (eq32 fk0 4) (orb (eq32 (get f0 a) v) (eq32 (get f0 b) v))))
+        (then (assign has_out true) (break)))
+      (assign k0 (add32 k0 1)))
+    (if (notb has_out) (then (return none)))
+    (let (1 q_node) (dbuf_new U32 32))
+    (let (1 q_dist) (dbuf_new U32 32))
+    (let (1 q_hops) (dbuf_new U32 32))
+    (dbuf_push q_node v)
+    (dbuf_push q_dist 0)
+    (dbuf_push q_hops 0)
+    (var best U32 none)
+    (var qi U32 0)
+    (while (lt32 qi (dbuf_len q_node))
+      (let (w u) (dbuf_get q_node qi))
+      (let (w du) (dbuf_get q_dist qi))
+      (let (w hu) (dbuf_get q_hops qi))
+      (assign qi (add32 qi 1))
+      (if (ge32 hu 5) (then (continue)))
+      (var fi U32 0)
+      (while (lt32 fi nf)
+        (let (w f) (dbuf_get facts fi))
+        (let (w fk) (get f kind))
+        (var nxt U32 none)
+        (var edge_d U32 0)
+        (if (andb (eq32 fk 1) (eq32 (get f a) u))
+          (then (assign nxt (get f b)) (assign edge_d (get f c)))
+          (else
+            (if (eq32 fk 4)
+              (then
+                (if (eq32 (get f a) u) (then (assign nxt (get f b))))
+                (if (eq32 (get f b) u) (then (assign nxt (get f a))))))))
+        (if (ne32 nxt none)
+          (then
+            (var nd U32 4294967295)
+            (if (le32 du (sub32 4294967295 edge_d))
+              (then (assign nd (add32 du edge_d))))
+            (if (eq32 nxt target)
+              (then
+                (if (orb (eq32 best none) (gt32 nd best))
+                  (then (assign best nd)))))
+            (var seen_better Bool false)
+            (var si U32 0)
+            (let (w qn) (dbuf_len q_node))
+            (while (lt32 si qn)
+              (if (andb (eq32 (dbuf_get q_node si) nxt) (ge32 (dbuf_get q_dist si) nd))
+                (then (assign seen_better true) (break)))
+              (assign si (add32 si 1)))
+            (if (andb (notb seen_better) (lt32 qn 96))
+              (then
+                (dbuf_push q_node nxt)
+                (dbuf_push q_dist nd)
+                (dbuf_push q_hops (add32 hu 1))))))
+        (assign fi (add32 fi 1))))
+    (dbuf_free q_node)
+    (dbuf_free q_dist)
+    (dbuf_free q_hops)
     (return best)))
 
-(fn bce_merge_two (params (inout c Comp) (w from U32) (read base_facts (DynBuf BceFact)) (read th_lvid (DynBuf U32)) (read th_plen (DynBuf U32)) (read th_facts (DynBuf BceFact)) (read el_lvid (DynBuf U32)) (read el_plen (DynBuf U32)) (read el_facts (DynBuf BceFact))) (ret Unit)
+(fn bce_merge_pair (params (inout c Comp) (read th_facts (DynBuf BceFact)) (read el_facts (DynBuf BceFact)) (w src_a U32) (w src_b U32) (w src_f U32) (w dst_a U32) (w dst_b U32) (w dst_f U32)) (ret Unit)
+  (body
+    (let (w none) (none_id))
+    (if (orb (eq32 src_a none) (orb (eq32 src_b none) (orb (eq32 src_f none)
+            (orb (eq32 dst_a none) (orb (eq32 dst_b none) (eq32 dst_f none))))))
+      (then (return)))
+    (let (w da) (bce_best_diff_in (read th_facts) src_a dst_a))
+    (if (eq32 da none) (then (return)))
+    (let (w db) (bce_best_diff_in (read el_facts) src_b dst_b))
+    (if (eq32 db none) (then (return)))
+    (bce_add_fact (inout c) 1 src_f dst_f (bce_min da db))))
+
+(fn bce_merge_two (params (inout c Comp) (w from U32) (read base_facts (DynBuf BceFact)) (read th_lvid (DynBuf U32)) (read th_plen (DynBuf U32)) (read th_facts (DynBuf BceFact)) (read th_u64_id (DynBuf U32)) (read th_u64_nz (DynBuf U32)) (read el_lvid (DynBuf U32)) (read el_plen (DynBuf U32)) (read el_facts (DynBuf BceFact)) (read el_u64_id (DynBuf U32)) (read el_u64_nz (DynBuf U32))) (ret Unit)
   (body
     (let (w none) (none_id))
     (let (w nl) (bce_min from (bce_min (dbuf_len th_lvid) (dbuf_len el_lvid))))
@@ -1200,6 +1464,8 @@
     (let (1 l_hi) (dbuf_new U32 nl))
     (let (1 p_lo) (dbuf_new U32 np))
     (let (1 p_hi) (dbuf_new U32 np))
+    (let (1 f_lvid) (dbuf_new U32 nl))
+    (let (1 f_plen) (dbuf_new U32 np))
     (bce_restore_facts (inout c) (read th_facts))
     (var i U32 0)
     (while (lt32 i nl)
@@ -1232,48 +1498,32 @@
       (let (w va) (dbuf_get th_lvid i))
       (let (w vb) (dbuf_get el_lvid i))
       (if (eq32 va vb)
-        (then (dbuf_set (field c bce_local_vid) i va))
+        (then
+          (dbuf_set (field c bce_local_vid) i va)
+          (dbuf_push f_lvid va))
         (else
           (let (w phi) (bce_mk_unknown (inout c)))
           (dbuf_set (field c bce_local_vid) i phi)
+          (dbuf_push f_lvid phi)
           (if (andb (ne32 va none) (ne32 vb none))
             (then
               (let (w ulo) (dbuf_get l_lo i))
               (let (w uhi) (dbuf_get l_hi i))
               (if (gt32 ulo 0) (then (bce_add_fact (inout c) 3 phi ulo 0)))
-              (if (lt32 uhi 4294967295) (then (bce_add_fact (inout c) 2 phi uhi 0)))
-              (var j U32 0)
-              (while (lt32 j nl)
-                (let (w ya) (dbuf_get th_lvid j))
-                (let (w yb) (dbuf_get el_lvid j))
-                (if (andb (ne32 j i) (andb (eq32 ya yb) (ne32 ya none)))
-                  (then
-                    (let (w da) (bce_best_diff_in (read th_facts) va ya))
-                    (let (w db) (bce_best_diff_in (read el_facts) vb ya))
-                    (if (andb (ne32 da none) (ne32 db none))
-                      (then (bce_add_fact (inout c) 1 phi ya (bce_min da db))))))
-                (assign j (add32 j 1)))
-              (var q U32 0)
-              (while (lt32 q np)
-                (let (w la) (dbuf_get th_plen q))
-                (let (w lb) (dbuf_get el_plen q))
-                (if (andb (eq32 la lb) (ne32 la none))
-                  (then
-                    (let (w da) (bce_best_diff_in (read th_facts) va la))
-                    (let (w db) (bce_best_diff_in (read el_facts) vb la))
-                    (if (andb (ne32 da none) (ne32 db none))
-                      (then (bce_add_fact (inout c) 1 phi la (bce_min da db))))))
-                (assign q (add32 q 1)))))))
+              (if (lt32 uhi 4294967295) (then (bce_add_fact (inout c) 2 phi uhi 0)))))))
       (assign i (add32 i 1)))
     (assign p 0)
     (while (lt32 p np)
       (let (w pa) (dbuf_get th_plen p))
       (let (w pb) (dbuf_get el_plen p))
       (if (eq32 pa pb)
-        (then (dbuf_set (field c bce_place_len) p pa))
+        (then
+          (dbuf_set (field c bce_place_len) p pa)
+          (dbuf_push f_plen pa))
         (else
           (let (w phi) (bce_mk_unknown (inout c)))
           (dbuf_set (field c bce_place_len) p phi)
+          (dbuf_push f_plen phi)
           (if (andb (ne32 pa none) (ne32 pb none))
             (then
               (let (w ulo) (dbuf_get p_lo p))
@@ -1283,8 +1533,86 @@
       (assign p (add32 p 1)))
     (let (w cur_np) (dbuf_len (field c bce_place_len)))
     (while (lt32 p cur_np)
-      (dbuf_set (field c bce_place_len) p (none_id))
+      (dbuf_set (field c bce_place_len) p none)
       (assign p (add32 p 1)))
+    ; Preserve relational FactDiff edges across changed locals and places in both directions.
+    (assign i 0)
+    (while (lt32 i nl)
+      (let (w va) (dbuf_get th_lvid i))
+      (let (w vb) (dbuf_get el_lvid i))
+      (let (w vf) (dbuf_get f_lvid i))
+      (if (andb (ne32 va vb) (andb (ne32 va none) (ne32 vb none)))
+        (then
+          (var j U32 0)
+          (while (lt32 j nl)
+            (let (w ya) (dbuf_get th_lvid j))
+            (let (w yb) (dbuf_get el_lvid j))
+            (let (w yf) (dbuf_get f_lvid j))
+            (if (andb (ne32 j i) (orb (eq32 ya yb) (gt32 j i)))
+              (then
+                (bce_merge_pair (inout c) (read th_facts) (read el_facts) va vb vf ya yb yf)
+                (bce_merge_pair (inout c) (read th_facts) (read el_facts) ya yb yf va vb vf)))
+            (assign j (add32 j 1)))
+          (var q U32 0)
+          (while (lt32 q np)
+            (let (w la) (dbuf_get th_plen q))
+            (let (w lb) (dbuf_get el_plen q))
+            (let (w lf) (dbuf_get f_plen q))
+            (bce_merge_pair (inout c) (read th_facts) (read el_facts) va vb vf la lb lf)
+            (bce_merge_pair (inout c) (read th_facts) (read el_facts) la lb lf va vb vf)
+            (assign q (add32 q 1)))))
+      (assign i (add32 i 1)))
+    (assign p 0)
+    (while (lt32 p np)
+      (let (w pa) (dbuf_get th_plen p))
+      (let (w pb) (dbuf_get el_plen p))
+      (let (w pf) (dbuf_get f_plen p))
+      (if (andb (ne32 pa pb) (andb (ne32 pa none) (ne32 pb none)))
+        (then
+          (var j U32 0)
+          (while (lt32 j nl)
+            (let (w ya) (dbuf_get th_lvid j))
+            (let (w yb) (dbuf_get el_lvid j))
+            (let (w yf) (dbuf_get f_lvid j))
+            (if (eq32 ya yb)
+              (then
+                (bce_merge_pair (inout c) (read th_facts) (read el_facts) pa pb pf ya yb yf)
+                (bce_merge_pair (inout c) (read th_facts) (read el_facts) ya yb yf pa pb pf)))
+            (assign j (add32 j 1)))
+          (var q U32 0)
+          (while (lt32 q np)
+            (let (w la) (dbuf_get th_plen q))
+            (let (w lb) (dbuf_get el_plen q))
+            (let (w lf) (dbuf_get f_plen q))
+            (if (andb (ne32 q p) (orb (eq32 la lb) (gt32 q p)))
+              (then
+                (bce_merge_pair (inout c) (read th_facts) (read el_facts) pa pb pf la lb lf)
+                (bce_merge_pair (inout c) (read th_facts) (read el_facts) la lb lf pa pb pf)))
+            (assign q (add32 q 1)))))
+      (assign p (add32 p 1)))
+    ; Merge separate U64 nonzero tracking across both branches.
+    (dbuf_clear (field c bce_u64_nz))
+    (let (w nu) (bce_min nl (bce_min (dbuf_len th_u64_id) (dbuf_len el_u64_id))))
+    (assign i 0)
+    (while (lt32 i nu)
+      (if (bce_local_is_u64 (read c) i)
+        (then
+          (let (w ua) (dbuf_get th_u64_id i))
+          (let (w ub) (dbuf_get el_u64_id i))
+          (let (w nza) (bce_u64_nz_has_in (read th_u64_nz) ua))
+          (let (w nzb) (bce_u64_nz_has_in (read el_u64_nz) ub))
+          (if (eq32 ua ub)
+            (then
+              (dbuf_set (field c bce_local_u64_id) i ua)
+              (if (andb nza nzb) (then (bce_mark_u64_nz (inout c) ua))))
+            (else
+              (let (w phiu) (add32 (get c bce_u64_ctr) 1))
+              (set! c bce_u64_ctr phiu)
+              (dbuf_set (field c bce_local_u64_id) i phiu)
+              (if (andb nza nzb) (then (bce_mark_u64_nz (inout c) phiu)))))))
+      (assign i (add32 i 1)))
+    (dbuf_free f_plen)
+    (dbuf_free f_lvid)
     (dbuf_free l_lo)
     (dbuf_free l_hi)
     (dbuf_free p_lo)
@@ -1762,28 +2090,31 @@
         (then (assign is_vm (ne32 (dbuf_get var_mut i) 0))))
       (if is_vm
         (then
-          (var x_pre U32 none)
-          (if (lt32 i (dbuf_len pre_lvid)) (then (assign x_pre (dbuf_get pre_lvid i))))
-          (let (w nv) (bce_mk_unknown (inout c)))
-          (bce_set_local_vid (inout c) i nv)
-          (if (andb use_pat (ne32 x_pre none))
-            (then
-              (let (w xsp) (get (dbuf_get (field c locals) i) name))
-              (if (bce_cond_is_pat_a (read c) loop_s cond_s body_start i x_pre (read var_mut))
-                (then (bce_add_fact (inout c) 1 nv x_pre 0))
-                (else
-                  (let (w u_idx) (bce_find_pat_b_u (read c) cond_s xsp))
-                  (if (andb (ne32 u_idx none) (andb (lt32 u_idx from) (lt32 u_idx (dbuf_len pre_lvid))))
-                    (then
-                      (var u_pre U32 (dbuf_get pre_lvid u_idx))
-                      (if (andb (eq32 u_pre none) (lt32 u_idx (dbuf_len var_mut)))
+          (if (bce_local_is_u64 (read c) i)
+            (then (bce_bump_local_u64_id (inout c) i))
+            (else
+              (var x_pre U32 none)
+              (if (lt32 i (dbuf_len pre_lvid)) (then (assign x_pre (dbuf_get pre_lvid i))))
+              (let (w nv) (bce_local_init_vid (inout c) i))
+              (bce_set_local_vid (inout c) i nv)
+              (if (andb use_pat (ne32 x_pre none))
+                (then
+                  (let (w xsp) (get (dbuf_get (field c locals) i) name))
+                  (if (bce_cond_is_pat_a (read c) loop_s cond_s body_start i x_pre (read var_mut))
+                    (then (bce_add_fact (inout c) 1 nv x_pre 0))
+                    (else
+                      (let (w u_idx) (bce_find_pat_b_u (read c) cond_s xsp))
+                      (if (andb (ne32 u_idx none) (andb (lt32 u_idx from) (lt32 u_idx (dbuf_len pre_lvid))))
                         (then
-                          (if (eq32 (dbuf_get var_mut u_idx) 0)
-                            (then (assign u_pre (bce_get_local_vid (inout c) u_idx))))))
-                      (if (andb (ne32 u_pre none) (bce_cond_preserves_var (read c) loop_s cond_s body_start i x_pre u_idx u_pre (read var_mut)))
-                        (then
-                          (bce_add_fact (inout c) 1 x_pre nv 0)
-                          (bce_add_fact (inout c) 1 nv u_pre 0)))))))))))
+                          (var u_pre U32 (dbuf_get pre_lvid u_idx))
+                          (if (andb (eq32 u_pre none) (lt32 u_idx (dbuf_len var_mut)))
+                            (then
+                              (if (eq32 (dbuf_get var_mut u_idx) 0)
+                                (then (assign u_pre (bce_get_local_vid (inout c) u_idx))))))
+                          (if (andb (ne32 u_pre none) (bce_cond_preserves_var (read c) loop_s cond_s body_start i x_pre u_idx u_pre (read var_mut)))
+                            (then
+                              (bce_add_fact (inout c) 1 x_pre nv 0)
+                              (bce_add_fact (inout c) 1 nv u_pre 0)))))))))))))
       (assign i (add32 i 1)))
     (let (w np) (dbuf_len len_mut))
     (var p U32 0)

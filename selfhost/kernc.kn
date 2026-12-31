@@ -1895,7 +1895,7 @@
     (var found Bool false)
     (var k U32 1)
     (while true
-      (let (w done) (gt32 k 20))
+      (let (w done) (gt32 k 23))
       (if done (then (break)) (else))
       (let (w cs) (diag_code_str k))
       (let (w same) (buf_eq_str (read code) cs))

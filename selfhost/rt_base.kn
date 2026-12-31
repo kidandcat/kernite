@@ -1157,6 +1157,7 @@
     (set! c bce_uid_ctr buid)
     (dbuf_push (field c bce_local_vid) (none_id))
     (dbuf_push (field c bce_local_uid) buid)
+    (dbuf_push (field c bce_local_u64_id) (none_id))
     (return idx)))
 
 (fn rt_use_var (params (inout c Comp) (w s U32) (w name_sp U32) (w u U32)) (ret U32)
