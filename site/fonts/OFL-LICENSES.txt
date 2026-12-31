@@ -1,0 +1,19 @@
+Self-hosted webfont licenses bundled in site/fonts/ (no external CDN requests).
+
+1. Archivo Variable (archivo-latin-wght-normal.woff2)
+   Copyright 2020 The Archivo Project Authors (Omnibus-Type)
+   License: SIL Open Font License, Version 1.1
+   https://scripts.sil.org/OFL
+   Source: https://github.com/Omnibus-Type/Archivo (@fontsource-variable/archivo)
+
+2. Public Sans Variable (public-sans-latin-wght-normal.woff2)
+   Copyright 2015 The Public Sans Project Authors (USWDS)
+   License: SIL Open Font License, Version 1.1
+   https://scripts.sil.org/OFL
+   Source: https://github.com/uswds/public-sans (@fontsource-variable/public-sans)
+
+3. Commit Mono (commit-mono-latin-400-normal.woff2, commit-mono-latin-700-normal.woff2)
+   Copyright 2023 Eigil Nikolajsen
+   License: SIL Open Font License, Version 1.1
+   https://scripts.sil.org/OFL
+   Source: https://github.com/eigilnikolajsen/commit-mono (@fontsource/commit-mono)

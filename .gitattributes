@@ -11,3 +11,6 @@ tests/** linguist-detectable=false
 tools/** linguist-detectable=false
 benchmarks/** linguist-detectable=false
 examples/** linguist-detectable=false
+
+# Keep static landing page from skewing compiler repository language stats
+site/** linguist-detectable=false
