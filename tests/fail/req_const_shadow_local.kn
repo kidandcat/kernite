@@ -1,0 +1,16 @@
+; expect: E0506
+(const NEED U32 64)
+
+(fn peek (params (read b (DynBuf U8))) (ret U8)
+  (requires (le32 NEED (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b 63))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 1))
+    (dbuf_push b 1)
+    (let (w NEED) 0)
+    (let (w v) (peek (read b)))
+    (dbuf_free b)
+    (return (cast U32 v))))

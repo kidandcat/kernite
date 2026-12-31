@@ -1,0 +1,6 @@
+(const LIB_MIN U32 64)
+
+(fn lib_peek (params (read b (DynBuf U8))) (ret U8)
+  (requires (le32 LIB_MIN (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b 63))))

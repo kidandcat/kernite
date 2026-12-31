@@ -1,0 +1,16 @@
+; expect: E0506
+(import "sub/req_const_lib.kn")
+
+(fn f (params (read b (DynBuf U8)) (w LIB_MIN U32)) (ret U8)
+  (no_trap)
+  (body
+    (if (le32 LIB_MIN (dbuf_len b)) (then (return (lib_peek (read b)))))
+    (return 0)))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 1))
+    (dbuf_push b 1)
+    (let (w v) (f (read b) 0))
+    (dbuf_free b)
+    (return (cast U32 v))))

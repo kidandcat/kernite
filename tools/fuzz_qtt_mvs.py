@@ -1478,6 +1478,38 @@ def gen_invalid(rng: random.Random) -> tuple[str, str]:
     (let (w v) (req_nt (read b) 0))
     (return v)))
 """),
+        ("requires_const_shadowed", lambda: f"""{pre}
+(const FUZZ_NEED U32 64)
+(fn req_c (params (read b (DynBuf U8))) (ret U8)
+  (requires (le32 FUZZ_NEED (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b 63))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 1))
+    (defer (dbuf_free b))
+    (dbuf_push b 1)
+    (let (w FUZZ_NEED) 0)
+    (let (w v) (req_c (read b)))
+    (return (cast U32 v))))
+"""),
+        ("notrap_block_defer_trap", lambda: f"""{pre}
+(fn bad_nt_defer (params (w a U32) (w d U32)) (ret U32)
+  (body
+    (var r U32 0)
+    (no_trap
+      (defer (assign r (div32 a d)))
+      (assign r 1))
+    (return r)))
+(fn main (params) (ret U32) (body (return 0)))
+"""),
+        ("notrap_allow_alloc_spawn_trap", lambda: f"""{pre}
+(fn bad_wk (params (w d U32)) (ret U32) (body (return (div32 1 d))))
+(fn go_wk (params) (ret (Handle U32))
+  (no_trap allow_alloc)
+  (body (return (thread_spawn bad_wk 0))))
+(fn main (params) (ret U32) (body (return 0)))
+"""),
 
     ]
     name, fn = rng.choice(attacks)

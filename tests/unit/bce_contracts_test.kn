@@ -218,3 +218,53 @@
         (let (w v) (bc_req_inout_take (inout b) 0))
         (return (andb (eq32 v 77) (eq32 (dbuf_len b) 0)))))
     (return false)))
+
+(fn bc_safe_worker (params (w x U32)) (ret U32)
+  (no_trap)
+  (body (return (add32 x 1))))
+
+(fn bc_alloc_worker (params (w x U32)) (ret U32)
+  (no_trap allow_alloc)
+  (body
+    (let (1 tmp) (dbuf_new U32 2))
+    (defer (dbuf_free tmp))
+    (dbuf_push tmp x)
+    (return (add32 x (dbuf_len tmp)))))
+
+(fn bc_spawn_safe (params (w x U32)) (ret (Handle U32))
+  (no_trap allow_alloc)
+  (body (return (thread_spawn bc_safe_worker x))))
+
+(fn bc_spawn_alloc (params (w x U32)) (ret (Handle U32))
+  (no_trap allow_alloc)
+  (body (return (thread_spawn bc_alloc_worker x))))
+
+(fn test_shadowed_const_notrap_defer_and_spawn (params) (ret Bool)
+  (body
+    (let (1 a) (dbuf_new U32 4))
+    (defer (dbuf_free a))
+    (dbuf_push a 10)
+    (dbuf_push a 20)
+    (dbuf_push a 30)
+    (dbuf_push a 40)
+    (var ok Bool true)
+    (let (w BCE_C_LIMIT) 0)
+    (if (le32 4 (dbuf_len a))
+      (then (assign ok (andb ok (eq32 (bc_req_const (read a)) 100))))
+      (else (assign ok false)))
+    (var dval U32 0)
+    (if (lt32 2 (dbuf_len a))
+      (then
+        (no_trap
+          (defer (assign dval (dbuf_get a 2)))
+          (assign dval 1))))
+    (assign ok (andb ok (eq32 dval 30)))
+    (no_trap allow_alloc
+      (defer (dbuf_push a 50)))
+    (assign ok (andb ok (eq32 (dbuf_len a) 5)))
+    (let (1 h1) (bc_spawn_safe 41))
+    (let (w r1) (thread_join h1))
+    (let (1 h2) (bc_spawn_alloc 9))
+    (let (w r2) (thread_join h2))
+    (assign ok (andb ok (andb (eq32 r1 42) (eq32 r2 10))))
+    (return ok)))

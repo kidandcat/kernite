@@ -1,0 +1,10 @@
+; expect: E0505
+(fn f (params (read b (DynBuf U8)) (w i U32)) (ret U32)
+  (body
+    (var r U32 0)
+    (no_trap
+      (defer (assign r (cast U32 (dbuf_get b i))))
+      (assign r 1))
+    (return r)))
+
+(fn main (params) (ret U32) (body (return 0)))

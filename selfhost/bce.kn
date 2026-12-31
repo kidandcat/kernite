@@ -3309,6 +3309,24 @@
     (if (eq32 hsp (none_id)) (then (return true)))
     (return (notb (span_in_word_list (read c) hsp "lt32 le32 eq32 ne32 ne64")))))
 
+(fn bce_req_const_vid (params (inout c Comp) (w sp U32)) (ret U32)
+  (body
+    (let (w none) (none_id))
+    (let (w coi) (find_const (read c) sp))
+    (if (ne32 coi none)
+      (then
+        (let (w cd) (dbuf_get (field c consts) coi))
+        (match (get (dbuf_get (field c vals) (get cd ty)) tag)
+          (VlU32
+            (let (w ctm) (dbuf_get (field c terms) (get cd tm)))
+            (match (get ctm tag)
+              (TmLit
+                (if (andb (eq32 (get ctm b) 0) (eq32 (get ctm c) 0))
+                  (then (return (bce_mk_const (inout c) (get ctm a))))))
+              (_)))
+          (_))))
+    (return none)))
+
 (fn bce_req_entry_vid (params (inout c Comp) (w a_s U32) (w pstart U32) (w plen U32)) (ret U32)
   (body
     (let (w none) (none_id))
@@ -3319,7 +3337,7 @@
         (let (w sp) (get nd a))
         (let (w pi) (bce_req_param_idx (read c) sp pstart plen))
         (if (ne32 pi none) (then (return (bce_get_local_vid (inout c) pi))))
-        (return (bce_atom_vid (inout c) a_s)))
+        (return (bce_req_const_vid (inout c) sp)))
       (SkList
         (let (w p_s) (sexp_list_get (read c) a_s 1))
         (let (1 flds) (dbuf_new U32 4))
@@ -3400,7 +3418,7 @@
           (then
             (let (w arg_i) (bce_unwrap_borrow (read c) (sexp_list_get (read c) call_e (add32 arg_off pi))))
             (return (bce_atom_vid (inout c) arg_i))))
-        (return (bce_atom_vid (inout c) a_s)))
+        (return (bce_req_const_vid (inout c) sp)))
       (SkList
         (let (w is_str) (sexp_head_is (read c) a_s "str_len"))
         (let (w p_s) (sexp_list_get (read c) a_s 1))

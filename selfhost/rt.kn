@@ -2150,6 +2150,7 @@
     (var fn_ct U32 none)
     (var ok Bool true)
     (var loc_i U32 none)
+    (var spawn_fi U32 none)
     (if (eq32 exp_fi none) (then (assign loc_i (rt_find_local (read c) f_sp))))
     (if (ne32 loc_i none)
       (then
@@ -2201,6 +2202,7 @@
                 (if (get c has_err)
                   (then (assign ok false))
                   (else
+                    (assign spawn_fi fi)
                     (assign fn_c (get ar c_span))
                     (assign fn_ct (rt_fn_ctype (inout c) (get ar ty)))
                     (let (w sig) (dbuf_get (field c fns) fi))
@@ -2457,6 +2459,19 @@
           (assign i (add32 i 1)))))
     (if (notb ok)
       (then (dbuf_free pmodes) (dbuf_free ptys) (dbuf_free cargs) (dbuf_free pcts) (return bad)))
+    (if (ne32 loc_i none)
+      (then
+        (let (w ind_op_sp) (pool_intern_str (inout c) "call_indirect"))
+        (bce_record_site_raw (inout c) e ind_op_sp 6 0 0 1 4 9 0 0 0))
+      (else
+        (if (ne32 spawn_fi none)
+          (then
+            (let (w ssig) (dbuf_get (field c fns) spawn_fi))
+            (if (get ssig is_extern)
+              (then (bce_record_site_raw (inout c) e (get ssig name) 6 0 0 1 4 10 0 0 0))
+              (else
+                (if (ne32 (get c cur_fn_idx) none)
+                  (then (dbuf_push (field c bce_call_edges) (BceCallEdge (get c cur_fn_idx) spawn_fi e (get c cur_no_trap_mode)))))))))))
     ; Register handle type and emit trampoline helper once per fn_ct signature.
     (set! c used_thread true)
     (let (w ret_is_void) (rt_is_unit (read c) ret_v))
@@ -9201,14 +9216,18 @@
         (set! c fn_indent (add32 (get c fn_indent) 1))
         (let (w nt_tm) (rt_trap_mark_open (inout c)))
         (let (w nt_div) (rt_block (inout c) s nt_start))
-        (set! c cur_no_trap_mode nt_prev)
-        (if (get c has_err) (then (return false)))
+        (if (get c has_err)
+          (then
+            (set! c cur_no_trap_mode nt_prev)
+            (return false)))
+        (var nt_cok Bool true)
         (if (notb nt_div)
           (then
-            (if (notb (rt_close_scope_defers (inout c) s nt_from nt_depth nt_dmark))
-              (then (return false)))
+            (assign nt_cok (rt_close_scope_defers (inout c) s nt_from nt_depth nt_dmark))
             (rt_trap_mark_pop (inout c) nt_tm))
           (else (rt_pop_scope_div_defers (inout c) nt_from nt_depth nt_dmark)))
+        (set! c cur_no_trap_mode nt_prev)
+        (if (notb nt_cok) (then (return false)))
         (set! c fn_indent (sub32 (get c fn_indent) 1))
         (rt_emit_line_str (inout c) "}")
         (return nt_div)))

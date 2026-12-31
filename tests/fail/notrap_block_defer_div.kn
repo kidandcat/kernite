@@ -1,0 +1,10 @@
+; expect: E0505
+(fn f (params (w a U32) (w i U32)) (ret U32)
+  (body
+    (var r U32 0)
+    (no_trap
+      (defer (assign r (div32 a i)))
+      (assign r 1))
+    (return r)))
+
+(fn main (params) (ret U32) (body (return (f 1 0))))

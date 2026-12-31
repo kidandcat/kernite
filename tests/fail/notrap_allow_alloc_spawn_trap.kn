@@ -1,0 +1,11 @@
+; expect: E0505
+(fn bad (params (w d U32)) (ret U32) (body (return (div32 1 d))))
+
+(fn go (params) (ret (Handle U32))
+  (no_trap allow_alloc)
+  (body (return (thread_spawn bad 0))))
+
+(fn main (params) (ret U32)
+  (body
+    (let (1 h) (go))
+    (return (thread_join h))))

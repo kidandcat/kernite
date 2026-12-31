@@ -8683,7 +8683,7 @@ set +e
 bc_out="$(run_bin "$OUT_DIR/ut_bce_contracts")"
 bc_rc=$?
 set -e
-if [ "$bc_rc" -ne 0 ] || ! echo "$bc_out" | grep -Fxq "4 passed, 0 failed"; then
+if [ "$bc_rc" -ne 0 ] || ! echo "$bc_out" | grep -Fxq "5 passed, 0 failed"; then
     echo "FAIL: tests/unit/bce_contracts_test.kn (rc=$bc_rc):" >&2
     echo "$bc_out" >&2
     exit 1
@@ -8854,7 +8854,79 @@ expect_err("req_spawn", "(fn wk (params (w x U32)) (ret U32) (requires (ne32 x 0
 expect_err("req_sum", "(fn f (params (w i U32) (w n U32)) (ret U32) (requires (lt32 (add32 i 1) n)) (body (return i)))", "E0002", "unsupported")
 expect_err("req_erased", "(fn f (params (0 i U32) (w n U32)) (ret U32) (requires (lt32 i n)) (body (return n)))", "E0002", "erased")
 expect_err("req_order", "(fn f (params (w x U32)) (ret U32) (no_trap) (requires (ne32 x 0)) (body (return x)))", "E0002", "")
+
+# P0-1: const shadowing in same module (let/param) and across imported module
+expect_err("p0_const_shadow_let", """
+(const NEED U32 64)
+(fn peek (params (read b (DynBuf U8))) (ret U8)
+  (requires (le32 NEED (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b 63))))
+(fn main (params) (ret U32)
+  (body
+    (let (1 b) (dbuf_new U8 1))
+    (dbuf_push b 1)
+    (let (w NEED) 0)
+    (let (w v) (peek (read b)))
+    (dbuf_free b)
+    (return (cast U32 v))))
+""", "E0506", "NEED")
+expect_err("p0_const_shadow_param", """
+(const NEED U32 64)
+(fn peek (params (read b (DynBuf U8))) (ret U8)
+  (requires (le32 NEED (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b 63))))
+(fn f (params (read b (DynBuf U8)) (w NEED U32)) (ret U8)
+  (no_trap)
+  (body
+    (if (le32 NEED (dbuf_len b)) (then (return (peek (read b)))))
+    (return 0)))
+(fn main (params) (ret U32) (body (return 0)))
+""", "E0506", "NEED")
+write("imp_lib.kn", """
+(const LIB_MIN U32 64)
+(fn lib_peek (params (read b (DynBuf U8))) (ret U8)
+  (requires (le32 LIB_MIN (dbuf_len b)))
+  (no_trap)
+  (body (return (dbuf_get b 63))))
+""")
+expect_err("p0_const_shadow_imp", """
+(import "imp_lib.kn")
+(fn f (params (read b (DynBuf U8)) (w LIB_MIN U32)) (ret U8)
+  (no_trap)
+  (body
+    (if (le32 LIB_MIN (dbuf_len b)) (then (return (lib_peek (read b)))))
+    (return 0)))
+(fn main (params) (ret U32) (body (return 0)))
+""", "E0506", "LIB_MIN")
+imp_ok = write("p0_const_shadow_imp_ok.kn", """
+(import "imp_lib.kn")
+(fn f (params (read b (DynBuf U8))) (ret U8)
+  (no_trap)
+  (body
+    (let (w LIB_MIN) 0)
+    (if (le32 64 (dbuf_len b)) (then (return (lib_peek (read b)))))
+    (return 0)))
+(fn main (params) (ret U32) (body (return 0)))
+""")
+ri = subprocess.run([kernc, "check", str(imp_ok)], capture_output=True, text=True)
+assert ri.returncode == 0, f"p0_const_shadow_imp_ok failed: {ri.stdout}{ri.stderr}"
+
+# P0-2: defer inside (no_trap ...) / (no_trap allow_alloc ...) block
+expect_err("p0_nt_defer_get", "(fn f (params (read b (DynBuf U8)) (w i U32)) (ret U32) (body (var r U32 0) (no_trap (defer (assign r (cast U32 (dbuf_get b i)))) (assign r 1)) (return r)))", "E0505", "dbuf_get")
+expect_err("p0_nt_defer_div", "(fn f (params (w a U32) (w i U32)) (ret U32) (body (var r U32 0) (no_trap (defer (assign r (div32 a i))) (assign r 1)) (return r)))", "E0505", "div32")
+expect_err("p0_nt_defer_call", "(fn bad (params (w i U32)) (ret U32) (body (return (div32 7 i))))\n(fn f (params (w i U32)) (ret U32) (body (var r U32 0) (no_trap (defer (assign r (bad i)))) (return r)))", "E0505", "callee_may_trap")
+expect_err("p0_nt_defer_alloc", "(fn f (params (inout b (DynBuf U8))) (ret Unit) (body (no_trap (defer (dbuf_push b 1)))))", "E0505", "alloc")
+expect_err("p0_nt_aa_defer_div", "(fn f (params (w a U32) (w i U32)) (ret U32) (body (var r U32 0) (no_trap allow_alloc (defer (assign r (div32 a i))) (assign r 1)) (return r)))", "E0505", "div32")
+
+# P1: thread_spawn / scope_spawn inside (no_trap allow_alloc)
+expect_err("p1_spawn_trap", "(fn bad (params (w d U32)) (ret U32) (body (return (div32 1 d))))\n(fn go (params) (ret (Handle U32)) (no_trap allow_alloc) (body (return (thread_spawn bad 0))))", "E0505", "bad -> div32")
+expect_err("p1_spawn_trans", "(fn bad (params (w d U32)) (ret U32) (body (return (div32 1 d))))\n(fn spawner (params) (ret (Handle U32)) (body (return (thread_spawn bad 0))))\n(fn go (params) (ret (Handle (Handle U32))) (no_trap allow_alloc) (body (return (thread_spawn spawner))))", "E0505", "spawner -> bad -> div32")
+expect_err("p1_spawn_fn_ptr", "(fn go (params (w cb (Fn (U32) U32))) (ret (Handle U32)) (no_trap allow_alloc) (body (return (thread_spawn cb 0))))", "E0505", "callee_may_trap")
+expect_err("p1_spawn_extern", "(extern ext_wk (params (w x U32)) (ret U32))\n(fn go (params) (ret (Handle U32)) (no_trap allow_alloc) (body (return (thread_spawn ext_wk 0))))", "E0505", "extern")
+expect_err("p1_scope_spawn_trap", "(fn bad (params (w d U32)) (ret U32) (body (return (div32 1 d))))\n(fn go (params) (ret U32) (body (var out U32 0) (thread_scope (no_trap allow_alloc (let (1 h) (scope_spawn bad 0)) (assign out (thread_join h)))) (return out)))", "E0505", "bad -> div32")
 PYG115
-echo "  [115/$TOTAL] ok: bce_contracts (4/4 unit, --bce-report 5 statuses/10 reasons, E0505-E0507, requires/no_trap, --emit-lib)"
+echo "  [115/$TOTAL] ok: bce_contracts (5/5 unit, --bce-report 5 statuses/10 reasons, E0505-E0507, requires/no_trap, --emit-lib)"
 
 echo "ALL $TOTAL TEST GROUPS PASSED!"
