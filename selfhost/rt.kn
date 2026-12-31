@@ -407,6 +407,16 @@
   (body (return (ExprRes false 0 0 0 false 0))))
 
 ; (op A B) on kind k: both operands get type k, the C is built from their spellings.
+(fn int_div_op_name (params (w op U32) (w k U32)) (ret Str)
+  (body
+    (let (w is_mod) (eq32 op 5))
+    (if (eq32 k 8) (then (if is_mod (then (return "mod8")) (else (return "div8")))))
+    (if (eq32 k 16) (then (if is_mod (then (return "mod16")) (else (return "div16")))))
+    (if (eq32 k 32) (then (if is_mod (then (return "mod32")) (else (return "div32")))))
+    (if (eq32 k 64) (then (if is_mod (then (return "mod64")) (else (return "div64")))))
+    (if (eq32 k 160) (then (if is_mod (then (return "modi32")) (else (return "divi32")))))
+    (if is_mod (then (return "modi64")) (else (return "divi64")))))
+
 (fn int_canon_name (params (w op U32) (w k U32)) (ret Str)
   (body
     (if (eq32 k 32)
@@ -541,6 +551,8 @@
       (else
         (if sg
           (then
+            (if is_dm
+              (then (bce_record_div_site (inout c) e (int_div_op_name op k) k a1 4)))
             (int_mark_signed (inout c) k op)
             (buf_push_str (inout t) "kn_")
             (buf_push_str (inout t) (int_op_helper op))
@@ -566,6 +578,7 @@
                         (let (w pctx) (rt_ctx_snapshot (inout c)))
                         (let (w _) (elab_check (inout c) pctx p_s nz_ty))
                         (if (get c has_err) (then (dbuf_free t) (return (int_res_fail))))
+                        (bce_record_div_site (inout c) e (int_div_op_name op k) k a1 2)
                         (buf_push_str (inout t) "(")
                         (buf_push_str (inout t) (int_kind_ctype k))
                         (buf_push_str (inout t) ")((")
@@ -590,6 +603,12 @@
                               (else
                                 (let (w dv) (bce_atom_vid (inout c) a1))
                                 (assign is_bce_nz (bce_is_nonzero (read c) dv))))))
+                        (if is_nz_const
+                          (then (bce_record_div_site (inout c) e (int_div_op_name op k) k a1 3))
+                          (else
+                            (if is_bce_nz
+                              (then (bce_record_div_site (inout c) e (int_div_op_name op k) k a1 1))
+                              (else (bce_record_div_site (inout c) e (int_div_op_name op k) k a1 4)))))
                         (if (orb is_nz_const is_bce_nz)
                           (then
                             (buf_push_str (inout t) "(")
@@ -994,7 +1013,9 @@
                             (assign fin_set true))))
                       (_))
                     (if (notb fin_set)
-                      (then (set! c bce_last_vid (bce_atom_vid (inout c) x_s))))))))))))
+                      (then (set! c bce_last_vid (bce_atom_vid (inout c) x_s)))))
+                  (else
+                    (set! c bce_last_vid (bce_push_val (inout c) 18 0 0 0))))))))))
     (let (w csp) (pool_intern_buf (inout c) (read t)))
     (dbuf_free t)
     (if is_cast
@@ -2574,6 +2595,13 @@
 
 (fn rt_expr (params (inout c Comp) (w e U32) (w u U32) (w has_exp Bool) (w exp_v U32)) (ret ExprRes)
   (body
+    (let (w r) (rt_expr_inner (inout c) e u has_exp exp_v))
+    (if (notb (get c has_err))
+      (then (bce_record_expr_trap (inout c) e)))
+    (return r)))
+
+(fn rt_expr_inner (params (inout c Comp) (w e U32) (w u U32) (w has_exp Bool) (w exp_v U32)) (ret ExprRes)
+  (body
     (set! c bce_last_vid (none_id))
     (set! c bce_last_len_vid (none_id))
     (set! c bce_last_u64_nz false)
@@ -2761,7 +2789,7 @@
         (let (1 tmp) (dbuf_new U8 64))
         (if is_sl_lu64
           (then
-            (if (bce_prove_in_bounds (inout c) a0 a1 8 false)
+            (if (bce_prove_in_bounds_rec (inout c) e "slice_load_u64_le" a0 a1 8 false)
               (then
                 (let (w _) (record_slice (inout c) u8s (get si is_mut)))
                 (set! c u64_mem_used (or32 (get c u64_mem_used) 1))
@@ -2781,7 +2809,7 @@
                 (dbuf_push tmp ')')))
             (return (rt_prim_result (inout c) tmp (mk_val (inout c) VlInt 64 0 0 0))))
           (else
-            (if (bce_prove_in_bounds (inout c) a0 a1 16 false)
+            (if (bce_prove_in_bounds_rec (inout c) e "u8x16_load_slice" a0 a1 16 false)
               (then
                 (let (w _) (record_slice (inout c) u8s (get si is_mut)))
                 (simd_mark (inout c) 8)
@@ -2820,7 +2848,7 @@
         (let (1 tmp) (dbuf_new U8 64))
         (if is_db_lu64
           (then
-            (if (bce_prove_in_bounds (inout c) a0 a1 8 false)
+            (if (bce_prove_in_bounds_rec (inout c) e "dbuf_load_u64_le" a0 a1 8 false)
               (then
                 (let (w _) (record_dbuf (inout c) u8s))
                 (set! c u64_mem_used (or32 (get c u64_mem_used) 1))
@@ -2840,7 +2868,7 @@
                 (dbuf_push tmp ')')))
             (return (rt_prim_result (inout c) tmp (mk_val (inout c) VlInt 64 0 0 0))))
           (else
-            (if (bce_prove_in_bounds (inout c) a0 a1 16 false)
+            (if (bce_prove_in_bounds_rec (inout c) e "u8x16_load_dbuf" a0 a1 16 false)
               (then
                 (let (w _) (record_dbuf (inout c) u8s))
                 (simd_mark (inout c) 8)
@@ -3354,7 +3382,7 @@
         (let (1 tmp) (dbuf_new U8 64))
         (let (w _a69) (get r1 c_span))
         (let (w _a68) (get r0 c_span))
-        (if (bce_prove_in_bounds (inout c) a0 a1 1 true)
+        (if (bce_prove_in_bounds_rec (inout c) e "str_get" a0 a1 1 true)
           (then
             (buf_push_str (inout tmp) "((")
             (span_push_to (read c) (inout tmp) _a68)
@@ -3510,7 +3538,7 @@
         (let (1 tmp) (dbuf_new U8 48))
         (let (w _a92) (get pl c_addr))
         (let (w _a93) (get ir c_span))
-        (if (bce_prove_in_bounds (inout c) a0 a1 1 false)
+        (if (bce_prove_in_bounds_rec (inout c) e "dbuf_get" a0 a1 1 false)
           (then
             (let (w _) (record_dbuf (inout c) gect))
             (buf_push_str (inout tmp) "((")
@@ -3618,7 +3646,7 @@
         (if (get c has_err) (then (return (rt_prim_fail))))
         (let (w ect) (rt_ctype (inout c) ety))
         (let (1 tmp) (dbuf_new U8 64))
-        (if (bce_prove_in_bounds (inout c) a0 a1 1 false)
+        (if (bce_prove_in_bounds_rec (inout c) e "slice_get" a0 a1 1 false)
           (then
             (let (w _) (record_slice (inout c) ect (get si is_mut)))
             (buf_push_str (inout tmp) "((")
@@ -5799,6 +5827,7 @@
         (let (w ic) (rt_index (inout c) e _a140 a1 has_p ps))
         (let (w _a141) (get c has_err))
         (if _a141 (then (let (w r) (ExprRes false 0 0 0 false 0)) (return r)) (else))
+        (bce_record_arr_site (inout c) e "arr_get" a0 a1)
         (let (w l) (dbuf_get (field c locals) i))
         (let (1 tmp) (dbuf_new U8 32))
         (let (w _a142) (get l cname))
@@ -9121,6 +9150,17 @@
 
 (fn rt_stmt (params (inout c Comp) (w s U32)) (ret Bool)
   (body
+    (let (w prev_ln) (get c cur_stmt_line))
+    (if (lt32 s (dbuf_len (field c sexps)))
+      (then (set! c cur_stmt_line (and32 (get (dbuf_get (field c sexps) s) line) 1048575))))
+    (let (w div) (rt_stmt_inner (inout c) s))
+    (if (notb (get c has_err))
+      (then (bce_record_stmt_trap (inout c) s)))
+    (set! c cur_stmt_line prev_ln)
+    (return div)))
+
+(fn rt_stmt_inner (params (inout c Comp) (w s U32)) (ret Bool)
+  (body
     (let (w _a395) (get c fn_stmt))
     (let (w _a396) (add32 _a395 1))
     (set! c fn_stmt _a396)
@@ -9373,6 +9413,7 @@
           (then (bce_set_local_len (inout c) idx bce_rlv)))
         (if (andb bce_r64nz (bce_local_is_u64 (read c) idx))
           (then (bce_mark_u64_nz (inout c) (bce_get_local_u64_id (inout c) idx))))
+        (bce_anf_record (inout c) x rhs)
         (rt_trap_reg_local (inout c) idx)
         (return false))
       (else))
@@ -9842,6 +9883,7 @@
         (let (w ic) (rt_index (inout c) s _a573 a1 has_p ps))
         (let (w _a574) (get c has_err))
         (if _a574 (then (return false)) (else))
+        (bce_record_arr_site (inout c) s "arr_set" a0 a1)
         (let (w _a575) (get ai elem_val))
         (let (w vr) (rt_typed_atom (inout c) a2 _a575 1))
         (let (w _a576) (get c has_err))
@@ -9990,7 +10032,7 @@
         (let (w _a612) (get pl c_addr))
         (let (w _a613) (get ir c_span))
         (let (w _a614) (get vr c_span))
-        (if (bce_prove_in_bounds (inout c) a0 a1 1 false)
+        (if (bce_prove_in_bounds_rec (inout c) s "dbuf_set" a0 a1 1 false)
           (then
             (let (w _) (record_dbuf (inout c) sect))
             (buf_push_str (inout tmp) "(")
@@ -10206,7 +10248,9 @@
         (let (1 tmp) (dbuf_new U8 64))
         (var sw_w U32 16)
         (if is_u64 (then (assign sw_w 8)))
-        (if (bce_prove_in_bounds (inout c) a0 a1 sw_w false)
+        (var ss_op Str "u8x16_store_slice")
+        (if is_u64 (then (assign ss_op "slice_store_u64_le")))
+        (if (bce_prove_in_bounds_rec (inout c) s ss_op a0 a1 sw_w false)
           (then
             (let (w _) (record_slice (inout c) u8s true))
             (set! c used_string_h true)
@@ -10269,7 +10313,9 @@
         (let (1 tmp) (dbuf_new U8 64))
         (var dw_w U32 16)
         (if is_u64 (then (assign dw_w 8)))
-        (if (bce_prove_in_bounds (inout c) a0 a1 dw_w false)
+        (var ds_op Str "u8x16_store_dbuf")
+        (if is_u64 (then (assign ds_op "dbuf_store_u64_le")))
+        (if (bce_prove_in_bounds_rec (inout c) s ds_op a0 a1 dw_w false)
           (then
             (let (w _) (record_dbuf (inout c) u8s))
             (set! c used_string_h true)
@@ -10372,7 +10418,7 @@
         (if (get c has_err) (then (return false)))
         (let (w ect) (rt_ctype (inout c) ety))
         (let (1 tmp) (dbuf_new U8 64))
-        (if (bce_prove_in_bounds (inout c) a0 a1 1 false)
+        (if (bce_prove_in_bounds_rec (inout c) s "slice_set" a0 a1 1 false)
           (then
             (let (w _) (record_slice (inout c) ect true))
             (buf_push_str (inout tmp) "(")
@@ -10714,7 +10760,9 @@
         (if (get c has_err) (then (return false)))
         (let (w ety) (get di elem_val))
         (let (w ect) (rt_ctype (inout c) ety))
-        (let (w br_in_b) (bce_prove_in_bounds (inout c) a0 a1 1 false))
+        (var br_op Str "dbuf_borrow_read")
+        (if is_br_mut (then (assign br_op "dbuf_borrow_mut")))
+        (let (w br_in_b) (bce_prove_in_bounds_rec (inout c) s br_op a0 a1 1 false))
         (var ak U32 6)
         (if is_br_mut (then (assign ak 5)))
         (let (w from) (dbuf_len (field c locals)))
@@ -11865,6 +11913,8 @@
     (set! c anf_exp no_exp)
     (bce_reset_fn (inout c))
     (let (w fi) (find_fn (read c) name))
+    (set! c cur_fn_idx fi)
+    (set! c cur_fn_sp name)
     (let (w sig) (dbuf_get (field c fns) fi))
     (let (w pstart) (get sig pstart))
     (let (w plen) (get sig plen))
@@ -12091,4 +12141,6 @@
     (buf_push_str (inout fb) "}\n\n")
     (buf_push_buf (inout (field c bodies_c)) (read fb))
     (dbuf_free fb)
+    (set! c cur_fn_idx (none_id))
+    (set! c cur_fn_sp 0)
     (return true)))
