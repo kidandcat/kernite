@@ -28,11 +28,12 @@ Open `http://127.0.0.1:8080/` in a browser. Every path is relative (`./`), so th
 
 ## Contents
 
-- `index.html` — Semantic HTML5 document (English)
-- `styles.css` — Self-contained monograph stylesheet (fluid type, container-query table, themed browser surfaces)
-- `copy.js` — Progressive enhancement for code copy buttons (Invoker Commands + click fallback)
-- `fonts/` — Self-hosted Archivo, Public Sans, and Commit Mono `.woff2` files (~83 KB total) + `OFL-LICENSES.txt`
-- `favicon.svg` — Geometric mineral-cleavage monogram
-- `og-card.png` — 1200×630 Open Graph preview image
-- `.nojekyll` — Disables Jekyll processing on GitHub Pages
-- `Caddyfile.example` — Ready-to-use Caddy config with strict CSP and cache headers
+- `index.html`: the page (English, no build step)
+- `style.css`: all styles. Colour carries meaning: gold is erased (`0`), pink is linear (`1`), blue is borrowed (`read`/`inout`), green is proved
+- `crystal.js`: the hero crystal, a WebGL thin section with computed interference colours that turns on scroll
+- `crystal.webp`: still of the same crystal, shown without JavaScript or WebGL
+- `copy.js`: copy buttons for code blocks
+- `fonts/`: Piazzolla, Geologica and Commit Mono (`.woff2`) with `OFL-LICENSES.txt`
+- `favicon.svg`, `og-card.png`: icon and 1200×630 social card
+- `.nojekyll`: disables Jekyll on GitHub Pages
+- `Caddyfile.example`: Caddy config with a strict CSP (no inline scripts or styles) and cache headers

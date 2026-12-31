@@ -1,618 +1,331 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kernite — Zero-Runtime Systems Language for AI Agents</title>
-  <meta name="description" content="Self-hosted systems programming language designed for AI agents: QTT linear resources, MVS borrow exclusivity, erased dependent proofs, machine-readable BCE contracts, and strict zero-runtime ISO C99 output.">
-  <meta property="og:title" content="Kernite — Zero-Runtime Systems Language for AI Agents">
-  <meta property="og:description" content="QTT linearity + MVS exclusivity + erased proofs + BCE exposed as JSON contracts, compiling to strict ISO C99 with zero GC, zero RC, and 0 leaks.">
-  <meta property="og:type" content="website">
-  <meta property="og:image" content="./og-card.png">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Kernite — Zero-Runtime Systems Language for AI Agents">
-  <meta name="twitter:description" content="Self-hosted compiler written in Kernite emitting strict ISO C99 with zero runtime overhead.">
-  <meta name="twitter:image" content="./og-card.png">
-  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="./fonts/archivo-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="./fonts/commit-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css">
-  <script defer src="./copy.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kernite: a systems language for AI agents that compiles to plain C99</title>
+<meta name="description" content="Kernite is a self-hosted systems language designed for AI agents. Linear types and erased proofs check the program; strict ISO C99 comes out, with no garbage collector, reference counting or runtime library.">
+<meta name="theme-color" content="#0b0a0d">
+<meta property="og:title" content="Kernite: proofs go in, plain C comes out">
+<meta property="og:description" content="A self-hosted systems language designed for AI agents. Linear types, erased proofs, strict ISO C99.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="./og-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<link rel="preload" href="./fonts/piazzolla-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="./fonts/geologica-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./style.css">
+<script defer src="./crystal.js"></script>
+<script defer src="./copy.js"></script>
 </head>
 <body>
-  <a href="#main-heading" class="skip-link visually-hidden">Skip to main content</a>
+<a class="skip" href="#main">Skip to content</a>
 
-  <header class="site-header">
-    <div class="wrap header-inner">
-      <a href="#top" class="brand">
-        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
-          <rect width="32" height="32" rx="4" fill="#121619"/>
-          <polygon points="8,6 13,6 13,14.5 21.5,6 26,6 16.6,15.4 26,26 21,26 13,17.2 13,26 8,26" fill="#EDF0F2"/>
-          <polygon points="16.6,15.4 21.5,6 26,6 19.6,12.5" fill="#7CC5B3"/>
-          <polygon points="13,17.2 21,26 26,26 16.6,15.4" fill="#0B5D4B"/>
-        </svg>
-        <span>Kernite</span>
-        <span class="brand-meta">v0.13.0 · MIT</span>
-      </a>
-      <nav class="site-nav" aria-label="Primary">
-        <ul>
-          <li><a href="#why-agents">For agents</a></li>
-          <li><a href="#bce">BCE contracts</a></li>
-          <li><a href="#linearity">Linearity</a></li>
-          <li><a href="#production">In production</a></li>
-          <li><a href="#tcb">TCB &amp; limits</a></li>
-          <li><a href="#quickstart">Quick start</a></li>
-          <li><a href="https://github.com/kidandcat/kernite" class="nav-gh">GitHub</a></li>
-        </ul>
-      </nav>
-    </div>
+<div class="hero">
+  <div class="crystal" data-crystal></div>
+  <header class="top">
+    <a class="brand" href="./"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><polygon points="4,30 9,2 14,30"/><polygon points="12,16 27,2 17,19"/><polygon points="16,20 29,30 14,24"/></svg>Kernite</a>
+    <nav aria-label="Main">
+      <a href="#agents">Agents</a>
+      <a href="#bounds">Bounds checks</a>
+      <a href="#used">In use</a>
+      <a href="#limits">Limits</a>
+      <a href="https://github.com/kidandcat/kernite">GitHub</a>
+    </nav>
   </header>
+  <div class="hero-text">
+    <h1>Proofs go&nbsp;in.<br>Plain&nbsp;C comes&nbsp;out.</h1>
+    <p>Kernite is a self-hosted systems language designed for AI agents to write. Linear types and erased proofs check the program. What ships is strict ISO&nbsp;C99, with no garbage collector, no reference counting and no runtime library.</p>
+    <div class="cta">
+      <a class="btn" href="#start">Build it from source</a>
+      <a class="lnk" href="https://github.com/kidandcat/kernite/blob/master/AGENTS.md">Read AGENTS.md</a>
+    </div>
+  </div>
+</div>
 
-  <main id="top">
-    <section class="hero">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <h1 id="main-heading" tabindex="-1">A systems language built for AI agents, compiled to strict zero-runtime C99.</h1>
-          <p class="hero-lead">
-            Kernite pairs Quantitative Type Theory (<code>0</code>, <code>1</code>, <code>&omega;</code>) linear resources and Mutable Value Semantics (<code>read</code>, <code>inout</code>) with erased dependent proofs over <code>Nat</code>, <code>U32</code>, and <code>U64</code>. Its self-hosted compiler (<code>kern</code>) emits dependency-free ISO C99 with zero garbage collector, zero reference counting, and deterministic diagnostics.
-          </p>
-          <div class="hero-actions">
-            <a href="#quickstart" class="btn btn-primary">Bootstrap in 8 seconds</a>
-            <a href="https://github.com/kidandcat/kernite" class="btn btn-secondary">View repository</a>
-            <a href="https://github.com/kidandcat/kernite/blob/master/AGENTS.md" class="btn btn-quiet">Read AGENTS.md</a>
-          </div>
+<main id="main">
+<section class="dark erase" aria-labelledby="h-erase">
+  <div class="wrap">
+    <h2 id="h-erase">Everything marked <span class="z">0</span> is gone before the C is written</h2>
+    <div class="plate">
+      <p class="plate-h">Each line of source, with the C it becomes underneath in grey.</p>
+      <ol><li class="keep"><code class="src"><span class="p">(</span><b>fn</b> set_pixel</code><i aria-hidden="true"></i><code class="out"><b>void</b> set_pixel(</code></li>
+<li class="gone"><code class="src">  <span class="p">(</span><b>params</b> <span class="z"><span class="p">(</span>0 n Nat<span class="p">)</span></span></code><i aria-hidden="true"></i><code class="out"><span class=vh>erased</span></code></li>
+<li class="borrow"><code class="src">    <span class="p">(</span><span class="b">inout</span> buf <span class="p">(</span>Array n U8<span class="p">)</span><span class="p">)</span></code><i aria-hidden="true"></i><code class="out">    uint8_t* <span class="b">restrict</span> buf,</code></li>
+<li class="keep"><code class="src">    <span class="p">(</span>w idx Nat<span class="p">)</span></code><i aria-hidden="true"></i><code class="out">    uint32_t idx,</code></li>
+<li class="gone"><code class="src">    <span class="z"><span class="p">(</span>0 h_ok <span class="p">(</span>Lt idx n<span class="p">)</span><span class="p">)</span></span></code><i aria-hidden="true"></i><code class="out"><span class=vh>erased</span></code></li>
+<li class="keep"><code class="src">    <span class="p">(</span>w val U8<span class="p">)</span><span class="p">)</span></code><i aria-hidden="true"></i><code class="out">    uint8_t val) {</code></li>
+<li class="none"><code class="src">  <span class="p">(</span><b>ret</b> Unit<span class="p">)</span></code><i aria-hidden="true"></i><code class="out"></code></li>
+<li class="none"><code class="src">  <span class="p">(</span><b>body</b></code><i aria-hidden="true"></i><code class="out"></code></li>
+<li class="keep"><code class="src">    <span class="p">(</span>arr_set buf idx val <span class="z">h_ok</span><span class="p">)</span><span class="p">)</span><span class="p">)</span></code><i aria-hidden="true"></i><code class="out">    buf[idx] = val; }</code></li>
+</ol>
+    </div>
+    <p class="under">The buffer length and the proof that <code>idx &lt; n</code> exist only for the checker. To call <code>set_pixel</code> you have to supply that proof, so the store needs no bounds check. The C is the compiler’s output, with line breaks added to line up with the source.</p>
 
-          <dl class="spec-strip">
-            <div>
-              <dt>C99 seed fixed point</dt>
-              <dd>3,341,949 B<span class="spec-sub">stage1 == stage2 == stage3 == bootstrap/kernc.c</span></dd>
-            </div>
-            <div>
-              <dt>Self-hosted toolchain</dt>
-              <dd>40,575 LOC<span class="spec-sub">14 modules in selfhost/ (kern, lsp, fmt, mod)</span></dd>
-            </div>
-            <div>
-              <dt>Pure standard library</dt>
-              <dd>43,221 LOC<span class="spec-sub">38 modules, 0 third-party C dependencies</span></dd>
-            </div>
-            <div>
-              <dt>Verified suite (master)</dt>
-              <dd>115 / 115 OK<span class="spec-sub">-O2 &amp; ASan+UBSan, 130/130 fail-tests, 0 leaks</span></dd>
-            </div>
-          </dl>
-        </div>
+    <p class="modes-h">The markers are multiplicities from Quantitative Type Theory. Borrowing follows mutable value semantics.</p>
+    <dl class="modes">
+      <div class="m-z"><dt><code>0</code></dt><dd>Checked, then erased. Sizes, indices, proofs.</dd></div>
+      <div class="m-l"><dt><code>1</code></dt><dd>Used exactly once on every path. Buffers, files, sockets, thread handles.</dd></div>
+      <div class="m-b"><dt><code>read</code> <code>inout</code></dt><dd>Borrowed for one call. An <code>inout</code> becomes a <code>restrict</code> pointer.</dd></div>
+      <div class="m-w"><dt><code>w</code></dt><dd>An ordinary value. Copy it as often as you like.</dd></div>
+    </dl>
+  </div>
+</section>
 
-        <div class="hero-platen">
-          <figure class="platen platen-wrap copyable">
-            <div class="platen-stack">
-              <div class="platen-pane">
-                <div class="code-head">
-                  <figcaption id="cap-set-pixel-kn">examples/set_pixel.kn</figcaption>
-                  <span class="code-head-tag">0-multiplicity proof</span>
-                </div>
-                <pre role="region" aria-labelledby="cap-set-pixel-kn" tabindex="0"><code>(<span class="kw">fn</span> set_pixel
-  (<span class="kw">params</span> (<span class="pr">0 n Nat</span>)             <span class="cm">; erased</span>
-    (<span class="md">inout</span> buf (<span class="ty">Array</span> n <span class="ty">U8</span>))    <span class="cm">; restrict ptr</span>
-    (<span class="md">w</span> idx <span class="ty">Nat</span>)
-    (<span class="pr">0 h_ok (Lt idx n)</span>)         <span class="cm">; erased</span>
-    (<span class="md">w</span> val <span class="ty">U8</span>))
-  (<span class="kw">ret</span> <span class="ty">Unit</span>)
-  (<span class="kw">body</span>
-    (<span class="kw">arr_set</span> buf idx val <span class="pr">h_ok</span>)))
+<section class="dark pipe" aria-labelledby="h-pipe">
+  <div class="wrap">
+    <h2 id="h-pipe">What survives the compiler</h2>
+    <figure class="strands">
+      <figcaption class="vh">Diagram. Values and borrows run from source to C99. Linear resources are proved to be released once and become ordinary values. Proofs are erased before C is written. Bounds checks that the compiler can prove unnecessary are removed; the rest become KN_TRAP calls.</figcaption>
+      <ul class="s-in" aria-hidden="true"><li>Values <code>w</code></li><li class="b">Borrows <code>read</code> <code>inout</code></li><li class="l">Resources <code>1</code></li><li class="z">Proofs <code>0</code></li><li class="t">Bounds checks</li></ul>
+      <div class="s-mid">
+        <ol class="s-st" aria-hidden="true"><li>Parse</li><li>Check</li><li>Bounds pass</li><li>Write C99</li></ol>
+        <svg viewBox="0 0 1180 264" preserveAspectRatio="none" class="hz" aria-hidden="true"><polygon class="s-w" points="0,31 1180,31 1180,49 0,49"/><polygon class="s-b" points="0,77 1180,77 1180,95 0,95"/><polygon class="s-l" points="0,123 519.2,123 519.2,141 0,141"/><polygon class="s-w" points="519.2,123 1180,123 1180,141 519.2,141"/><polygon class="s-z" points="0,169 539.2,169 1024.4,178 539.2,187 0,187"/><polygon class="s-t" points="0,215 579.2,215 882.4000000000001,224 579.2,233 0,233"/><polygon class="s-t2" points="802.4000000000001,222.5 1180,222.5 1180,225.5 802.4000000000001,225.5"/><line class="st" x1="236.0" x2="236.0" y1="10" y2="254"/><line class="st" x1="519.2" x2="519.2" y1="10" y2="254"/><line class="st" x1="802.4000000000001" x2="802.4000000000001" y1="10" y2="254"/><line class="st" x1="1038.4" x2="1038.4" y1="10" y2="254"/></svg><svg viewBox="0 0 336 540" preserveAspectRatio="xMidYMid" class="v" aria-hidden="true"><polygon class="s-w" points="13,0 13,540 31,540 31,0"/><polygon class="s-b" points="49,0 49,540 67,540 67,0"/><polygon class="s-l" points="85,0 85,237.6 103,237.6 103,0"/><polygon class="s-w" points="85,237.6 85,540 103,540 103,237.6"/><polygon class="s-z" points="121,0 121,257.6 130,461.2 139,257.6 139,0"/><polygon class="s-t" points="157,0 157,297.6 166,447.20000000000005 175,297.6 175,0"/><polygon class="s-t2" points="164.5,367.20000000000005 164.5,540 167.5,540 167.5,367.20000000000005"/><line class="st" x1="0" x2="190" y1="108.0" y2="108.0"/><line class="st" x1="0" x2="190" y1="237.6" y2="237.6"/><line class="st" x1="0" x2="190" y1="367.20000000000005" y2="367.20000000000005"/><line class="st" x1="0" x2="190" y1="475.2" y2="475.2"/><text class="stn" x="202" y="113.0">Parse</text><text class="stn" x="202" y="242.6">Check</text><text class="stn" x="202" y="372.20000000000005">Bounds pass</text><text class="stn" x="202" y="480.2">Write C99</text></svg>
+      </div>
+      <ul class="s-out" aria-hidden="true"><li>plain C values</li><li class="b"><code>restrict</code> pointers</li><li>freed exactly once</li><li class="z">nothing</li><li class="t"><code>KN_TRAP()</code> if unproved</li></ul>
+    </figure>
 
-(<span class="kw">fn</span> set_checked
-  (<span class="kw">params</span> (<span class="md">w</span> n <span class="ty">Nat</span>) (<span class="md">inout</span> buf (<span class="ty">Array</span> n <span class="ty">U8</span>))
-          (<span class="md">w</span> idx <span class="ty">Nat</span>) (<span class="md">w</span> val <span class="ty">U8</span>))
-  (<span class="kw">ret</span> <span class="ty">Bool</span>)
-  (<span class="kw">body</span>
-    (<span class="kw">var</span> ok <span class="ty">Bool</span> false)
-    (<span class="kw">if_lt</span> (<span class="pr">h</span> idx n)
-      (<span class="kw">then</span>
-        (set_pixel n (<span class="md">inout</span> buf) idx <span class="pr">h</span> val)
-        (<span class="kw">assign</span> ok true))
-      (<span class="kw">else</span>))
-    (<span class="kw">return</span> ok)))</code></pre>
-              </div>
-              <div class="platen-pane">
-                <div class="code-head">
-                  <figcaption id="cap-set-pixel-c">./kern emit-c examples/set_pixel.kn</figcaption>
-                  <span class="copy">
-                    <button type="button" class="copy-button" command="--copy" commandfor="code-set-pixel-c" aria-label="Copy emitted C99 code">
-                      <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                        <rect x="5" y="5" width="8.5" height="8.5" rx="1"/>
-                        <path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/>
-                      </svg>
-                      <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                        <path d="M3 8.5l3.2 3.2L13 4.8"/>
-                      </svg>
-                    </button>
-                    <span class="tip" role="status"></span>
-                  </span>
-                </div>
-                <pre role="region" aria-labelledby="cap-set-pixel-c" tabindex="0"><code id="code-set-pixel-c"><span class="cm">/* Generated by kernc. Erased (multiplicity 0) terms and all proofs are gone.
-   No heap, no GC, no reference counting, no external runtime library. */</span>
-#include &lt;stdint.h&gt;
-#include &lt;stdbool.h&gt;
+    <div class="self">
+      <div class="self-t">
+        <h3>It compiles itself, bit for bit</h3>
+        <p>The compiler is 40,575 lines of Kernite, with a 43,221-line standard library that links no third-party C. The repository carries its own C99 output as a seed. Each stage builds the next, and all four files come out the same: 3,341,949 bytes.</p>
+      </div>
+      <table class="hashes"><caption class="vh">SHA-256 of the seed and each compiler stage</caption><tbody><tr><th scope="row">bootstrap/kernc.c</th><td>checked in</td><td class="hash">c4d62bc7977553bc1a503ac2e0b5bc84<wbr>d470b6dbeba4d318e4662a5dd107ca16</td></tr><tr><th scope="row">build/stage1.c</th><td>written by the seed</td><td class="hash">c4d62bc7977553bc1a503ac2e0b5bc84<wbr>d470b6dbeba4d318e4662a5dd107ca16</td></tr><tr><th scope="row">build/stage2.c</th><td>written by stage 1</td><td class="hash">c4d62bc7977553bc1a503ac2e0b5bc84<wbr>d470b6dbeba4d318e4662a5dd107ca16</td></tr><tr><th scope="row">build/stage3.c</th><td>written by stage 2</td><td class="hash">c4d62bc7977553bc1a503ac2e0b5bc84<wbr>d470b6dbeba4d318e4662a5dd107ca16</td></tr></tbody></table>
+    </div>
+    <ul class="facts">
+      <li><strong>115/115</strong> test groups pass at <code>-O2</code>, and again under ASan and UBSan</li>
+      <li><strong>130/130</strong> programs that should be rejected are rejected</li>
+      <li><strong>0</strong> warnings from strict C99 flags with <code>-Werror</code></li>
+      <li><strong>0</strong> leaks reported by <code>leaks --atExit</code></li>
+    </ul>
+  </div>
+</section>
 
-<span class="ty">void</span> set_pixel(<span class="ty">uint8_t</span>* <span class="kw">restrict</span> buf, <span class="ty">uint32_t</span> idx, <span class="ty">uint8_t</span> val) {
-    buf[idx] = val;
-}
+<section class="light agents" id="agents" aria-labelledby="h-agents">
+  <div class="wrap">
+    <div class="lead">
+      <h2 id="h-agents">Errors written for the thing that has to fix them</h2>
+      <p>An agent works in a loop: write, check, repair. Kernite’s checker answers with a stable code, an exact range, the missing fact and an expression that supplies it. Here is one full turn, run against the current compiler.</p>
+    </div>
+    <ol class="loop">
+      <li><p>The function promises <code>(no_trap)</code>, but nothing says <code>i</code> is in range.</p><figure class="code ">
+  <figcaption id="code-1-t"><span>sample.kn</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-1-t"><code id="code-1"><span class="p">(</span><b>fn</b> sample_at
+  <span class="p">(</span><b>params</b> <span class="p">(</span><span class="b">read</span> buf <span class="p">(</span>DynBuf U32<span class="p">)</span><span class="p">)</span> <span class="p">(</span>w i U32<span class="p">)</span><span class="p">)</span>
+  <span class="p">(</span><b>ret</b> U32<span class="p">)</span>
+  <span class="p">(</span><b>no_trap</b><span class="p">)</span>
+  <span class="p">(</span><b>body</b>
+    <span class="p">(</span><b>return</b> <span class="e"><span class="p">(</span>dbuf_get buf i<span class="p">)</span></span><span class="p">)</span><span class="p">)</span><span class="p">)</span></code></pre>
+</figure></li>
+      <li><p>The report names the reason, the condition it needs and a fix.</p><figure class="code ">
+  <figcaption id="code-2-t"><span>kern check --bce-report --json sample.kn</span><span class="note">exit 1, abridged</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-2-t"><code id="code-2"><span class="d">"code"</span>: <span class="e">"E0505"</span>,
+<span class="d">"title"</span>: "trap remains inside no_trap",
+<span class="d">"range"</span>: <span class="p">{</span><span class="d">"start"</span>: <span class="p">{</span><span class="d">"line"</span>: 6, <span class="d">"col"</span>: 13<span class="p">}</span>, …<span class="p">}</span>,
+…
+<span class="d">"op"</span>: "dbuf_get", <span class="d">"place"</span>: "buf", <span class="d">"index"</span>: "i",
+<span class="d">"status"</span>: "kept",
+<span class="d">"reason"</span>: <span class="h">"no_upper_bound"</span>,
+<span class="d">"need"</span>: <span class="h">"(lt32 i (dbuf_len buf))"</span>,
+<span class="d">"fix"</span>: <span class="h">"(if (lt32 i (dbuf_len buf)) (then ...))"</span></code></pre>
+</figure></li>
+      <li><p>The agent adds the test. The check disappears from the C.</p><div class="pair"><figure class="code ">
+  <figcaption id="code-3-t"><span>sample.kn, repaired</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-3-t"><code id="code-3">  <span class="p">(</span><b>body</b>
+    <span class="h"><span class="p">(</span><b>if</b> <span class="p">(</span>lt32 i <span class="p">(</span>dbuf_len buf<span class="p">)</span><span class="p">)</span></span>
+      <span class="h"><span class="p">(</span><b>then</b></span> <span class="p">(</span><b>return</b> <span class="p">(</span>dbuf_get buf i<span class="p">)</span><span class="p">)</span><span class="h"><span class="p">)</span><span class="p">)</span></span>
+    <span class="p">(</span><b>return</b> 0<span class="p">)</span><span class="p">)</span><span class="p">)</span></code></pre>
+</figure><figure class="code ">
+  <figcaption id="code-4-t"><span>kern check --bce-report sample.kn</span><span class="note">exit 0</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-4-t"><code id="code-4">sample.kn:7:21: <span class="o">elided</span> fn=sample_at op=dbuf_get
+kind=index place=buf index=i
+bce_report: elided=1 kept=0
+<span class="o">ok: sample.kn</span></code></pre>
+</figure></div></li>
+    </ol>
+    <div class="agent-notes">
+      <p><strong>One pass, many errors.</strong> <code>kern check --json</code> reports up to 20 broken functions at a time, with expected and found types and spelling suggestions.</p>
+      <p><strong>One way to write it.</strong> Every form is an S-expression, conversions are explicit, and <code>kern fmt</code> settles the layout.</p>
+      <p><strong>Tools it can call.</strong> <code>kern sig</code>, <code>kern doc</code> and <code>kern explain</code> answer questions from the terminal. An LSP and an <a href="https://github.com/kidandcat/kernite/blob/master/tools/kernc_mcp.py">MCP server</a> come with the compiler.</p>
+      <p><strong>Docs that fit in context.</strong> Start an agent with <a href="https://github.com/kidandcat/kernite/blob/master/AGENTS.md">AGENTS.md</a> or <a href="https://github.com/kidandcat/kernite/blob/master/llms.txt">llms.txt</a>.</p>
+    </div>
+  </div>
+</section>
 
-<span class="ty">bool</span> set_checked(<span class="ty">uint32_t</span> n, <span class="ty">uint8_t</span>* <span class="kw">restrict</span> buf, <span class="ty">uint32_t</span> idx, <span class="ty">uint8_t</span> val) {
-    <span class="ty">bool</span> ok = false;
-    <span class="kw">if</span> (idx &lt; n) {
-        set_pixel(buf, idx, val);
-        ok = true;
-    } <span class="kw">else</span> {
-    }
-    <span class="kw">return</span> ok;
+<section class="dark bounds" id="bounds" aria-labelledby="h-bounds">
+  <div class="wrap">
+    <div class="lead">
+      <h2 id="h-bounds">Know which bounds checks are left, and forbid them</h2>
+      <p>Most compilers remove bounds checks silently, and put them back just as silently after an edit. Kernite lists every one, says why it stayed, and lets a function refuse to compile if any remain.</p>
+    </div>
+    <div class="bce">
+      <figure class="code ">
+  <figcaption id="code-5-t"><span>kernite3d/src/skin_auto.kn</span><span class="note">line 135</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-5-t"><code id="code-5"><span class="p">(</span><b>fn</b> k3d_skin_pose_blend
+  <span class="p">(</span><b>params</b> <span class="p">(</span><span class="b">read</span> a SkinPose<span class="p">)</span> <span class="p">(</span><span class="b">read</span> b SkinPose<span class="p">)</span>
+          <span class="p">(</span>w alpha F32<span class="p">)</span> <span class="p">(</span><span class="b">inout</span> out SkinPose<span class="p">)</span><span class="p">)</span>
+  <span class="p">(</span><b>ret</b> Unit<span class="p">)</span>
+  <span class="h"><span class="p">(</span><b>no_trap</b><span class="p">)</span></span>
+  <span class="p">(</span><b>body</b>
+    <span class="p">(</span><b>let</b> <span class="p">(</span>w t<span class="p">)</span> <span class="p">(</span>f32_clamp alpha 0.0 1.0<span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>set!</b> out root_pos
+      <span class="p">(</span>vec3f_lerp <span class="p">(</span>get a root_pos<span class="p">)</span> <span class="p">(</span>get b root_pos<span class="p">)</span> t<span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>let</b> <span class="p">(</span>w na<span class="p">)</span> <span class="p">(</span>dbuf_len <span class="p">(</span>field a local_rot<span class="p">)</span><span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>let</b> <span class="p">(</span>w nb<span class="p">)</span> <span class="p">(</span>dbuf_len <span class="p">(</span>field b local_rot<span class="p">)</span><span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>let</b> <span class="p">(</span>w no<span class="p">)</span> <span class="p">(</span>dbuf_len <span class="p">(</span>field out local_rot<span class="p">)</span><span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>var</b> n U32 na<span class="p">)</span>
+    <span class="p">(</span><b>if</b> <span class="p">(</span>lt32 nb n<span class="p">)</span> <span class="p">(</span><b>then</b> <span class="p">(</span><b>assign</b> n nb<span class="p">)</span><span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>if</b> <span class="p">(</span>lt32 no n<span class="p">)</span> <span class="p">(</span><b>then</b> <span class="p">(</span><b>assign</b> n no<span class="p">)</span><span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span><b>for</b> <span class="p">(</span>i 0..n<span class="p">)</span>
+      <span class="p">(</span><b>let</b> <span class="p">(</span>w qa<span class="p">)</span> <span class="o"><span class="p">(</span>dbuf_get <span class="p">(</span>field a local_rot<span class="p">)</span> i<span class="p">)</span></span><span class="p">)</span>
+      <span class="p">(</span><b>let</b> <span class="p">(</span>w qb<span class="p">)</span> <span class="o"><span class="p">(</span>dbuf_get <span class="p">(</span>field b local_rot<span class="p">)</span> i<span class="p">)</span></span><span class="p">)</span>
+      <span class="o"><span class="p">(</span>dbuf_set <span class="p">(</span>field out local_rot<span class="p">)</span> i</span>
+        <span class="p">(</span>quatf_slerp qa qb t<span class="p">)</span><span class="o"><span class="p">)</span></span><span class="p">)</span><span class="p">)</span><span class="p">)</span></code></pre>
+</figure>
+      <div class="bce-r">
+        <figure class="code ">
+  <figcaption id="code-6-t"><span>The loop, as emitted</span><span class="note">0 KN_TRAP</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-6-t"><code id="code-6"><b>const</b> uint32_t for_end = n;
+<b>for</b> (uint32_t i = 0u; i &lt; for_end; i++) {
+    Quatf qa = <span class="o">((&amp;a-&gt;local_rot)-&gt;data[i])</span>;
+    Quatf qb = <span class="o">((&amp;b-&gt;local_rot)-&gt;data[i])</span>;
+    Quatf knu__anf3178 = quatf_slerp(qa, qb, t);
+    <span class="o">(&amp;out-&gt;local_rot)-&gt;data[i]</span> = knu__anf3178;
 }</code></pre>
-              </div>
-            </div>
-            <div class="platen-foot">
-              <span><strong>0</strong> heap · <strong>0</strong> proof symbols · <strong>0</strong> KN_TRAP</span>
-              <span>-std=c99 -Wall -Wextra -Wconversion -pedantic -Werror</span>
-            </div>
-          </figure>
-        </div>
+</figure>
+        <figure class="code ">
+  <figcaption id="code-7-t"><span>What the report says about it</span><span class="note">3 of 3 elided</span></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-7-t"><code id="code-7">149:19  <span class="o">elided</span>  dbuf_get  (field a local_rot)    i
+150:19  <span class="o">elided</span>  dbuf_get  (field b local_rot)    i
+151:7   <span class="o">elided</span>  dbuf_set  (field out local_rot)  i</code></pre>
+</figure>
+        <p>This is the skeletal pose blend from Kernite3D. The loop runs to the shortest of the three lengths, so all three accesses are proved in range. Over seven runs the median went from 466.65 to 456.90&nbsp;ms, a 2.09% gain. The larger benefit is that a later edit can’t bring a check back unnoticed: the build fails with <code>E0505</code>.</p>
       </div>
-    </section>
+    </div>
+    <dl class="contracts">
+      <div><dt><code>--bce-report</code></dt><dd>Lists each site as text or JSON, with one of ten reasons when a check is kept.</dd></div>
+      <div><dt><code>(no_trap)</code></dt><dd>Rejects any trap left in a function or block, including in whatever it calls, defers or spawns.</dd></div>
+      <div><dt><code>(requires (lt32 i (dbuf_len b)))</code></dt><dd>Moves the obligation to the caller, and is proved at every call site.</dd></div>
+    </dl>
+  </div>
+</section>
 
-    <section class="band" id="why-agents">
-      <div class="wrap">
-        <div class="section-intro">
-          <h2 id="h-agents">Designed around how coding agents actually reason and iterate</h2>
-          <p>
-            Most systems languages optimize for human typing ergonomics—implicit coercions, macro DSLs, hidden lifetimes, and optimizer heuristics that silently decide whether a bounds check disappears. Coding agents need the opposite: unambiguous grammar, fast structured feedback, and explicit contracts they can repair in one pass.
-          </p>
-        </div>
+<section class="light trade" aria-labelledby="h-trade">
+  <div class="wrap two">
+    <div class="trade-t">
+      <h2 id="h-trade">Structs can’t hold references</h2>
+      <p>Kernite uses mutable value semantics: you can lend a value to a call, but you can’t store the loan. That keeps lifetimes out of the language. There is no <code>'a</code> to thread through ten callers when one field changes, and a function can be checked by reading its signature.</p>
+      <p>In return, graphs, trees and scenes can’t be built from pointers. You put nodes in a linear <code>DynBuf</code> and refer to them by <code>U32</code> index, as many game engines already do.</p>
+      <p>An index also carries less information than a reference. The compiler checks that it is in range. It won’t notice if the slot has since been reused for something else.</p>
+    </div>
+    <div class="trade-c">
+      <svg class="arena" viewBox="0 0 560 150" role="img" aria-label="Five nodes in one contiguous buffer. Each node stores the index of its parent.">
+        <g class="cells"><rect x="4" y="84" width="104" height="46"/><text x="16" y="112">0</text><text class="pp" x="98" y="112" text-anchor="end">root</text><rect x="116" y="84" width="104" height="46"/><text x="128" y="112">1</text><text class="pp" x="210" y="112" text-anchor="end">↑ 0</text><rect x="228" y="84" width="104" height="46"/><text x="240" y="112">2</text><text class="pp" x="322" y="112" text-anchor="end">↑ 0</text><rect x="340" y="84" width="104" height="46"/><text x="352" y="112">3</text><text class="pp" x="434" y="112" text-anchor="end">↑ 1</text><rect x="452" y="84" width="104" height="46"/><text x="464" y="112">4</text><text class="pp" x="546" y="112" text-anchor="end">↑ 1</text></g>
+        <g class="arcs"><path d="M168 80 C150 46 90 46 66 78"/><path d="M280 80 C250 8 80 8 50 78"/><path d="M392 80 C370 40 210 40 184 78"/><path d="M504 80 C470 4 210 4 176 78"/></g>
+      </svg>
+      <figure class="code ">
+  <figcaption id="code-8-t"><span>A tree without pointers</span><span class="note">1 check elided, 0 kept</span><button type="button" class="copy" data-copy="code-8" aria-label="Copy arena example">Copy</button></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-8-t"><code id="code-8"><span class="p">(</span><b>struct</b> Node <span class="p">(</span>parent U32<span class="p">)</span> <span class="p">(</span>value U32<span class="p">)</span><span class="p">)</span>
+<span class="p">(</span><b>struct</b> Arena <span class="l">linear</span> <span class="p">(</span>nodes <span class="p">(</span>DynBuf Node<span class="p">)</span><span class="p">)</span><span class="p">)</span>
 
-        <div class="split">
-          <ul class="ledger-list" role="list">
-            <li>
-              <h3>Zero syntactic or semantic ambiguity</h3>
-              <p>
-                Every form is a regular S-expression with automatic left-to-right A-Normal Form flattening for nested calls, explicit <code>(cast T x)</code> / <code>(fits T x)</code> numeric conversions (no implicit widening or narrowing), global module prefixes, and canonical AST-verified formatting (<code>kern fmt</code>). Misleading-indentation checks (<code>W0001</code>) even caught a real enemy cooldown logic bug inside a game codebase.
-              </p>
-            </li>
-            <li>
-              <h3>Multi-error JSON diagnostics in one pass</h3>
-              <p>
-                <code>kern check --json</code> reports up to 20 broken <code>fn</code> bodies per invocation with stable codes (<code>E0001</code>&ndash;<code>E0901</code>, <code>W0001</code>), 1-based line/column ranges, <code>expected</code>/<code>found</code> fields, Levenshtein spelling suggestions, and actionable fix hints. Parsing and checking stay fast enough for tight agent edit&ndash;check loops (single modules check in ~17&nbsp;ms; the compiler itself checks in tens of milliseconds).
-              </p>
-            </li>
-            <li>
-              <h3>Built-in inspection, LSP, and zero-dependency MCP</h3>
-              <p>
-                <code>kern sig</code> and <code>kern doc</code> print exact parameter modes (<code>0</code>, <code>1</code>, <code>w</code>, <code>read</code>, <code>inout</code>) even when the file fails to type-check. <code>kern explain &lt;CODE&gt;</code> documents repair patterns. Built-in <code>kern lsp</code> and <code>tools/kernc_mcp.py</code> expose check, sig, doc, explain, fmt, build, and test directly to agent harnesses alongside <code>AGENTS.md</code> and <code>llms.txt</code>.
-              </p>
-            </li>
-          </ul>
+<span class="p">(</span><b>fn</b> arena_set_val
+  <span class="p">(</span><b>params</b> <span class="p">(</span><span class="b">inout</span> a Arena<span class="p">)</span> <span class="p">(</span>w idx U32<span class="p">)</span> <span class="p">(</span>w v U32<span class="p">)</span><span class="p">)</span>
+  <span class="p">(</span><b>ret</b> Unit<span class="p">)</span>
+  <span class="p">(</span><b>body</b>
+    <span class="p">(</span><b>if</b> <span class="p">(</span>lt32 idx <span class="p">(</span>dbuf_len <span class="p">(</span>field a nodes<span class="p">)</span><span class="p">)</span><span class="p">)</span>
+      <span class="p">(</span><b>then</b>
+        <span class="p">(</span><b>set!</b> <span class="p">(</span>at <span class="p">(</span>field a nodes<span class="p">)</span> idx<span class="p">)</span> value v<span class="p">)</span><span class="p">)</span><span class="p">)</span><span class="p">)</span><span class="p">)</span>
 
-          <figure class="platen platen-wrap copyable">
-            <div class="code-head">
-              <figcaption id="cap-json-diag">kern check --json --bce-report tests/fail/notrap_block_defer_oob.kn</figcaption>
-              <span class="copy">
-                <button type="button" class="copy-button" command="--copy" commandfor="code-json-diag" aria-label="Copy JSON diagnostic output">
-                  <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                    <rect x="5" y="5" width="8.5" height="8.5" rx="1"/>
-                    <path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/>
-                  </svg>
-                  <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="M3 8.5l3.2 3.2L13 4.8"/>
-                  </svg>
-                </button>
-                <span class="tip" role="status"></span>
-              </span>
-            </div>
-            <pre role="region" aria-labelledby="cap-json-diag" tabindex="0"><code id="code-json-diag">{
-  <span class="kw">"version"</span>: 1,
-  <span class="kw">"ok"</span>: false,
-  <span class="kw">"error_count"</span>: 1,
-  <span class="kw">"diagnostics"</span>: [{
-    <span class="kw">"code"</span>: <span class="er">"E0505"</span>,
-    <span class="kw">"severity"</span>: <span class="er">"error"</span>,
-    <span class="kw">"range"</span>: { <span class="kw">"start"</span>: { <span class="kw">"line"</span>: 6, <span class="kw">"col"</span>: 34 },
-               <span class="kw">"end"</span>:   { <span class="kw">"line"</span>: 6, <span class="kw">"col"</span>: 48 } },
-    <span class="kw">"title"</span>: <span class="ty">"trap remains inside no_trap"</span>,
-    <span class="kw">"message"</span>: <span class="ty">"trap remains inside no_trap: 'dbuf_get' (reason=no_upper_bound), need=(lt32 i (dbuf_len b)), fix=(if (lt32 i (dbuf_len b)) (then ...))"</span>,
-    <span class="kw">"hint"</span>: <span class="ty">"prove bounds/non-zero so BCE elides the trap, use (no_trap allow_alloc) if only allocation traps remain, or remove (no_trap)"</span>
-  }],
-  <span class="kw">"bce_report"</span>: {
-    <span class="kw">"version"</span>: 1,
-    <span class="kw">"summary"</span>: { <span class="kw">"elided"</span>: 0, <span class="kw">"kept"</span>: 1 },
-    <span class="kw">"sites"</span>: [{
-      <span class="kw">"fn"</span>: <span class="ty">"f"</span>, <span class="kw">"line"</span>: 6, <span class="kw">"col"</span>: 34,
-      <span class="kw">"op"</span>: <span class="ty">"dbuf_get"</span>, <span class="kw">"kind"</span>: <span class="ty">"index"</span>,
-      <span class="kw">"place"</span>: <span class="ty">"b"</span>, <span class="kw">"index"</span>: <span class="ty">"i"</span>,
-      <span class="kw">"status"</span>: <span class="er">"kept"</span>,
-      <span class="kw">"reason"</span>: <span class="md">"no_upper_bound"</span>,
-      <span class="kw">"need"</span>: <span class="pr">"(lt32 i (dbuf_len b))"</span>,
-      <span class="kw">"fix"</span>: <span class="pr">"(if (lt32 i (dbuf_len b)) (then ...))"</span>
-    }]
-  }
-}</code></pre>
-            <div class="platen-foot">
-              <span><strong>Exit 1</strong> · actual output from master @ e6c3aeb</span>
-              <span>E0505 · E0506 · E0507 · E0601 · E0602 · E0901</span>
-            </div>
-          </figure>
-        </div>
+<span class="p">(</span><b>fn</b> arena_free <span class="p">(</span><b>params</b> <span class="l"><span class="p">(</span>1 a Arena<span class="p">)</span></span><span class="p">)</span> <span class="p">(</span><b>ret</b> Unit<span class="p">)</span>
+  <span class="p">(</span><b>body</b>
+    <span class="p">(</span><b>unpack</b> a <span class="p">(</span>:nodes ns<span class="p">)</span><span class="p">)</span>
+    <span class="p">(</span>dbuf_free ns<span class="p">)</span><span class="p">)</span><span class="p">)</span></code></pre>
+</figure>
+    </div>
+  </div>
+</section>
+
+<section class="gold used" id="used" aria-labelledby="h-used">
+  <div class="wrap">
+    <div class="lead">
+      <h2 id="h-used">More than 153,000 lines outside the compiler</h2>
+      <p>Games, servers and firmware written in Kernite by its author. Figures are approximate lines of <code>.kn</code> per project, tests and examples included. The headline number leaves tests out.</p>
+    </div>
+    <ol class="bars"><li><div class="ph"><h3>Kernite3D, with Ashreach and Brawlino</h3><span class="loc">90,900</span></div><div class="bar b1"></div><p>2D and 3D engine on Metal, Direct3D 11, OpenGL and GLES3, plus a multiplayer action RPG and a character pipeline built on it. <span>201/201 tests. 831 KB macOS game binary.</span></p></li><li><div class="ph"><h3>Living Dungeons</h3><span class="loc">69,200</span></div><div class="bar b2"></div><p>Co-op tactical dungeon crawler with an authoritative server and a signed arm64 Android build. <span>249/249 tests.</span></p></li><li><div class="ph"><h3>Desktop Empires</h3><span class="loc">19,900</span></div><div class="bar b3"></div><p>Game backend and deterministic battle simulator, rewritten from Rust. <a href="https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html">Read the case study</a>. <span>100/100 battles bit-exact with the original over 559,289 ticks.</span></p></li><li><div class="ph"><h3>kmail</h3><span class="loc">7,500</span></div><div class="bar b4"></div><p>Transactional mail server: queue, inbound SMTP, STARTTLS, DKIM, SPF, DMARC. <span>In production on a single node.</span></p></li><li><div class="ph"><h3>ESP32-S3, ESP32 and RP2040 firmware</h3><span class="loc">7,500</span></div><div class="bar b5"></div><p>Sensor nodes, an ST7789 display UI, a Bluetooth voice bridge and a heap-free RP2040 core, with the PCB autorouter. <span>1,228 bytes of .text on the RP2040.</span></p></li></ol>
+  </div>
+</section>
+
+<section class="light limits" id="limits" aria-labelledby="h-limits">
+  <div class="wrap">
+    <h2 id="h-limits">What it proves, and what you still have to trust</h2>
+    <div class="lim">
+      <div>
+        <h3>Checked at compile time</h3>
+        <ul>
+          <li>Every linear resource is released exactly once on every path, and everything marked <code>0</code> is erased.</li>
+          <li><code>inout</code> borrows never alias.</li>
+          <li>Proofs over <code>Nat</code>, <code>U32</code> and <code>U64</code>.</li>
+          <li><code>(no_trap)</code> and <code>(requires …)</code>, across the call graph.</li>
+          <li>No branching, indexing or division on <code class="nb">(Secret T)</code> values.</li>
+        </ul>
       </div>
-    </section>
-
-    <section class="band band-dark" id="bce">
-      <div class="wrap">
-        <div class="section-intro">
-          <h2 id="h-bce">Bounds check elimination exposed as an agent contract</h2>
-          <p>
-            In most compiled languages, bounds check elimination is a black box: an agent changes a loop and hopes LLVM deletes the panic branch. In Kernite, the static BCE pass (<code>selfhost/bce.kn</code>) publishes every elided, proved, constant, total, and kept check via <code>--bce-report</code> JSON, and enforces <code>(no_trap)</code> and <code>(requires &hellip;)</code> preconditions at compile time.
-          </p>
-        </div>
-
-        <div class="bench-grid">
-          <figure class="bench-pane copyable">
-            <div class="code-head">
-              <figcaption id="cap-skin-kn">kernite3d/src/skin_auto.kn · lines 135&ndash;151</figcaption>
-              <span class="code-head-tag">(no_trap)</span>
-            </div>
-            <pre role="region" aria-labelledby="cap-skin-kn" tabindex="0"><code>(<span class="kw">fn</span> k3d_skin_pose_blend
-  (<span class="kw">params</span> (<span class="md">read</span> a SkinPose) (<span class="md">read</span> b SkinPose)
-          (<span class="md">w</span> alpha <span class="ty">F32</span>) (<span class="md">inout</span> out SkinPose))
-  (<span class="kw">ret</span> <span class="ty">Unit</span>)
-  (<span class="pr">no_trap</span>)
-  (<span class="kw">body</span>
-    (<span class="kw">let</span> (<span class="md">w</span> t) (f32_clamp alpha 0.0 1.0))
-    (<span class="kw">set!</span> out root_pos
-      (vec3f_lerp (<span class="kw">get</span> a root_pos) (<span class="kw">get</span> b root_pos) t))
-    (<span class="kw">let</span> (<span class="md">w</span> na) (<span class="kw">dbuf_len</span> (<span class="kw">field</span> a local_rot)))
-    (<span class="kw">let</span> (<span class="md">w</span> nb) (<span class="kw">dbuf_len</span> (<span class="kw">field</span> b local_rot)))
-    (<span class="kw">let</span> (<span class="md">w</span> no) (<span class="kw">dbuf_len</span> (<span class="kw">field</span> out local_rot)))
-    (<span class="kw">var</span> n <span class="ty">U32</span> na)
-    (<span class="kw">if</span> (<span class="kw">lt32</span> nb n) (<span class="kw">then</span> (<span class="kw">assign</span> n nb)))
-    (<span class="kw">if</span> (<span class="kw">lt32</span> no n) (<span class="kw">then</span> (<span class="kw">assign</span> n no)))
-    (<span class="kw">for</span> (i 0..n)
-      (<span class="kw">let</span> (<span class="md">w</span> qa) (<span class="kw">dbuf_get</span> (<span class="kw">field</span> a local_rot) i))
-      (<span class="kw">let</span> (<span class="md">w</span> qb) (<span class="kw">dbuf_get</span> (<span class="kw">field</span> b local_rot) i))
-      (<span class="kw">dbuf_set</span> (<span class="kw">field</span> out local_rot) i
-        (quatf_slerp qa qb t)))))</code></pre>
-          </figure>
-
-          <figure class="bench-pane copyable">
-            <div class="code-head">
-              <figcaption id="cap-skin-c">./kern emit-c kernite3d/src/skin_auto.kn</figcaption>
-              <span class="code-head-tag">0 KN_TRAP · 0 _get( · 0 _set(</span>
-            </div>
-            <pre role="region" aria-labelledby="cap-skin-c" tabindex="0"><code><span class="ty">void</span> k3d_skin_pose_blend(
-    <span class="kw">const</span> SkinPose* <span class="kw">restrict</span> a,
-    <span class="kw">const</span> SkinPose* <span class="kw">restrict</span> b,
-    <span class="ty">float</span> alpha,
-    SkinPose* <span class="kw">restrict</span> out) {
-  <span class="ty">float</span> t = f32_clamp(alpha, (0.0f), (1.0f));
-  <span class="cm">/* ... root_pos lerp ... */</span>
-  <span class="ty">uint32_t</span> na = (&amp;a-&gt;local_rot)-&gt;len;
-  <span class="ty">uint32_t</span> nb = (&amp;b-&gt;local_rot)-&gt;len;
-  <span class="ty">uint32_t</span> no = (&amp;out-&gt;local_rot)-&gt;len;
-  <span class="ty">uint32_t</span> n = na;
-  <span class="kw">if</span> (nb &lt; n) { n = nb; }
-  <span class="kw">if</span> (no &lt; n) { n = no; }
-  <span class="kw">const</span> <span class="ty">uint32_t</span> for_end = n;
-  <span class="kw">for</span> (<span class="ty">uint32_t</span> i = 0u; i &lt; for_end; i++) {
-    Quatf qa = ((&amp;a-&gt;local_rot)-&gt;data[i]);
-    Quatf qb = ((&amp;b-&gt;local_rot)-&gt;data[i]);
-    (&amp;out-&gt;local_rot)-&gt;data[i] = quatf_slerp(qa, qb, t);
-  }
-}</code></pre>
-            <div class="platen-foot">
-              <span><strong>200k &times; 64 bones (-O2):</strong> 466.65 ms &rarr; 456.90 ms (-2.09%)</span>
-              <span>3/3 sites elided</span>
-            </div>
-          </figure>
-        </div>
-
-        <div class="contract-notes">
-          <div>
-            <h3><code>--bce-report [--json]</code></h3>
-            <p>
-              Deterministic per-site JSON with statuses (<code>elided</code>, <code>proved</code>, <code>const</code>, <code>kept</code>, <code>total</code>) and 10 explicit failure reasons (<code>no_upper_bound</code>, <code>maybe_wraps</code>, <code>len_invalidated</code> with <code>mutated_at_line</code>, <code>divisor_maybe_zero</code>, <code>callee_may_trap</code>, and more), plus exact <code>need</code> and <code>fix</code> expressions.
-            </p>
-          </div>
-          <div>
-            <h3><code>(no_trap)</code> &amp; <code>(no_trap allow_alloc)</code></h3>
-            <p>
-              Enforced on functions and lexical blocks via call-graph fixed-point inference (<code>E0505</code>), including <code>defer</code> cleanups and spawned thread targets. Rejects any remaining disallowed <code>KN_TRAP</code> site—without altering emitted C.
-            </p>
-          </div>
-          <div>
-            <h3><code>(requires &hellip;)</code> v1 contracts</h3>
-            <p>
-              Preconditions like <code>(requires (lt32 i (dbuf_len b)))</code> or <code>(ne32 d 0)</code> are verified at every call site <em>before</em> <code>inout</code> invalidation (<code>E0506</code>), resolved against module <code>const</code>s rather than shadowed locals, and emitted as documentation comments under <code>--emit-lib</code>.
-            </p>
-          </div>
-        </div>
+      <div>
+        <h3>Not proved</h3>
+        <ul>
+          <li><strong>The checker itself.</strong> The proof kernel, elaborator and bounds pass live in one binary with no formal consistency proof. A bug in <code>bce.kn</code> could remove a check you needed.</li>
+          <li><strong>Unproved indexing, allocation and division.</strong> These stop the program through <code>KN_TRAP()</code> instead of running into undefined behaviour.</li>
+          <li><strong>Termination and stack depth.</strong> <code>(no_trap)</code> promises neither.</li>
+          <li><strong>Other number types.</strong> Arithmetic on <code>U8</code>, <code>U16</code>, signed integers and floats is opaque to proofs.</li>
+          <li><strong>Limits of the language.</strong> Buffer lengths are <code>U32</code>, and generics have no trait bounds yet.</li>
+        </ul>
       </div>
-    </section>
-
-    <section class="band" id="linearity">
-      <div class="wrap">
-        <div class="section-intro">
-          <h2 id="h-lin">Linear resources and mutable value semantics without a borrow-checker maze</h2>
-          <p>
-            Every heap buffer, file descriptor, socket, event loop, memory mapping, thread handle, and channel endpoint is a linear type checked statically across every branch and early exit. You get deterministic resource freedom without GC pauses, atomic refcounts, or lifetime annotations threading through every struct.
-          </p>
-        </div>
-
-        <div class="split">
-          <div class="panel-rule">
-            <h3>QTT (<code>0</code>, <code>1</code>, <code>&omega;</code>) + MVS (<code>read</code>, <code>inout</code>) in production</h3>
-            <ul class="detail-list" role="list">
-              <li>
-                <strong><code>0 leaks</code> verified with <code>leaks --atExit</code>:</strong> multiplicity <code>1</code> forces every linear value to be moved, unpacked, returned, or released via QTT-verified LIFO <code>(defer &hellip;)</code> on normal exit, <code>return</code>, <code>break</code>, <code>continue</code>, and <code>try</code> (<code>E0601</code> on leak or double-free).
-              </li>
-              <li>
-                <strong>Law of Exclusivity:</strong> disjoint field borrows <code>(field s a)</code> and bounds-checked indexed borrows <code>(at buf i)</code> compile to C99 <code>restrict</code> pointers while rejecting aliasing at compile time (<code>E0602</code>).
-              </li>
-              <li>
-                <strong>Verified multithreading &amp; channels:</strong> <code>thread_scope</code> freezes outer places for zero-copy parallel reads and bounded linear channels transfer ownership without <code>Arc&lt;Mutex&lt;T&gt;&gt;</code> (<code>0 data races</code> across 16 ThreadSanitizer suites).
-              </li>
-              <li>
-                <strong>Constant-time &amp; hardware DIT guards:</strong> <code>(Secret T)</code> forbids branches, memory indexing, division, and secret shifts (<code>E0901</code>); <code>with_hardware_dit</code> and <code>asm_ct</code> enforce ARMv8.4-A <code>PSTATE.DIT</code> whitelists with pure C99 fallbacks.
-              </li>
-            </ul>
-          </div>
-
-          <div class="panel-rule">
-            <h3>The honest trade-off: no references in structs</h3>
-            <p>
-              Kernite deliberately forbids storing borrowed references inside <code>struct</code> fields. Non-escaping views (<code>Slice</code>, <code>SliceMut</code>, and <code>ScopedHandle</code>) live solely at call and scope boundaries.
-            </p>
-            <p>
-              That trades away arbitrary cyclic pointer graphs in exchange for zero viral lifetime parameters (<code>'a</code>): an agent can edit a helper function or struct field locally without triggering cascading borrow-checker rewrites across ten callers. Graphs, scenes, and ECS worlds use flat linear <code>(DynBuf T)</code> arenas indexed by typed <code>U32</code> handles—contiguous in cache, trivial to serialize, and checked by BCE.
-            </p>
-            <figure class="platen tradeoff-code copyable">
-              <div class="code-head">
-                <figcaption id="cap-arena-kn">Idiomatic arena handle pattern (Kernite · BCE: 1 elided, 0 kept)</figcaption>
-                <span class="copy">
-                  <button type="button" class="copy-button" command="--copy" commandfor="code-arena-kn" aria-label="Copy arena pattern snippet">
-                    <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                      <rect x="5" y="5" width="8.5" height="8.5" rx="1"/>
-                      <path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/>
-                    </svg>
-                    <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                      <path d="M3 8.5l3.2 3.2L13 4.8"/>
-                    </svg>
-                  </button>
-                  <span class="tip" role="status"></span>
-                </span>
-              </div>
-              <pre role="region" aria-labelledby="cap-arena-kn" tabindex="0"><code id="code-arena-kn">(<span class="kw">struct</span> Node (parent <span class="ty">U32</span>) (value <span class="ty">U32</span>))
-(<span class="kw">struct</span> Arena <span class="md">linear</span> (nodes (<span class="ty">DynBuf</span> Node)))
-
-(<span class="kw">fn</span> arena_set_val
-  (<span class="kw">params</span> (<span class="md">inout</span> a Arena) (<span class="md">w</span> idx <span class="ty">U32</span>) (<span class="md">w</span> v <span class="ty">U32</span>))
-  (<span class="kw">ret</span> <span class="ty">Unit</span>)
-  (<span class="kw">body</span>
-    (<span class="kw">if</span> (<span class="kw">lt32</span> idx (<span class="kw">dbuf_len</span> (<span class="kw">field</span> a nodes)))
-      (<span class="kw">then</span>
-        (<span class="kw">set!</span> (<span class="kw">at</span> (<span class="kw">field</span> a nodes) idx) value v)))))
-
-(<span class="kw">fn</span> arena_free (<span class="kw">params</span> (<span class="md">1</span> a Arena)) (<span class="kw">ret</span> <span class="ty">Unit</span>)
-  (<span class="kw">body</span>
-    (<span class="kw">unpack</span> a (:nodes ns))
-    (<span class="kw">dbuf_free</span> ns)))</code></pre>
-            </figure>
-          </div>
-        </div>
+    </div>
+    <aside class="warn" aria-labelledby="h-warn">
+      <h3 id="h-warn">The cryptography has not been audited</h3>
+      <div>
+        <p>The crypto, TLS, X.509 and mail-authentication modules in <code>std/</code> are experimental implementations written from scratch in Kernite. No outside party has reviewed them. Don’t use them to protect anything that matters until someone has.</p>
+        <p class="mods">crypto, sha512, aes, curve25519, bignum, rsa, ecdsa, x509, tls, https, ws, dkim, spf, dmarc, smtp</p>
       </div>
-    </section>
+    </aside>
+  </div>
+</section>
 
-    <section class="band band-sunken" id="production">
-      <div class="wrap">
-        <div class="section-intro">
-          <h2 id="h-prod">Proven across more than 153,000 lines of real systems and game code</h2>
-          <p>
-            Beyond toy proofs and micro-benchmarks, Kernite powers shipped engines, multiplayer servers, transactional mail infrastructure, and bare-metal microcontroller firmware—totalling well over 153,000 lines of application and engine <code>.kn</code> code sitting on top of the 83,796-line self-hosted compiler and standard library.
-          </p>
-        </div>
-
-        <div class="table-wrapper" role="region" tabindex="0" aria-labelledby="prod-caption">
-          <table class="ledger" style="--label-2: 'Domain &amp; Target'; --label-3: 'Scale'; --label-4: 'Verified Properties';">
-            <caption id="prod-caption">Active pure-Kernite workloads measured directly across repositories (excludes build/ and generated C)</caption>
-            <thead>
-              <tr>
-                <th scope="col">System / Workload</th>
-                <th scope="col">Domain &amp; Target</th>
-                <th scope="col">Scale (Pure .kn)</th>
-                <th scope="col">Verified Properties</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Kernite3D, Ashreach &amp; Brawlino</th>
-                <td>Unified 2D+3D engine (Metal 3, GLES3, D3D11, OpenGL), 3rd-person multiplayer action RPG (65-bone glTF skinning, GPU grass compute, ENet 20&nbsp;Hz, 3D audio), and stylized character pipeline.</td>
-                <td class="num">~90,900 LOC</td>
-                <td>201/201 tests, 0 warnings, 0 leaks, 831&nbsp;KB macOS game binary, <code>(no_trap)</code> skin blending.</td>
-              </tr>
-              <tr>
-                <th scope="row">Living Dungeons</th>
-                <td>Co-op tactical 3D dungeon crawler MMO with authoritative Kernite server and signed <code>arm64</code> Android library/APK via <code>kern build --emit-lib --target android-arm64</code>.</td>
-                <td class="num">~69,200 LOC</td>
-                <td>249/249 tests, GLES3 36/36 shader checks, 0 leaks (store &amp; combat).</td>
-              </tr>
-              <tr>
-                <th scope="row">Desktop Empires (<code>de-server-kn</code>)</th>
-                <td>39-endpoint game backend + bit-exact IEEE&nbsp;754 <code>F64</code> deterministic battle simulator rewritten from Rust/Axum/SQLite (<a href="https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html">case study</a>).</td>
-                <td class="num">~19,900 LOC</td>
-                <td>87/87 differential API checks, 100/100 bit-exact battles (559,289 ticks), 860&nbsp;KB multithreaded binary, 0 TSan races, 0 leaks.</td>
-              </tr>
-              <tr>
-                <th scope="row"><code>kmail</code> Mail Server</th>
-                <td>Self-hosted Resend-compatible transactional mail server running single-node in production (<code>std/db</code> CRC32 WAL queue, inbound SMTP, TLS&nbsp;1.2/1.3 <code>STARTTLS</code>, RSA-2048/Ed25519 DKIM, SPF, DMARC).</td>
-                <td class="num">~7,500 LOC</td>
-                <td>Live TLS/DKIM interop, crash-recovery tested, consistent hot snapshots.</td>
-              </tr>
-              <tr>
-                <th scope="row">ESP32-S3, ESP32 &amp; RP2040 Firmware + EDA</th>
-                <td>Freestanding/embedded C99 targets: ESP32-S3 nodes &amp; 45&deg; PCB autorouter, LilyGO T-Display ESP32 ST7789 SPI DMA UI, Bluetooth Classic HFP 16&nbsp;kHz voice bridge (<a href="https://github.com/kidandcat/esp32-ai-phone">esp32-ai-phone</a>), and zero-heap RP2040 <code>.uf2</code>.</td>
-                <td class="num">~7,500+ LOC</td>
-                <td><code>&lt;stdint.h&gt;</code> + <code>&lt;stdbool.h&gt;</code> freestanding core (1,228&nbsp;B <code>.text</code> on RP2040; constant 71,792&nbsp;B free heap on ESP32).</td>
-              </tr>
-              <tr>
-                <th scope="row">Kernite Toolchain &amp; <code>std/</code></th>
-                <td>14-module self-hosted compiler (<code>kern</code>, LSP, formatter, Go-style <code>kern.mod</code>) and 38-module zero-<code>extern</code> standard library (SQL DB, HTTP/1.1, <code>EventMux</code>, Zstd, Pike VM regex, Eisel-Lemire <code>F64</code>, Flexbox UI).</td>
-                <td class="num">83,796 LOC</td>
-                <td>3-stage bit-for-bit C99 fixed point, 115/115 suites (<code>-O2</code> &amp; ASan+UBSan), 16/16 TSan suites, deterministic fuzzer.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="prod-note">
-          Performance benchmarks in <code>benchmarks/</code> and <code>examples/kgrep/</code> are self-contained and reproducible via <code>make -C benchmarks check verify</code> (includes 100M-row aggregation, DEFLATE, Eisel-Lemire JSON, VT500 parser, Levenshtein, and SIMD <code>U8x16</code> text search).
-        </p>
-      </div>
-    </section>
-
-    <section class="band" id="tcb">
-      <div class="wrap">
-        <div class="section-intro">
-          <h2 id="h-tcb">Verification scope, trusted computing base, and honest limitations</h2>
-          <p>
-            Security-critical tools should state exactly what they prove and where the trusted boundary sits. Kernite has undergone multiple red-team soundness audits (<code>CVE&nbsp;1</code>, <code>RT-01..RT-09</code>, and three review rounds on BCE contracts), and the remaining boundaries are listed plainly below.
-          </p>
-        </div>
-
-        <div class="honesty-grid">
-          <div class="spec-box">
-            <h3>Trusted Computing Base (TCB) &amp; runtime boundary</h3>
-            <p>
-              <strong>Statically verified today:</strong> QTT <code>0</code>/<code>1</code>/<code>&omega;</code> linearity and erasure; MVS exclusive borrows emitting <code>restrict</code> pointers; dependent proofs over <code>Nat</code>, <code>U32</code>, and <code>U64</code> (plus 32 prelude-only <code>prim_def</code> bitvector rules); constant-time taint rules and ARM64 DIT instruction whitelisting (<code>E0901</code>); call-graph trap-freedom checks (<code>E0505</code>); and <code>(requires &hellip;)</code> contracts (<code>E0506</code>).
-            </p>
-            <ul>
-              <li><strong>Single-binary TCB (including BCE):</strong> the proof checker, elaborator, and bounds-check elimination pass (<code>selfhost/core.kn</code>, <code>elab.kn</code>, <code>bce.kn</code>, <code>rt*.kn</code>) currently live inside one self-hosted binary without a formal consistency proof. A bug in <code>bce.kn</code> could elide a needed <code>KN_TRAP()</code>. Extracting a minimal standalone micro-kernel checker is the next milestone.</li>
-              <li><strong>Runtime traps outside proofs:</strong> unproved <code>DynBuf</code> indexing/allocation and unproved <code>div*</code>/<code>mod*</code> trap deterministically via <code>KN_TRAP()</code> (<code>abort()</code>, overridable with a <code>noreturn</code> handler) rather than triggering C UB.</li>
-              <li><strong>What <code>(no_trap)</code> does not prove:</strong> it certifies zero disallowed trap sites via fixed-point call-graph inference, not termination or absence of stack overflow.</li>
-              <li><strong>Scope limits:</strong> <code>U8</code>, <code>U16</code>, <code>I32</code>, <code>I64</code>, <code>F32</code>, and <code>F64</code> arithmetic remain opaque to proofs; <code>DynBuf</code>, <code>Slice</code>, and <code>Mmap</code> use <code>U32</code> lengths (<code>&lt; 4 GiB</code>); generics have no trait bounds yet; and closures carry explicit environment structs.</li>
-            </ul>
-          </div>
-
-          <aside class="warn-box" aria-labelledby="h-audit-warn">
-            <h3 id="h-audit-warn">Unaudited experimental crypto &amp; protocol modules</h3>
-            <p>
-              The standard library modules below are custom pure-Kernite implementations written for compiler research, self-hosting experiments, and protocol interop testing.
-            </p>
-            <p>
-              They have <strong>not</strong> undergone an independent external cryptographic or security audit. <strong>Do not deploy them in high-risk or untrusted multi-tenant production systems without an external audit.</strong>
-            </p>
-            <p class="mod-list">
-              std/crypto.kn &middot; std/sha512.kn &middot; std/aes.kn &middot; std/curve25519.kn &middot; std/bignum.kn &middot; std/rsa.kn &middot; std/ecdsa.kn &middot; std/x509.kn &middot; std/tls.kn &middot; std/https.kn &middot; std/ws.kn &middot; std/dkim.kn &middot; std/spf.kn &middot; std/dmarc.kn &middot; std/smtp.kn
-            </p>
-            <p>
-              Note: <code>std/tls.kn</code> supports TLS&nbsp;1.3 (AES-GCM &amp; ChaCha20-Poly1305) and TLS&nbsp;1.2 AEAD suites without session resumption, 0-RTT, or CRL/OCSP revocation checking.
-            </p>
-          </aside>
-        </div>
-      </div>
-    </section>
-
-    <section class="band band-sunken" id="quickstart">
-      <div class="wrap">
-        <div class="section-intro">
-          <h2 id="h-start">Bootstrap from strict ISO C99 in eight seconds</h2>
-          <p>
-            All you need is any ISO C99 compiler (<code>cc</code>, <code>gcc</code>, <code>clang</code>, or <code>zig cc</code>). No LLVM, no Rust, no Python, and no network downloads are required to build the compiler from <code>bootstrap/kernc.c</code>.
-          </p>
-        </div>
-
-        <div class="quickstart-grid">
-          <figure class="platen">
-            <div class="code-head">
-              <figcaption id="cap-quickstart">Build, inspect emitted C99, and run BCE report</figcaption>
-              <span class="copy">
-                <button type="button" class="copy-button" command="--copy" commandfor="code-quickstart">
-                  <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                    <rect x="5" y="5" width="8.5" height="8.5" rx="1"/>
-                    <path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/>
-                  </svg>
-                  <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="M3 8.5l3.2 3.2L13 4.8"/>
-                  </svg>
-                  <span>Copy<span class="visually-hidden"> quick start shell commands</span></span>
-                </button>
-                <span class="tip" role="status"></span>
-              </span>
-            </div>
-            <pre role="region" aria-labelledby="cap-quickstart" tabindex="0"><code id="code-quickstart">git clone https://github.com/kidandcat/kernite.git
+<section class="dark start" id="start" aria-labelledby="h-start">
+  <div class="wrap two">
+    <div>
+      <h2 id="h-start">All you need is a C compiler</h2>
+      <p>The seed is one C99 file. <code>cc</code>, <code>gcc</code>, <code>clang</code> or <code class="nb">zig cc</code> will turn it into a working toolchain with nothing else to download.</p>
+      <ul class="links">
+        <li><a href="https://github.com/kidandcat/kernite/blob/master/README.md">README</a><span>The language and its tools</span></li>
+        <li><a href="https://github.com/kidandcat/kernite/blob/master/std/README.md">Standard library</a><span>38 modules, all Kernite</span></li>
+        <li><a href="https://github.com/kidandcat/kernite/blob/master/docs/embedded.md">Embedded guide</a><span>ESP32, RP2040, freestanding C99</span></li>
+        <li><a href="https://github.com/kidandcat/kernite/tree/master/benchmarks">Benchmarks</a><span>With C references, reproducible</span></li>
+      </ul>
+    </div>
+    <figure class="code ">
+  <figcaption id="code-9-t"><span>Terminal</span><button type="button" class="copy" data-copy="code-9" aria-label="Copy quick start commands">Copy</button></figcaption>
+  <pre tabindex="0" role="region" aria-labelledby="code-9-t"><code id="code-9">git clone https://github.com/kidandcat/kernite.git
 cd kernite
 
-<span class="cm"># Build compiler from strict C99 seed (~8s on Apple M1)</span>
+<span class="c"># about 8 seconds on an Apple M1</span>
 cc -std=c99 -O2 bootstrap/kernc.c -o kern
 
-<span class="cm"># Emit C99 with all proofs erased, then run it</span>
+./kern run examples/set_pixel.kn; echo "exit: $?"   <span class="c"># exit: 7</span>
 ./kern emit-c examples/set_pixel.kn -o set_pixel.c
-./kern run examples/set_pixel.kn; echo "exit: $?"  <span class="cm"># exit: 7</span>
 
-<span class="cm"># Inspect BCE &amp; contract status as JSON</span>
-./kern check --bce-report --json tests/unit/bce_contracts_test.kn
-
-<span class="cm"># Verify 3-stage bit-for-bit fixed point + 115 test suites</span>
+<span class="c"># rebuild through every stage and run all 115 test groups</span>
 ./bootstrap.sh</code></pre>
-          </figure>
+</figure>
+  </div>
+</section>
+</main>
 
-          <div>
-            <ul class="resource-list" role="list">
-              <li>
-                <a href="https://github.com/kidandcat/kernite/blob/master/README.md">README.md</a>
-                <span>Full language &amp; tooling spec</span>
-              </li>
-              <li>
-                <a href="https://github.com/kidandcat/kernite/blob/master/AGENTS.md">AGENTS.md</a>
-                <span>Compact guide written for AI agents</span>
-              </li>
-              <li>
-                <a href="https://github.com/kidandcat/kernite/blob/master/llms.txt">llms.txt</a>
-                <span>Index for agent context windows</span>
-              </li>
-              <li>
-                <a href="https://github.com/kidandcat/kernite/blob/master/std/README.md">std/README.md</a>
-                <span>38 pure-Kernite stdlib modules</span>
-              </li>
-              <li>
-                <a href="https://github.com/kidandcat/kernite/blob/master/docs/cli-and-modules.md">docs/cli-and-modules.md</a>
-                <span>Unified CLI &amp; Go-style kern.mod</span>
-              </li>
-              <li>
-                <a href="https://github.com/kidandcat/kernite/blob/master/docs/embedded.md">docs/embedded.md</a>
-                <span>ESP32, RP2040 &amp; freestanding C99</span>
-              </li>
-              <li>
-                <a href="https://github.com/kidandcat/kernite/tree/master/benchmarks">benchmarks/</a>
-                <span>Reproducible harness &amp; C references</span>
-              </li>
-              <li>
-                <a href="https://jairo.cloud/blog/kernite-vs-rust-desktop-empires.html">Desktop Empires study</a>
-                <span>Rust vs Kernite backend rewrite</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-inner">
-      <div class="footer-meta">
-        <span>Kernite &middot; MIT License</span>
-        <span>&copy; 2026 Jairo Caro-Accino</span>
-        <span><code>bootstrap/kernc.c</code> SHA-256 <code>c4d62bc7&hellip;07ca16</code></span>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/kidandcat/kernite">GitHub</a>
-        <a href="https://github.com/kidandcat/kernite/releases">Releases</a>
-        <a href="https://github.com/kidandcat/kernite/blob/master/CONTRIBUTING.md">Contributing</a>
-        <a href="https://github.com/kidandcat/kernite/blob/master/LICENSE">License</a>
-      </div>
-    </div>
-  </footer>
+<footer>
+  <div class="wrap">
+    <p>Kernite 0.13.0, MIT licensed. © 2026 Jairo Caro-Accino.</p>
+    <p class="mineral">Kernite is also a mineral, a colourless borate that cleaves into long splinters. The crystal at the top is computed: its colours are the ones thin crystals show between crossed polarisers, and it turns as you scroll.</p>
+    <p class="fl"><a href="https://github.com/kidandcat/kernite">GitHub</a><a href="https://github.com/kidandcat/kernite/releases">Releases</a><a href="https://github.com/kidandcat/kernite/blob/master/CONTRIBUTING.md">Contributing</a><a href="https://github.com/kidandcat/kernite/blob/master/LICENSE">License</a></p>
+  </div>
+</footer>
 </body>
 </html>

@@ -15,7 +15,7 @@ kernite.example.com {
 	@fonts path /fonts/*
 	header @fonts Cache-Control "public, max-age=31536000, immutable"
 
-	@assets path *.css *.js *.svg *.png
+	@assets path *.css *.js *.svg *.png *.webp
 	header @assets Cache-Control "public, max-age=604800"
 
 	@html path / *.html
